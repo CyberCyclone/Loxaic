@@ -116,7 +116,8 @@ sudo systemctl daemon-reload && sudo systemctl enable --now loxaic
 
 The packaged binary also loads `libasound.so.2` and `libgbm.so.1`, which the
 `.deb` does not declare: on a minimal server install `libasound2t64` (or
-`libasound2`) and `libgbm1`.
+`libasound2`) and `libgbm1`. Local models need `libgomp1`, which every
+llama.cpp build links, and on a GPU host `libvulkan1` and `mesa-vulkan-drivers`.
 
 A headless instance reads the same `config.json` the GUI writes, so a machine
 set up through the app can be moved to a systemd unit without reconfiguring

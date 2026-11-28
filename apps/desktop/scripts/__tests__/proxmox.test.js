@@ -546,6 +546,14 @@ describe("install.sh", SLOW, () => {
     expect(line).not.toContain("libvulkan1");
   });
 
+  it("installs OpenMP for llama.cpp even with no GPU passed through", () => {
+    publish(sb, "beta", "0.0.1-beta.19");
+    useChannel(sb, "beta", "0.0.1-beta.19");
+    expect(sb.run(INSTALL, ["--channel", "beta", "--version", "0.0.1-beta.19"]).code).toBe(0);
+    const line = sb.log.find((l) => l.startsWith("apt-get install") && l.includes("docker.io"));
+    expect(line.split(" ")).toContain("libgomp1");
+  });
+
   it("adds the Vulkan loader when a GPU is passed through", () => {
     sb.file("dev/dri/renderD128");
     publish(sb, "beta", "0.0.1-beta.19");

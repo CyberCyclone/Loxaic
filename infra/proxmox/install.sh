@@ -185,7 +185,9 @@ install_prerequisites() {
   log "Installing prerequisites"
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
-  local pkgs=(ca-certificates curl jq openssl docker.io libgbm1)
+  # libgomp1: every llama.cpp build the app downloads links OpenMP, the bundled
+  # one included, and a minimal Ubuntu template lacks it.
+  local pkgs=(ca-certificates curl jq openssl docker.io libgbm1 libgomp1)
   # Electron links against ALSA even when it runs as plain Node, and the
   # .deb does not declare it. Ubuntu 24.04 renamed it for the 64-bit time_t move.
   if pkg_available libasound2t64; then pkgs+=(libasound2t64); else pkgs+=(libasound2); fi
