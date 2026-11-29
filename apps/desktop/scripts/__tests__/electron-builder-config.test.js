@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { createRequire } from "node:module";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,7 +18,10 @@ import { fileURLToPath } from "node:url";
  *     Postgres data directories apart.
  */
 const require_ = createRequire(import.meta.url);
-const { configFor, missingResources, checkPackagedApp, postgresBinariesPackage, postgresExecutables } = require_("../builder-variants.cjs");
+const { configFor, missingResources, checkPackagedApp, postgresBinariesPackage, postgresExecutables, ICON } = require_("../builder-variants.cjs");
+const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const plist = (icon) =>
+  `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n  <key>CFBundleIconFile</key>\n  <string>${icon}</string>\n</dict>\n</plist>\n`;
 
 describe("the electron-builder config", () => {
   it("packages the stable app by default", () => {
@@ -110,7 +113,6 @@ describe("the electron-builder config", () => {
     // notices step (resources/electron-licenses), never node_modules/electron/
     // dist: pnpm skips electron's install script, so CI and the release runners
     // never have that directory — which is how the first version of this failed.
-    const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
     const resources = configFor(undefined).extraResources;
     const shipped = Object.fromEntries(resources.map((r) => [r.to, r.from]));
     for (const to of ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt", "LICENSE.electron.txt", "LICENSES.chromium.html"]) {
@@ -142,7 +144,11 @@ describe("the electron-builder config", () => {
   it("fails packaging when the app is missing its server's or its database's files", async () => {
     const config = configFor(undefined);
     expect(config.afterPack).toBe(checkPackagedApp);
-    const resourcesDir = mkdtempSync(path.join(os.tmpdir(), "loxaic-packed-"));
+    const contentsDir = mkdtempSync(path.join(os.tmpdir(), "loxaic-packed-"));
+    const resourcesDir = path.join(contentsDir, "Resources");
+    mkdirSync(resourcesDir);
+    writeFileSync(path.join(contentsDir, "Info.plist"), plist("icon.icns"));
+    writeFileSync(path.join(resourcesDir, "icon.icns"), "");
     // electron-builder's Arch enum: 3 is arm64.
     const context = { appOutDir: "/unused", electronPlatformName: "darwin", arch: 3, packager: { getResourcesDir: () => resourcesDir } };
     const { PAYLOAD_REQUIRED } = await import("../server-payload.mjs");
@@ -163,7 +169,43 @@ describe("the electron-builder config", () => {
       make("app/node_modules/@embedded-postgres/darwin-arm64/package.json");
       await expect(checkPackagedApp(context)).rejects.toThrow(/darwin-arm64\/native\/bin\/initdb/);
     } finally {
-      rmSync(resourcesDir, { recursive: true, force: true });
+      rmSync(contentsDir, { recursive: true, force: true });
+    }
+  });
+
+  it("gives every platform Loxaic's icon, big enough for each to scale down from", () => {
+    const config = configFor("beta");
+    for (const platform of ["mac", "win", "linux"]) expect(config[platform].icon).toBe(ICON);
+    const png = readFileSync(path.join(desktopDir, ICON));
+    // A PNG's IHDR: width and height, big-endian, at bytes 16 and 20.
+    expect(png.subarray(1, 4).toString()).toBe("PNG");
+    expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1024, 1024]);
+  });
+
+  it("fails a Mac package that carries Electron's icon instead of Loxaic's", async () => {
+    const contentsDir = mkdtempSync(path.join(os.tmpdir(), "loxaic-packed-"));
+    const resourcesDir = path.join(contentsDir, "Resources");
+    const context = { appOutDir: "/unused", electronPlatformName: "darwin", arch: 3, packager: { getResourcesDir: () => resourcesDir } };
+    const make = (rel) => {
+      mkdirSync(path.dirname(path.join(resourcesDir, rel)), { recursive: true });
+      writeFileSync(path.join(resourcesDir, rel), "");
+    };
+    try {
+      const { PAYLOAD_REQUIRED } = await import("../server-payload.mjs");
+      for (const required of PAYLOAD_REQUIRED) make(`server/${required}`);
+      for (const executable of postgresExecutables("darwin", "arm64")) make(`app/node_modules/${executable}`);
+      make("electron.icns");
+      writeFileSync(path.join(contentsDir, "Info.plist"), plist("electron.icns"));
+      await expect(checkPackagedApp(context)).rejects.toThrow(/icon is electron\.icns/);
+      // Named, but never copied in.
+      writeFileSync(path.join(contentsDir, "Info.plist"), plist("icon.icns"));
+      await expect(checkPackagedApp(context)).rejects.toThrow(/icon is icon\.icns/);
+      make("icon.icns");
+      await expect(checkPackagedApp(context)).resolves.toBeUndefined();
+      // Linux and Windows have no Info.plist to read.
+      await expect(checkPackagedApp({ ...context, electronPlatformName: "linux", arch: 1 })).rejects.toThrow(/linux-x64/);
+    } finally {
+      rmSync(contentsDir, { recursive: true, force: true });
     }
   });
 

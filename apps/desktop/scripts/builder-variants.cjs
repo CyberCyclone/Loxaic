@@ -57,6 +57,12 @@ const VARIANTS = {
   },
 };
 
+// The app icon, relative to this package, for every platform: electron-builder
+// makes the .icns, .ico and Linux sizes from it. Named rather than left to its
+// auto-detection, which falls back to Electron's own icon without a word.
+// macOS's grid: an 824 px rounded square in a 1024 canvas, the mark centred.
+const ICON = "build/icon.png";
+
 function variantFor(raw) {
   const key = raw ?? "production";
   const variant = Object.hasOwn(VARIANTS, key) ? VARIANTS[key] : undefined;
@@ -122,6 +128,7 @@ function configFor(rawVariant) {
     // none packages unsigned with a warning. Never `identity: null` (it unsigns
     // every release); skip signing locally with CSC_IDENTITY_AUTO_DISCOVERY=false.
     mac: {
+      icon: ICON,
       // Keep `zip`: MacUpdater downloads the zip, not the dmg.
       target: ["dmg", "zip"],
       category: "public.app-category.developer-tools",
@@ -155,10 +162,11 @@ function configFor(rawVariant) {
         NSLocationWhenInUseUsageDescription: `${variant.productName} shares your approximate location with a conversation only when you allow it.`,
       },
     },
-    win: { target: "nsis" },
+    win: { target: "nsis", icon: ICON },
     nsis: { oneClick: true },
     linux: {
       target: ["AppImage", "deb"],
+      icon: ICON,
       category: "Development",
       executableName: variant.executableName,
       // A .deb must name a maintainer and a homepage, and electron-builder
@@ -215,6 +223,20 @@ async function checkPackagedApp(context) {
   if (missing.length > 0) {
     throw new Error(`The packaged app at ${resourcesDir} is missing ${missing.join(", ")}.`);
   }
+  if (context.electronPlatformName === "darwin") {
+    const icon = macIconFile(path.join(resourcesDir, "..", "Info.plist"));
+    if (icon === null || icon === "electron.icns" || !existsSync(path.join(resourcesDir, icon))) {
+      throw new Error(`The packaged app's icon is ${icon ?? "missing"}, not Loxaic's: check that ${ICON} exists and mac.icon names it.`);
+    }
+  }
+}
+
+/** CFBundleIconFile from a bundle's Info.plist (electron-builder writes XML), or null. */
+function macIconFile(plistPath) {
+  const { existsSync, readFileSync } = require("node:fs");
+  if (!existsSync(plistPath)) return null;
+  const match = /<key>CFBundleIconFile<\/key>\s*<string>([^<]+)<\/string>/.exec(readFileSync(plistPath, "utf8"));
+  return match ? match[1] : null;
 }
 
 /**
@@ -232,4 +254,4 @@ function missingResources(config, projectDir) {
   return config.extraResources.map((r) => r.from).filter((from) => !existsSync(path.resolve(projectDir, from)));
 }
 
-module.exports = { configFor, missingResources, checkPackagedApp, postgresBinariesPackage, postgresExecutables, VARIANTS };
+module.exports = { configFor, missingResources, checkPackagedApp, postgresBinariesPackage, postgresExecutables, VARIANTS, ICON };
