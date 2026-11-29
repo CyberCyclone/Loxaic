@@ -1239,6 +1239,23 @@ export async function openSandboxes(): Promise<void> {
   await waitForVisible('sandboxes.bar.running');
 }
 
+/** Settings › Devices (#371): your desktops that run models. */
+export async function openDevices(): Promise<void> {
+  await openSidebar();
+  await tap('sidebar.settings');
+  await scrollTo('settings.nav.devices');
+  await tap('settings.nav.devices');
+  await waitForVisible('devices.scroll');
+}
+
+/** The caller's own devices, as the server lists them. */
+export async function myDevices(creds: Credentials): Promise<{ id: string; name: string; online: boolean; shared: boolean; admin_disabled: boolean }[]> {
+  const token = await apiToken(creds);
+  const res = await fetch(`${BASE_URL}/v1/devices`, { headers: { authorization: `Bearer ${token}` } });
+  if (!res.ok) throw new Error(`GET /v1/devices failed: ${String(res.status)}`);
+  return (await res.json()) as { id: string; name: string; online: boolean; shared: boolean; admin_disabled: boolean }[];
+}
+
 export interface MyAllocation {
   allocation: { memoryMb: number; cpus: number; maxRunning: number };
   used: { running: number; memoryMb: number; cpus: number };

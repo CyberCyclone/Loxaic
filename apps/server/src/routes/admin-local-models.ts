@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyReply } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { DEFAULT_PROVIDER_ID } from "@loxaic/types";
 import { requireAdmin } from "../auth/middleware";
 import { invalidateBackendModels } from "../inference/models.ts";
@@ -327,7 +327,16 @@ function idFrom(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 && value.length < 300 ? value : null;
 }
 
-export function adminLocalModelRoutes(app: FastifyInstance) {
+/**
+ * Who may call these routes. The host's own are `requireAdmin`; a device node
+ * (#371) registers them on an instance that never listens, behind its own
+ * check (node/admin.ts), and its principal is nobody — the person asking is a
+ * user of the host, not of the node's database.
+ */
+export type LocalModelAuthorize = (request: FastifyRequest, reply: FastifyReply) => Promise<string | null>;
+
+export function adminLocalModelRoutes(app: FastifyInstance, opts: { authorize?: LocalModelAuthorize } = {}) {
+  const authorize = opts.authorize ?? requireAdmin;
   /**
    * The whole screen in one answer, polled while anything is moving.
    *
@@ -337,14 +346,14 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
    * only ever the admin's explicit choice.
    */
   app.get("/v1/admin/local-models", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     const view = runtimeView();
     if (view.mode === "managed" && view.state === "not-installed") void ensureRuntime();
     return fullView();
   });
 
   app.post("/v1/admin/local-models/runtime/restart", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     void ensureRuntime({ restart: true });
     await settleBriefly();
     return fullView();
@@ -360,7 +369,7 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
    * when there is none to give; the rest of the answer still stands.
    */
   app.get("/v1/admin/local-models/runtime/versions", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     if (versionsUnavailable(reply)) return reply;
     const { page, q } = request.query as { page?: string; q?: string };
     const chosen = getRuntimeSelection();
@@ -435,7 +444,7 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
   /** Download an official release for this machine's backend, in the
    * background. Nothing running is touched. */
   app.post("/v1/admin/local-models/runtime/versions/download", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     if (versionsUnavailable(reply)) return reply;
     const tag = idFrom((request.body as { tag?: unknown } | null)?.tag);
     if (!tag || !OFFICIAL_TAG.test(tag)) return reply.code(400).send({ error: "tag must be a llama.cpp release tag, such as b11342" });
@@ -450,7 +459,7 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
 
   /** Remove a downloaded official release from this machine. */
   app.delete("/v1/admin/local-models/runtime/versions", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     if (versionsUnavailable(reply)) return reply;
     const tag = idFrom((request.query as { tag?: unknown }).tag);
     if (!tag || !OFFICIAL_TAG.test(tag)) return reply.code(400).send({ error: "tag must be a llama.cpp release tag" });
@@ -475,13 +484,13 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
 
   /** Add a third-party build by its download address, and start fetching it. */
   app.post("/v1/admin/local-models/runtime/custom", async (request, reply) => {
-    const userId = await requireAdmin(request, reply);
+    const userId = await authorize(request, reply);
     if (versionsUnavailable(reply)) return reply;
     try {
       const build = await addCustomBuild(request.body, userId);
       // This is a binary the server will run, from an address a person typed:
       // who added it belongs in the log as well as the row.
-      console.log(`[llama] third-party build "${build.name}" (${hostOfUrl(build.url)}) added by ${userId}`);
+      console.log(`[llama] third-party build "${build.name}" (${hostOfUrl(build.url)}) added by ${userId ?? "a device node's owner"}`);
       startVersionDownload({ kind: "custom", id: build.id }, customFlavour(build.backend));
     } catch (err) {
       return fail(reply, err);
@@ -492,7 +501,7 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
 
   /** Try a third-party build's download again. */
   app.post("/v1/admin/local-models/runtime/custom/:id/download", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     if (versionsUnavailable(reply)) return reply;
     const build = findCustomBuild((request.params as { id: string }).id);
     if (!build) return reply.code(404).send({ error: "No such third-party build" });
@@ -505,7 +514,7 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
 
   /** Forget a third-party build and remove its files. */
   app.delete("/v1/admin/local-models/runtime/custom/:id", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     if (versionsUnavailable(reply)) return reply;
     const build = findCustomBuild((request.params as { id: string }).id);
     if (!build) return reply.code(404).send({ error: "No such third-party build" });
@@ -532,7 +541,7 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
    * version is the exception — it is what an install always has or fetches.
    */
   app.post("/v1/admin/local-models/runtime/select", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     if (versionsUnavailable(reply)) return reply;
     const body = (request.body ?? {}) as Record<string, unknown>;
     try {
@@ -568,7 +577,7 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
 
   /** Back to the build this version of Loxaic was tested with. */
   app.post("/v1/admin/local-models/runtime/revert", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     if (versionsUnavailable(reply)) return reply;
     try {
       await setRuntimeSelection({ kind: "bundled" });
@@ -579,7 +588,7 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
   });
 
   app.patch("/v1/admin/local-models/settings", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     const { extraOptions: rawExtra, ...body } = (request.body ?? {}) as Record<string, unknown>;
     let extraChanged = false;
     try {
@@ -614,13 +623,13 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
    * when the build has not been (or could not be) asked.
    */
   app.get("/v1/admin/local-models/runtime/options", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     const list = currentOptions();
     return { options: list ? optionViews(list) : null, unavailable: list ? null : optionsUnavailableReason() };
   });
 
   app.get("/v1/admin/local-models/hf/search", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     const q = request.query as Record<string, string | undefined>;
     const sort: HfSort = q.sort === "likes" || q.sort === "trending" || q.sort === "recent" ? q.sort : "downloads";
     try {
@@ -647,7 +656,7 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
   // HuggingFace requests (the revision and its file list) where the details
   // route above makes four, the model card among them, and prices every quant.
   app.get("/v1/admin/local-models/hf/mtp-heads", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     const { repo } = request.query as { repo?: string };
     try {
       const files = await repoFiles(repo ?? "");
@@ -658,7 +667,7 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
   });
 
   app.get("/v1/admin/local-models/hf/details", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     const { repo } = request.query as { repo?: string };
     try {
       await ensureHardwareDetected();
@@ -686,7 +695,7 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
   });
 
   app.post("/v1/admin/local-models/downloads", async (request, reply) => {
-    const userId = await requireAdmin(request, reply);
+    const userId = await authorize(request, reply);
     try {
       await ensureHardwareDetected();
       const row = await queueDownload(request.body ?? {}, userId);
@@ -700,7 +709,7 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
   });
 
   app.post("/v1/admin/local-models/pause", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     const id = idFrom((request.body as { id?: unknown } | undefined)?.id);
     if (!id) return reply.code(400).send({ error: "id is required" });
     const row = await pauseDownload(id);
@@ -709,7 +718,7 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
   });
 
   app.post("/v1/admin/local-models/resume", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     const id = idFrom((request.body as { id?: unknown } | undefined)?.id);
     if (!id) return reply.code(400).send({ error: "id is required" });
     const row = await resumeDownload(id);
@@ -718,7 +727,7 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
   });
 
   app.post("/v1/admin/local-models/cancel", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     const id = idFrom((request.body as { id?: unknown } | undefined)?.id);
     if (!id) return reply.code(400).send({ error: "id is required" });
     try {
@@ -737,7 +746,7 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
    * model is in use right now and will pick the change up once it is idle.
    */
   app.patch("/v1/admin/local-models/model", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     const body = (request.body ?? {}) as Record<string, unknown>;
     const id = idFrom(body.id);
     if (!id) return reply.code(400).send({ error: "id is required" });
@@ -803,7 +812,7 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
    * Refused (409) when pinned models leave no room.
    */
   app.post("/v1/admin/local-models/model/load", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     const id = idFrom((request.body as { id?: unknown } | undefined)?.id);
     if (!id) return reply.code(400).send({ error: "id is required" });
     const row = await getLocalModelRow(id);
@@ -822,7 +831,7 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
   /** Unload a model now. Refused (409) while it is pinned, loading, or
    * answering someone. */
   app.post("/v1/admin/local-models/model/unload", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     const id = idFrom((request.body as { id?: unknown } | undefined)?.id);
     if (!id) return reply.code(400).send({ error: "id is required" });
     const row = await getLocalModelRow(id);
@@ -839,7 +848,7 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
   /** Fit and memory for settings the admin has not saved yet — the settings
    * sheet's live estimate. */
   app.post("/v1/admin/local-models/estimate", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     const body = (request.body ?? {}) as Record<string, unknown>;
     const id = idFrom(body.id);
     if (!id) return reply.code(400).send({ error: "id is required" });
@@ -872,7 +881,7 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
    * architecture, that the runtime can load) and only then used.
    */
   app.post("/v1/admin/local-models/model/mtp-head", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     const body = (request.body ?? {}) as Record<string, unknown>;
     const id = idFrom(body.id);
     if (!id) return reply.code(400).send({ error: "id is required" });
@@ -888,7 +897,7 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
   /** Remove a model's separate head (stopping its download), which turns MTP
    * off unless the model carries its own. */
   app.delete("/v1/admin/local-models/model/mtp-head", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     const id = idFrom((request.query as { id?: unknown }).id);
     if (!id) return reply.code(400).send({ error: "id is required" });
     const row = await removeMtpHead(id);
@@ -898,7 +907,7 @@ export function adminLocalModelRoutes(app: FastifyInstance) {
   });
 
   app.delete("/v1/admin/local-models/model", async (request, reply) => {
-    await requireAdmin(request, reply);
+    await authorize(request, reply);
     const id = idFrom((request.query as { id?: unknown }).id);
     if (!id) return reply.code(400).send({ error: "id is required" });
     const row = await getLocalModelRow(id);

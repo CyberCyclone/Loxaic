@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import type { FastifyRequest, FastifyReply } from "fastify";
 import { auth } from "../auth";
 import { isBanned } from "./ban.ts";
@@ -161,4 +162,28 @@ export async function requireAdmin(
     throw new Error("Forbidden");
   }
   return session.user.id;
+}
+
+/** The header a device node's own in-process requests carry (node/admin.ts). */
+export const NODE_CALLER_HEADER = "x-loxaic-node-caller";
+
+/**
+ * The authorizer for a device node's local-model routes (#371). They are
+ * registered on a Fastify instance that never listens and are reached only
+ * through `inject()` with a secret minted in that process, which never leaves
+ * it. There is no user: the person asking is a user of the host, checked
+ * there, and the node's database has no row for them — so the principal is
+ * null.
+ */
+export function nodeCallerAuthorizer(secret: string) {
+  const expected = Buffer.from(secret);
+  return (request: FastifyRequest, reply: FastifyReply): Promise<string | null> => {
+    const got = request.headers[NODE_CALLER_HEADER];
+    const given = Buffer.from(typeof got === "string" ? got : "");
+    if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+      reply.code(401).send({ error: "Unauthorized" });
+      return Promise.reject(new Error("Unauthorized"));
+    }
+    return Promise.resolve(null);
+  };
 }
