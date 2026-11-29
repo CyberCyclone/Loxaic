@@ -57,6 +57,12 @@ const VARIANTS = {
   },
 };
 
+// The app icon, relative to this package, for every platform: electron-builder
+// makes the .icns, .ico and Linux sizes from it. Named rather than left to its
+// auto-detection, which falls back to Electron's own icon without a word.
+// macOS's grid: an 824 px rounded square in a 1024 canvas, the mark centred.
+const ICON = "build/icon.png";
+
 function variantFor(raw) {
   const key = raw ?? "production";
   const variant = Object.hasOwn(VARIANTS, key) ? VARIANTS[key] : undefined;
@@ -108,6 +114,9 @@ function configFor(rawVariant) {
       // macOS bundle would otherwise ship Chromium with none of its notices.
       { from: "resources/electron-licenses/LICENSE.electron.txt", to: "LICENSE.electron.txt" },
       { from: "resources/electron-licenses/LICENSES.chromium.html", to: "LICENSES.chromium.html" },
+      // For src/window-icon.js: Linux shows a window's own icon in the taskbar
+      // when no launcher entry is matched to the window.
+      { from: ICON, to: "icon.png" },
     ],
     artifactName: variant.artifactName,
     afterPack: checkPackagedApp,
@@ -122,6 +131,7 @@ function configFor(rawVariant) {
     // none packages unsigned with a warning. Never `identity: null` (it unsigns
     // every release); skip signing locally with CSC_IDENTITY_AUTO_DISCOVERY=false.
     mac: {
+      icon: ICON,
       // Keep `zip`: MacUpdater downloads the zip, not the dmg.
       target: ["dmg", "zip"],
       category: "public.app-category.developer-tools",
@@ -155,10 +165,11 @@ function configFor(rawVariant) {
         NSLocationWhenInUseUsageDescription: `${variant.productName} shares your approximate location with a conversation only when you allow it.`,
       },
     },
-    win: { target: "nsis" },
+    win: { target: "nsis", icon: ICON },
     nsis: { oneClick: true },
     linux: {
       target: ["AppImage", "deb"],
+      icon: ICON,
       category: "Development",
       executableName: variant.executableName,
       // A .deb must name a maintainer and a homepage, and electron-builder
@@ -215,6 +226,32 @@ async function checkPackagedApp(context) {
   if (missing.length > 0) {
     throw new Error(`The packaged app at ${resourcesDir} is missing ${missing.join(", ")}.`);
   }
+  if (context.electronPlatformName === "darwin") {
+    const problem = macIconProblem(path.join(resourcesDir, "..", "Info.plist"), resourcesDir);
+    if (problem) throw new Error(`${problem} Check that ${ICON} exists and mac.icon names it.`);
+  }
+}
+
+/** Why a Mac bundle would not show Loxaic's icon, or null when it would. */
+function macIconProblem(plistPath, resourcesDir) {
+  const { existsSync, readFileSync } = require("node:fs");
+  const path = require("node:path");
+  if (!existsSync(plistPath)) return `The packaged app has no Info.plist at ${plistPath}.`;
+  let text = readFileSync(plistPath);
+  // electron-builder writes XML. A binary plist is read the way macOS reads
+  // it; Mac packaging runs on macOS, where plutil is.
+  if (text.subarray(0, 6).toString() === "bplist") {
+    const { execFileSync } = require("node:child_process");
+    text = execFileSync("plutil", ["-convert", "xml1", "-o", "-", plistPath]);
+  }
+  const match = /<key>CFBundleIconFile<\/key>\s*<string>([^<]+)<\/string>/.exec(text.toString("utf8"));
+  if (!match) return "The packaged app's Info.plist names no CFBundleIconFile.";
+  const name = match[1];
+  if (/^electron(\.icns)?$/.test(name)) return `The packaged app carries Electron's own icon (${name}), not Loxaic's.`;
+  // macOS also accepts the name without its extension.
+  const file = path.extname(name) ? name : `${name}.icns`;
+  if (!existsSync(path.join(resourcesDir, file))) return `The packaged app's Info.plist names ${name}, but ${resourcesDir} has no ${file}.`;
+  return null;
 }
 
 /**
@@ -232,4 +269,4 @@ function missingResources(config, projectDir) {
   return config.extraResources.map((r) => r.from).filter((from) => !existsSync(path.resolve(projectDir, from)));
 }
 
-module.exports = { configFor, missingResources, checkPackagedApp, postgresBinariesPackage, postgresExecutables, VARIANTS };
+module.exports = { configFor, missingResources, checkPackagedApp, postgresBinariesPackage, postgresExecutables, VARIANTS, ICON };
