@@ -15,13 +15,39 @@ import {
   type Session,
 } from '@loxaic/api-client';
 import { clearToken, loadToken, saveToken } from './auth';
-import { currentEndpoint, electronBridge, resolveEndpoint, subscribeToDesktopEndpoint } from './endpoint';
+import { currentServerKey, electronBridge, resolveEndpoint, subscribeToDesktopEndpoint } from './endpoint';
 import { setSessionCheck } from './connectionMonitor';
 import { useConnection } from './connection';
 import { clearCacheForEndpoint, rememberUserId } from './message-cache';
-import { hydrateStorage } from './storage';
+import { hydrateStorage, keysWithPrefix } from './storage';
+import { sidecarLeftovers } from './sidecarLeftovers';
 
 type SessionUser = Session['user'];
+
+/**
+ * Deletes the sessions and caches earlier desktop builds filed under a
+ * Tailscale client's sidecar port (see sidecarLeftovers.ts): live bearer
+ * tokens nothing reads any more. Only while this desktop is such a client,
+ * keeping the default Solo/Host port's own session. Runs before the current
+ * token is loaded, because clearToken also clears the api-client's.
+ */
+async function forgetSidecarLeftovers(): Promise<void> {
+  const bridge = electronBridge();
+  if (!bridge) return;
+  let state;
+  try {
+    state = await bridge.instance.getState();
+  } catch {
+    return;
+  }
+  if (state.mode !== 'client' || state.client?.via !== 'tsnet') return;
+  const keep = [state.defaultPort, state.host?.port].filter((p): p is number => typeof p === 'number');
+  const keys = [...keysWithPrefix('loxaic-session-token:'), ...keysWithPrefix('loxaic-cache:')];
+  for (const endpoint of sidecarLeftovers(keys, keep)) {
+    await clearToken(endpoint);
+    clearCacheForEndpoint(endpoint);
+  }
+}
 
 /** How long the launch waits to learn who is signed in. A hung server — one
  * that accepts the connection and answers nothing, as a host that is asleep
@@ -73,7 +99,7 @@ const SessionContext = createContext<SessionState | null>(null);
  * nothing and its cache was unreadable offline.
  */
 function rememberSessionUser(userId: string): void {
-  const endpoint = currentEndpoint();
+  const endpoint = currentServerKey();
   if (endpoint) rememberUserId(endpoint, userId);
 }
 
@@ -92,6 +118,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
    * launch skipped. */
   const bootstrapSession = useCallback(async (state: { cancelled: boolean }) => {
     await resolveEndpoint();
+    await forgetSidecarLeftovers();
     let stored = await loadToken(); // also sets the api-client's AUTH_TOKEN
     let sessionUser: SessionUser | null = null;
 
@@ -223,7 +250,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     // desktop-only path, sign-out is the universal one. The remembered user
     // id goes with it (same prefix) — keeping it would leave a stale record of
     // the last account used on the machine, scoping data that no longer exists.
-    const endpoint = currentEndpoint();
+    const endpoint = currentServerKey();
     await clearToken(); // also clears the api-client's AUTH_TOKEN
     if (endpoint) clearCacheForEndpoint(endpoint);
     setToken(null);

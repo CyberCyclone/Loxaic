@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { currentEndpoint, onEndpointChange } from '@/lib/endpoint';
+import { currentEndpoint, currentServerKey, onEndpointChange } from '@/lib/endpoint';
 
 /**
  * The API endpoint currently in force, re-rendering when it changes.
@@ -13,4 +13,10 @@ import { currentEndpoint, onEndpointChange } from '@/lib/endpoint';
  */
 export function useEndpoint(): string | null {
   return useSyncExternalStore(onEndpointChange, currentEndpoint, currentEndpoint);
+}
+
+/** The server key in force (`currentServerKey`): what to scope a cache by,
+ * where `useEndpoint` is what to connect to. */
+export function useServerKey(): string | null {
+  return useSyncExternalStore(onEndpointChange, currentServerKey, currentServerKey);
 }

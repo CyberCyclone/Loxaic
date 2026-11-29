@@ -50,7 +50,8 @@ The one frontend (Expo + expo-router + gluestack-ui v5 + UniWind) for iOS, Andro
 - Every REST request in `packages/api-client` goes through `serverFetch`, which reports `answered`/`suspect`/`stalled` to the observer. `isUnreachableError` means exactly "no answer" (`ServerUnreachableError`); never count an HTTP error as down.
 - Only the `GET /health` probe can call the server down; a failed request never sets the state — 502/503 can come from our own server.
 - Anything read from storage at launch must wait for `hydrateStorage()` — child effects run before `SessionProvider`'s.
-- Electron is not same-origin: the API URL comes from `window.loxaic.apiBaseUrl` via `endpoint.ts`.
+- Electron is not same-origin: the API URL comes from the main process via `endpoint.ts` (`instance.getState()`); `window.loxaic.apiBaseUrl` is fixed at launch and goes stale after a server switch.
+- Key a token or cache by `currentServerKey()` (or `useServerKey`), never the request address: a desktop Tailscale client's requests go to a loopback port that changes every launch.
 - A new client socket reports through `trackSocket`, or the monitor cannot tell an "open" socket to a stopped server.
 
 ### Uploads

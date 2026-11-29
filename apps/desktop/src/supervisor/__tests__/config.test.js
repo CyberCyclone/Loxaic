@@ -6,6 +6,7 @@ import {
   advertiseUrlFor,
   bindHostFor,
   buildConfig,
+  clientServerKey,
   clientSettingsView,
   configPath,
   defaultHostName,
@@ -274,6 +275,33 @@ describe("tailnet settings", () => {
     const config = buildConfig({ mode: "host", host: { tailnet: { enabled: true, hostname: "gpu-box" } } });
     expect(hostSettingsView(config.host).tailnet).toEqual({ enabled: true, hostname: "gpu-box", funnel: false });
     expect(hostSettingsView(buildConfig({ mode: "host" }).host).tailnet).toBeNull();
+  });
+});
+
+describe("clientServerKey", () => {
+  it("files a direct client under the address it connects to", () => {
+    expect(clientServerKey({ hostUrl: "http://box.local:4100" })).toBe("http://box.local:4100");
+    expect(clientServerKey({ hostUrl: "http://box.local:4100", via: "direct" })).toBe("http://box.local:4100");
+  });
+
+  it("files a tailnet client under its host and control server, never a loopback port", () => {
+    expect(clientServerKey({ hostUrl: "https://loxaic", via: "tsnet" })).toBe("tsnet+tailscale+https://loxaic");
+    expect(clientServerKey({ hostUrl: "https://loxaic", via: "tsnet", controlUrl: "https://headscale.example.com" })).toBe(
+      "tsnet+https://headscale.example.com+https://loxaic",
+    );
+  });
+
+  it("keeps a short name on two networks, and on the LAN, apart", () => {
+    const keys = [
+      clientServerKey({ hostUrl: "https://loxaic", via: "tsnet" }),
+      clientServerKey({ hostUrl: "https://loxaic", via: "tsnet", controlUrl: "https://headscale.example.com" }),
+      clientServerKey({ hostUrl: "https://loxaic", via: "direct" }),
+    ];
+    expect(new Set(keys).size).toBe(3);
+  });
+
+  it("has no key without a client", () => {
+    expect(clientServerKey(null)).toBeNull();
   });
 });
 
