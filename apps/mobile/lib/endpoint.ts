@@ -77,6 +77,11 @@ export interface InstanceState {
   /** The mode config.json holds, even when nothing is running (`mode` null). */
   storedMode: 'solo' | 'host' | 'client' | null;
   apiBaseUrl: string | null;
+  /** What to file this server's session token and cache under, as the main
+   * process names it (`clientServerKey`): the stored host for a client
+   * started from config.json, `apiBaseUrl` otherwise. Absent from older
+   * desktop builds. */
+  serverKey?: string | null;
   needsOnboarding: boolean;
   defaultHostName: string;
   defaultPort: number;
@@ -250,15 +255,14 @@ let serverKey: string | null = null;
  * Usually the address the requests go to. Not for a desktop client: there the
  * requests go to the Tailscale sidecar's loopback proxy, whose port is new on
  * every launch and every server switch, so keying by it signed the person out
- * at each restart and stranded the cache. The host's own address is stable.
+ * at each restart and stranded the cache. The main process names the key
+ * (`serverKey`), because only it knows whether `apiBaseUrl` came from the
+ * stored client config or from a launch override pointing somewhere else.
+ * Kept while a tailnet join is still under way, so the stored session is
+ * found before the address arrives.
  */
-export function storageKeyFor(
-  apiBaseUrl: string | null,
-  state: Pick<InstanceState, 'mode' | 'storedMode' | 'client'> | null,
-): string | null {
-  if (!apiBaseUrl) return null;
-  const client = state && (state.mode ?? state.storedMode) === 'client' ? state.client?.hostUrl : null;
-  return client ?? apiBaseUrl;
+export function storageKeyFor(apiBaseUrl: string | null, state: Pick<InstanceState, 'serverKey'> | null): string | null {
+  return state?.serverKey ?? apiBaseUrl;
 }
 
 /**
@@ -285,7 +289,7 @@ async function desktopResolution(bridge: LoxaicBridge): Promise<{ url: string | 
  * Cached for the session; call `resolveEndpoint(true)` to force a re-probe
  * (e.g. after a connection failure).
  */
-export async function resolveEndpoint(force = false): Promise<string> {
+export async function resolveEndpoint(force = false): Promise<string | null> {
   if (resolved && !force) return resolved;
 
   const override = getItem('loxaic-endpoint');
@@ -304,6 +308,14 @@ export async function resolveEndpoint(force = false): Promise<string> {
       serverKey = desktop.key;
       setApiBaseUrl(desktop.url);
       return desktop.url;
+    }
+    // A client whose tailnet join outlasted the launch grace: its address
+    // arrives with a later push. Falling through would resolve to the page's
+    // own app:// origin, find no session under it and sign the person out.
+    if (desktop.key) {
+      resolved = null;
+      serverKey = desktop.key;
+      return null;
     }
   }
 
@@ -379,9 +391,21 @@ const listeners = new Set<EndpointListener>();
  */
 export function setEndpoint(url: string | null, key: string | null = url): void {
   resolved = url;
-  serverKey = url ? key : null;
+  serverKey = key;
   if (url) setApiBaseUrl(url);
   for (const listener of listeners) listener(url);
+}
+
+/**
+ * Resolve from scratch and tell every listener: the path for dropping a
+ * Settings override. The key comes from the resolution, not from the address
+ * (`setEndpoint(url)` alone would file a desktop client's session under its
+ * sidecar port and sign the person out).
+ */
+export async function refreshEndpoint(): Promise<string | null> {
+  const url = await resolveEndpoint(true);
+  setEndpoint(url, serverKey);
+  return url;
 }
 
 /** Subscribe to endpoint changes. Returns an unsubscribe function. */

@@ -31,7 +31,7 @@ import { clearToken, loadToken } from '@/lib/auth';
 import { useSession } from '@/lib/session';
 import { normalizeUrl } from '@/lib/server-address';
 import { setAuthToken } from '@loxaic/api-client';
-import { currentServerKey, electronBridge, resolveEndpoint, setEndpoint } from '@/lib/endpoint';
+import { currentServerKey, electronBridge, refreshEndpoint, setEndpoint } from '@/lib/endpoint';
 import { endpointFieldValue, endpointInUse, withoutStaleEndpoint } from '@/lib/endpointField';
 import { unreachableServerName } from '@/lib/instanceAddress';
 import { useEndpoint } from '@/hooks/useEndpoint';
@@ -165,14 +165,12 @@ export function SettingsModal({
       // the UI but never unset from it — the only way back was reinstalling.
       removeItem('loxaic-endpoint');
       setEndpoint(null);
-      // resolveEndpoint assigns the resolved value directly and never fires
-      // the listeners the chat/agent sockets subscribe to — only setEndpoint
-      // does. Without routing the result back through it, REST moves to the
-      // new server while both sockets stay connected to the old one until an
-      // app restart: a split-brain where the socket keeps streaming to a host
-      // the user thinks they left.
-      void resolveEndpoint(true).then(async (resolved) => {
-        if (resolved) setEndpoint(resolved);
+      // refreshEndpoint, not resolveEndpoint: the latter assigns directly and
+      // never fires the listeners the chat/agent sockets subscribe to, so REST
+      // moved to the new server while both sockets stayed on the old one. It
+      // also carries the resolved storage key, so a desktop client's session
+      // is still found by adoptSessionAt.
+      void refreshEndpoint().then(async () => {
         await adoptSessionAt();
       });
     }

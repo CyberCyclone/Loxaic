@@ -16,18 +16,20 @@ vi.mock('@loxaic/api-client', () => ({
   },
 }));
 
-const { storageKeyFor, resolveEndpoint, currentEndpoint, currentServerKey, setEndpoint, subscribeToDesktopEndpoint } = await import(
-  './endpoint'
-);
-type State = Parameters<typeof storageKeyFor>[1];
+const {
+  storageKeyFor,
+  resolveEndpoint,
+  refreshEndpoint,
+  currentEndpoint,
+  currentServerKey,
+  onEndpointChange,
+  setEndpoint,
+  subscribeToDesktopEndpoint,
+} = await import('./endpoint');
 
-const NUKE = 'https://loxaic-nuke.tail47eac7.ts.net';
-const tsnetClient = (apiBaseUrl: string | null) => ({
-  mode: 'client' as const,
-  storedMode: 'client' as const,
-  apiBaseUrl,
-  client: { hostUrl: NUKE, via: 'tsnet' as const, controlUrl: null },
-});
+const NUKE_KEY = 'tsnet+tailscale+https://loxaic-nuke.tail47eac7.ts.net';
+/** A tailnet client's state as the main process reports it. */
+const tsnetClient = (apiBaseUrl: string | null) => ({ mode: 'client' as const, apiBaseUrl, serverKey: NUKE_KEY });
 
 /** A desktop bridge whose launch-time address is `launch` and whose main process now reports `live`. */
 function desktop(launch: string | null, live: () => Promise<unknown>) {
@@ -59,24 +61,21 @@ afterEach(() => {
 });
 
 describe('storageKeyFor', () => {
-  it("files a desktop client under its host's address, not the sidecar's port", () => {
-    expect(storageKeyFor('http://127.0.0.1:59733', tsnetClient('http://127.0.0.1:59733') as State)).toBe(NUKE);
-    expect(storageKeyFor('http://127.0.0.1:51695', tsnetClient('http://127.0.0.1:51695') as State)).toBe(NUKE);
+  it('takes the key the main process names', () => {
+    expect(storageKeyFor('http://127.0.0.1:59733', { serverKey: NUKE_KEY })).toBe(NUKE_KEY);
+    // A launch override pointing at another server: the main process keys it
+    // by its own address, whatever host config.json names.
+    expect(storageKeyFor('https://a.example', { serverKey: 'https://a.example' })).toBe('https://a.example');
   });
 
-  it('keeps the request address for everything else', () => {
-    const solo = { mode: 'solo', storedMode: 'solo', client: null } as State;
-    expect(storageKeyFor('http://127.0.0.1:4100', solo)).toBe('http://127.0.0.1:4100');
+  it('keys by the address without a desktop, or from a desktop build that names no key', () => {
     expect(storageKeyFor('https://box.example', null)).toBe('https://box.example');
+    expect(storageKeyFor('http://127.0.0.1:4100', {})).toBe('http://127.0.0.1:4100');
   });
 
-  it('reads a stored client config while the stack is down', () => {
-    const down = { mode: null, storedMode: 'client', client: { hostUrl: NUKE, via: 'tsnet', controlUrl: null } } as State;
-    expect(storageKeyFor('http://127.0.0.1:1', down)).toBe(NUKE);
-  });
-
-  it('has no key without an address', () => {
-    expect(storageKeyFor(null, tsnetClient(null) as State)).toBeNull();
+  it('keeps the key while the address is not there yet', () => {
+    expect(storageKeyFor(null, { serverKey: NUKE_KEY })).toBe(NUKE_KEY);
+    expect(storageKeyFor(null, { serverKey: null })).toBeNull();
   });
 });
 
@@ -85,13 +84,21 @@ describe('resolveEndpoint on the desktop', () => {
     desktop('http://127.0.0.1:59733', () => Promise.resolve(tsnetClient('http://127.0.0.1:51695')));
     expect(await resolveEndpoint(true)).toBe('http://127.0.0.1:51695');
     expect(apiBase.url).toBe('http://127.0.0.1:51695');
-    expect(currentServerKey()).toBe(NUKE);
+    expect(currentServerKey()).toBe(NUKE_KEY);
   });
 
   it('falls back to the launch-time address when the main process cannot answer', async () => {
     desktop('http://127.0.0.1:4100', () => Promise.reject(new Error('no handler')));
     expect(await resolveEndpoint(true)).toBe('http://127.0.0.1:4100');
     expect(currentServerKey()).toBe('http://127.0.0.1:4100');
+  });
+
+  it("keeps a client's key while its tailnet join is still under way, never the page's origin", async () => {
+    desktop(null, () => Promise.resolve(tsnetClient(null)));
+    expect(await resolveEndpoint(true)).toBeNull();
+    expect(currentEndpoint()).toBeNull();
+    expect(currentServerKey()).toBe(NUKE_KEY);
+    expect(apiBase.url).toBeNull();
   });
 
   it('lets a Settings override win, keyed by itself', async () => {
@@ -106,8 +113,21 @@ describe('resolveEndpoint on the desktop', () => {
     subscribeToDesktopEndpoint();
     bridge.push(tsnetClient('http://127.0.0.1:51695'));
     expect(currentEndpoint()).toBe('http://127.0.0.1:51695');
-    expect(currentServerKey()).toBe(NUKE);
-    bridge.push({ ...tsnetClient(null) });
+    expect(currentServerKey()).toBe(NUKE_KEY);
+    bridge.push({ mode: null, apiBaseUrl: null, serverKey: null });
     expect(currentServerKey()).toBeNull();
+  });
+});
+
+describe('refreshEndpoint', () => {
+  it("keeps the resolved key when an override is dropped, and tells every listener", async () => {
+    desktop('http://127.0.0.1:59733', () => Promise.resolve(tsnetClient('http://127.0.0.1:51695')));
+    setEndpoint('https://pinned.example');
+    const heard: (string | null)[] = [];
+    const stop = onEndpointChange((url) => heard.push(url));
+    expect(await refreshEndpoint()).toBe('http://127.0.0.1:51695');
+    stop();
+    expect(heard).toEqual(['http://127.0.0.1:51695']);
+    expect(currentServerKey()).toBe(NUKE_KEY);
   });
 });

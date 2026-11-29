@@ -48,6 +48,7 @@ async function runGui() {
   const {
     DEFAULT_HOST_PORT,
     buildConfig,
+    clientServerKey,
     clientSettingsView,
     defaultHostName,
     defaultTailnetHostname,
@@ -516,7 +517,7 @@ async function runGui() {
           })
           .catch(() => undefined);
       }
-      return { apiBaseUrl: url, stack: null, mode: "client" };
+      return { apiBaseUrl: url, stack: null, mode: "client", client: config.client };
     }
     const started = await startStack({
       dataDir: dataDir(),
@@ -539,6 +540,12 @@ async function runGui() {
   let mainWindow = null;
   let stack = null;
   let apiBaseUrl = null;
+  // The stored client config `apiBaseUrl` was started from, or null when it
+  // came from anything else (a Solo/Host stack, --remote, TSNET_TARGET, the
+  // EXPO_PUBLIC_* probes, the dev server). Only then may the renderer file its
+  // session under the config's host: config.json can name a host B while a
+  // launch override points the requests at A.
+  let apiClient = null;
   let instanceMode = null;
   let startupError = null;
 
@@ -555,6 +562,8 @@ async function runGui() {
       // and the error — rather than vanishing along with it.
       storedMode: config?.mode ?? null,
       apiBaseUrl,
+      // What the renderer keys the session token and cache by (clientServerKey).
+      serverKey: apiClient ? clientServerKey(apiClient) : apiBaseUrl,
       // The one thing onboarding keys on: no stored config means show the
       // mode chooser rather than the app.
       needsOnboarding: instanceMode === null,
@@ -714,6 +723,7 @@ async function runGui() {
     const previous = stack;
     stack = null;
     apiBaseUrl = null;
+    apiClient = null;
     instanceMode = null;
     if (previous) await previous.stop().catch(() => undefined);
     // A host's sidecar is bound to the stack that just stopped (its upstream
@@ -729,6 +739,7 @@ async function runGui() {
       startupError = null;
       stack = started.stack;
       apiBaseUrl = started.apiBaseUrl;
+      apiClient = started.client ?? null;
       instanceMode = started.mode;
     } catch (err) {
       // The most likely failure here is the one that most needs explaining:
@@ -892,6 +903,7 @@ async function runGui() {
       const previous = stack;
       stack = null;
       apiBaseUrl = null;
+      apiClient = null;
       instanceMode = null;
       if (previous) await previous.stop().catch(() => undefined);
       await stopTsnet();
@@ -1065,7 +1077,7 @@ async function runGui() {
       void startupSplash.loadURL(launchSplashPageUrl()).catch(() => undefined);
     }
     try {
-      ({ apiBaseUrl, stack, mode: instanceMode } = await resolveApi());
+      ({ apiBaseUrl, stack, mode: instanceMode, client: apiClient = null } = await resolveApi());
     } catch (err) {
       // A configured install that cannot start (an unreachable external
       // database, a Host with no container engine) must still open its
@@ -1074,6 +1086,7 @@ async function runGui() {
       console.error(`[loxaic] ${err instanceof Error ? err.message : String(err)}`);
       startupError = err instanceof Error ? err.message : String(err);
       apiBaseUrl = null;
+      apiClient = null;
       stack = null;
       instanceMode = null;
     }

@@ -8,7 +8,7 @@ import { Text } from '@/components/ui/text';
 import { Input, InputField } from '@/components/ui/input';
 import { Button, ButtonText, ButtonSpinner } from '@/components/ui/button';
 import { Pressable } from '@/components/ui/pressable';
-import { currentEndpoint, electronBridge, resolveEndpoint, setEndpoint } from '@/lib/endpoint';
+import { currentEndpoint, electronBridge, refreshEndpoint, setEndpoint } from '@/lib/endpoint';
 import { getItem, setItem, removeItem } from '@/lib/storage';
 import { normalizeUrl, tailnetHint } from '@/lib/server-address';
 import { desktopServerAddress } from '@/lib/instanceAddress';
@@ -120,12 +120,10 @@ export function ServerPicker({
       // there, the collapsed line read "Server: not set" while the next
       // sign-in posted the password to the very address just removed —
       // and stored its token under the unscoped key, so the following
-      // launch signed the person straight out. resolveEndpoint assigns
-      // directly and fires no listener, so the result is routed back
-      // through setEndpoint, the same as Settings' own clear branch.
-      void resolveEndpoint(true).then((next) => {
-        if (next) setEndpoint(next);
-      });
+      // launch signed the person straight out. refreshEndpoint re-runs it
+      // and tells every listener, with the resolved storage key, the same as
+      // Settings' own clear branch.
+      void refreshEndpoint();
       setResult(null);
       onToggle(false);
       return;

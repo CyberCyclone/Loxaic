@@ -19,9 +19,35 @@ import { currentServerKey, electronBridge, resolveEndpoint, subscribeToDesktopEn
 import { setSessionCheck } from './connectionMonitor';
 import { useConnection } from './connection';
 import { clearCacheForEndpoint, rememberUserId } from './message-cache';
-import { hydrateStorage } from './storage';
+import { hydrateStorage, keysWithPrefix } from './storage';
+import { sidecarLeftovers } from './sidecarLeftovers';
 
 type SessionUser = Session['user'];
+
+/**
+ * Deletes the sessions and caches earlier desktop builds filed under a
+ * Tailscale client's sidecar port (see sidecarLeftovers.ts): live bearer
+ * tokens nothing reads any more. Only while this desktop is such a client,
+ * keeping the default Solo/Host port's own session. Runs before the current
+ * token is loaded, because clearToken also clears the api-client's.
+ */
+async function forgetSidecarLeftovers(): Promise<void> {
+  const bridge = electronBridge();
+  if (!bridge) return;
+  let state;
+  try {
+    state = await bridge.instance.getState();
+  } catch {
+    return;
+  }
+  if (state.mode !== 'client' || state.client?.via !== 'tsnet') return;
+  const keep = [state.defaultPort, state.host?.port].filter((p): p is number => typeof p === 'number');
+  const keys = [...keysWithPrefix('loxaic-session-token:'), ...keysWithPrefix('loxaic-cache:')];
+  for (const endpoint of sidecarLeftovers(keys, keep)) {
+    await clearToken(endpoint);
+    clearCacheForEndpoint(endpoint);
+  }
+}
 
 /** How long the launch waits to learn who is signed in. A hung server — one
  * that accepts the connection and answers nothing, as a host that is asleep
@@ -92,6 +118,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
    * launch skipped. */
   const bootstrapSession = useCallback(async (state: { cancelled: boolean }) => {
     await resolveEndpoint();
+    await forgetSidecarLeftovers();
     let stored = await loadToken(); // also sets the api-client's AUTH_TOKEN
     let sessionUser: SessionUser | null = null;
 

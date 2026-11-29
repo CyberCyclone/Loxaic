@@ -340,6 +340,21 @@ export function hostSettingsView(hostConfig) {
 }
 
 /** The client-mode counterpart of hostSettingsView. */
+/**
+ * What the renderer files a client's session token and offline cache under.
+ *
+ * The host's own address, never the request address: a tailnet client's
+ * requests go to the sidecar's loopback proxy, whose port is new on every
+ * launch. A tailnet client's key also names its control server and the route,
+ * so a short MagicDNS name on two networks (Tailscale and a Headscale), or a
+ * LAN name that matches a tailnet one, never shares a token.
+ */
+export function clientServerKey(clientConfig) {
+  if (!clientConfig?.hostUrl) return null;
+  if ((clientConfig.via ?? "direct") !== "tsnet") return clientConfig.hostUrl;
+  return `tsnet+${clientConfig.controlUrl ?? "tailscale"}+${clientConfig.hostUrl}`;
+}
+
 export function clientSettingsView(clientConfig) {
   if (!clientConfig) return null;
   return {
