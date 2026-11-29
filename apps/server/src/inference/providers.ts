@@ -1,6 +1,7 @@
 import { db, eq } from "@loxaic/db";
 import { inferenceProviders } from "@loxaic/db/schema";
-import { DEFAULT_PROVIDER_ID, isProviderSlug, parseModelRef } from "@loxaic/types";
+import { DEFAULT_PROVIDER_ID, parseModelRef } from "@loxaic/types";
+import { pickSlug, takenSlugs, withSlugLock, type SlugTx } from "./slugs.ts";
 import { decryptApiKey, encryptApiKey, ProviderKeyUnreadableError } from "./provider-secrets.ts";
 import { listServableModels, rowMmproj } from "../llama/catalog.ts";
 import { checkRoom, NoRoomError } from "../llama/room.ts";
@@ -528,15 +529,6 @@ function normalizePreset(raw: unknown): ProviderPreset | null {
   throw new ProviderInputError("Unknown provider preset");
 }
 
-function slugify(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 32)
-    .replace(/-+$/g, "");
-}
-
 /**
  * A free, slug-shaped identifier derived from the name.
  *
@@ -546,20 +538,14 @@ function slugify(value: string): string {
  * change. `default` is reserved: `ws/chat.ts` sends the literal string
  * "default" when a client names no model. A provider deleted and re-added
  * under the same name gets the same slug back, which rebinds every stored
- * reference to the new row.
+ * reference to the new row. Devices' slugs (#371) share the namespace
+ * (slugs.ts), so they are taken too.
+ *
+ * Pass the transaction `withSlugLock` opened when the row is inserted in it.
  */
-export async function allocateSlug(name: string): Promise<string> {
-  const base = slugify(name) || "provider";
-  const rows = await providerRows();
-  const taken = new Set(rows.map((r) => r.slug));
-  taken.add(DEFAULT_PROVIDER_ID);
-  let candidate = base;
-  if (!isProviderSlug(candidate)) candidate = "provider";
-  for (let n = 2; taken.has(candidate); n++) {
-    const suffix = `-${String(n)}`;
-    candidate = `${base.slice(0, 32 - suffix.length).replace(/-+$/g, "")}${suffix}`;
-  }
-  return candidate;
+export async function allocateSlug(name: string, tx?: SlugTx): Promise<string> {
+  const taken = tx ? await takenSlugs(tx) : await withSlugLock(takenSlugs);
+  return pickSlug(name, taken, "provider");
 }
 
 export interface CreateProviderInput {
@@ -583,7 +569,6 @@ export async function createProvider(input: CreateProviderInput, createdBy: stri
   const name = normalizeName(input.name);
   const row = {
     name,
-    slug: await allocateSlug(name),
     preset: normalizePreset(input.preset),
     baseUrl: normalizeBaseUrl(input.baseUrl),
     encryptedApiKey: typeof input.apiKey === "string" && input.apiKey ? encryptApiKey(input.apiKey) : null,
@@ -594,7 +579,11 @@ export async function createProvider(input: CreateProviderInput, createdBy: stri
     enabled: input.enabled === undefined ? true : Boolean(input.enabled),
     createdBy,
   };
-  const [created] = await db.insert(inferenceProviders).values(row).returning();
+  const created = await withSlugLock(async (tx) => {
+    const slug = await allocateSlug(name, tx);
+    const [inserted] = await tx.insert(inferenceProviders).values({ ...row, slug }).returning();
+    return inserted;
+  });
   invalidateProviderCache();
   return created;
 }

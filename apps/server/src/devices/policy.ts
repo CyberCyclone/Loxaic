@@ -1,0 +1,247 @@
+/**
+ * The decisions about devices as model providers (#371) that need no socket and
+ * no database: who may use a device, what of a device's own model list the
+ * host believes, and how one of its models looks in the picker.
+ *
+ * A device's model list is a claim. It comes from a desktop its owner controls,
+ * and other users read every string in it once the device is shared, so
+ * `sanitizeNodeModels` keeps only the fields the picker shows, each shape- and
+ * length-checked, and drops whatever fails rather than trusting it.
+ */
+import {
+  deviceProviderId,
+  formatModelRef,
+  isThinkingLevel,
+  type DeviceView,
+  type ModelInfo,
+  type ModelThinking,
+  type ThinkingLevel,
+} from "@loxaic/types";
+
+/** The most models one device may offer; more are dropped, not refused. */
+export const MAX_DEVICE_MODELS = 64;
+const MAX_ID_LENGTH = 256;
+const MAX_LABEL_LENGTH = 128;
+const MAX_CONTEXT_TOKENS = 16 * 1024 * 1024;
+const MAX_WIRE_LENGTH = 64;
+
+/** A model as a device offers it: the fields of its own listing the host
+ * shows, under the device's bare id (`<repo>:<quant>`). */
+export interface NodeModel {
+  id: string;
+  display_name: string;
+  quant: string;
+  format: string;
+  context_tokens: number;
+  max_context_tokens: number;
+  loaded_context_tokens: number | null;
+  context_source: ModelInfo["context_source"];
+  loaded: boolean;
+  loading: boolean;
+  pinned: boolean;
+  thinking: ModelThinking | null;
+  /** Whether it can be shown an image (the device's `modelSupportsImages`). */
+  vision: boolean;
+}
+
+/** The parts of a `devices` row these decisions read. */
+export interface DeviceAccess {
+  userId: string;
+  shared: boolean;
+  adminDisabled: boolean;
+}
+
+/**
+ * Whether `userId` may list and use a device's models. The owner always may —
+ * unless an admin switched the device off, which stops it for everyone, its
+ * owner included: an admin who disables a device is saying this host does not
+ * send work there.
+ */
+export function canUseDevice(device: DeviceAccess, userId: string): boolean {
+  if (device.adminDisabled) return false;
+  return device.userId === userId || device.shared;
+}
+
+/** Global, for `replace`; never `.test()` it (a `g` regex is stateful). */
+// eslint-disable-next-line no-control-regex -- stripping them is the point.
+const CONTROL_RE = /[\x00-\x1f\x7f]/g;
+// eslint-disable-next-line no-control-regex -- refusing them is the point.
+const HAS_CONTROL_RE = /[\x00-\x1f\x7f]/;
+
+/** A display string: control characters stripped, trimmed, capped; null when
+ * nothing is left or it is not a string. */
+export function cleanLabel(raw: unknown, max = MAX_LABEL_LENGTH): string | null {
+  if (typeof raw !== "string") return null;
+  const s = raw.replace(CONTROL_RE, "").trim().slice(0, max);
+  return s.length > 0 ? s : null;
+}
+
+function cleanId(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_ID_LENGTH) return null;
+  // An id is sent back to the device as the model to run and becomes part of
+  // a stored reference: refuse rather than repair anything odd in it.
+  return HAS_CONTROL_RE.test(raw) ? null : raw;
+}
+
+function tokenCount(raw: unknown): number | null {
+  return typeof raw === "number" && Number.isInteger(raw) && raw > 0 && raw <= MAX_CONTEXT_TOKENS ? raw : null;
+}
+
+const CONTEXT_SOURCES = new Set<ModelInfo["context_source"]>(["loaded", "max", "trained", "configured", "default"]);
+const DIALECTS = new Set<ModelThinking["dialect"]>(["llama", "openai", "openrouter"]);
+
+/** A device's thinking description, or null. The host builds request fields
+ * from `wire` (thinkingFields), so every value is held to a short plain word. */
+export function sanitizeThinking(raw: unknown): ModelThinking | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const t = raw as Record<string, unknown>;
+  if (!Array.isArray(t.levels) || typeof t.toggle !== "boolean") return null;
+  if (typeof t.dialect !== "string" || !DIALECTS.has(t.dialect as ModelThinking["dialect"])) return null;
+  const levels: ThinkingLevel[] = [];
+  for (const level of t.levels) {
+    if (!isThinkingLevel(level)) return null;
+    if (!levels.includes(level)) levels.push(level);
+  }
+  if (levels.length === 0) return null;
+  const wire: Partial<Record<ThinkingLevel, string>> = {};
+  if (t.wire !== null && typeof t.wire === "object" && !Array.isArray(t.wire)) {
+    for (const [level, word] of Object.entries(t.wire as Record<string, unknown>)) {
+      if (!isThinkingLevel(level) || typeof word !== "string") continue;
+      if (word.length === 0 || word.length > MAX_WIRE_LENGTH || !/^[A-Za-z0-9_.-]+$/.test(word)) continue;
+      wire[level] = word;
+    }
+  }
+  return { levels, toggle: t.toggle, dialect: t.dialect as ModelThinking["dialect"], wire };
+}
+
+function sanitizeNodeModel(raw: unknown): NodeModel | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const m = raw as Record<string, unknown>;
+  const id = cleanId(m.id);
+  if (!id) return null;
+  const context = tokenCount(m.context_tokens);
+  if (context === null) return null;
+  const max = tokenCount(m.max_context_tokens) ?? context;
+  const source = typeof m.context_source === "string" && CONTEXT_SOURCES.has(m.context_source as ModelInfo["context_source"])
+    ? (m.context_source as ModelInfo["context_source"])
+    : "default";
+  return {
+    id,
+    display_name: cleanLabel(m.display_name) ?? id.slice(0, MAX_LABEL_LENGTH),
+    quant: cleanLabel(m.quant, 32) ?? "—",
+    format: cleanLabel(m.format, 16) ?? "—",
+    context_tokens: context,
+    max_context_tokens: Math.max(max, context),
+    loaded_context_tokens: tokenCount(m.loaded_context_tokens),
+    context_source: source,
+    loaded: m.loaded === true,
+    loading: m.loading === true,
+    pinned: m.pinned === true,
+    thinking: sanitizeThinking(m.thinking),
+    vision: m.vision === true,
+  };
+}
+
+/**
+ * What the host keeps of a device's model list: valid entries only, the first
+ * of any repeated id, at most `MAX_DEVICE_MODELS`. Null when the list itself
+ * is not a list — a protocol error, which the caller treats as such.
+ */
+export function sanitizeNodeModels(raw: unknown): NodeModel[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: NodeModel[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (out.length >= MAX_DEVICE_MODELS) break;
+    const model = sanitizeNodeModel(entry);
+    if (!model || seen.has(model.id)) continue;
+    seen.add(model.id);
+    out.push(model);
+  }
+  return out;
+}
+
+/** The parts of a device a model's listing entry is stamped with. */
+export interface DeviceStamp {
+  id: string;
+  userId: string;
+  instanceId: string;
+  name: string;
+  slug: string;
+  ownerName: string;
+}
+
+/**
+ * One of a device's models as `GET /v1/models` lists it to `viewerId`.
+ *
+ * Its reference is `slug::<bare id>` and its provider is the device itself, so
+ * the picker groups it under the machine's name. It never carries context
+ * stages: those switch a model's load on the host's own router, and a device's
+ * router is not the host's to switch (#371, v1). Owner-only facts (the
+ * machine's `instanceId`) reach only the owner, and the owner's name only
+ * everyone else — the owner knows whose device it is.
+ */
+export function stampDeviceModel(model: NodeModel, device: DeviceStamp, viewerId: string, online: boolean): ModelInfo {
+  const mine = device.userId === viewerId;
+  const info: ModelInfo = {
+    id: formatModelRef(device.slug, model.id),
+    display_name: model.display_name,
+    quant: model.quant,
+    format: model.format,
+    context_tokens: model.context_tokens,
+    max_context_tokens: model.max_context_tokens,
+    loaded_context_tokens: model.loaded_context_tokens,
+    context_source: model.context_source,
+    location: "device",
+    host_id: device.id,
+    host_name: device.name,
+    price: 0,
+    loaded: online && model.loaded,
+    provider_id: deviceProviderId(device.id),
+    provider_name: device.name,
+    upstream_id: model.id,
+    device_id: device.id,
+  };
+  if (online && model.loading) info.loading = true;
+  if (model.pinned) info.pinned = true;
+  if (model.thinking) info.thinking = model.thinking;
+  if (mine) info.device_instance_id = device.instanceId;
+  else info.device_owner_name = device.ownerName;
+  if (!online) info.offline = true;
+  return info;
+}
+
+/** The parts of a `devices` row a `DeviceView` is built from. */
+export interface DeviceRowLike extends DeviceAccess {
+  id: string;
+  instanceId: string;
+  name: string;
+  platform: string;
+  slug: string;
+  lastSeenAt: Date | null;
+}
+
+/** A device as its owner or an admin sees it in a list. */
+export function toDeviceView(
+  row: DeviceRowLike,
+  ownerName: string,
+  viewerId: string,
+  live: { online: boolean; modelCount: number },
+): DeviceView {
+  const mine = row.userId === viewerId;
+  return {
+    id: row.id,
+    name: row.name,
+    platform: row.platform,
+    slug: row.slug,
+    owner_id: row.userId,
+    owner_name: ownerName,
+    mine,
+    shared: row.shared,
+    admin_disabled: row.adminDisabled,
+    online: live.online,
+    last_seen_at: row.lastSeenAt ? row.lastSeenAt.toISOString() : null,
+    model_count: live.modelCount,
+    ...(mine ? { instance_id: row.instanceId } : {}),
+  };
+}
