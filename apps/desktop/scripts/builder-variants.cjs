@@ -114,6 +114,9 @@ function configFor(rawVariant) {
       // macOS bundle would otherwise ship Chromium with none of its notices.
       { from: "resources/electron-licenses/LICENSE.electron.txt", to: "LICENSE.electron.txt" },
       { from: "resources/electron-licenses/LICENSES.chromium.html", to: "LICENSES.chromium.html" },
+      // For src/window-icon.js: Linux shows a window's own icon in the taskbar
+      // when no launcher entry is matched to the window.
+      { from: ICON, to: "icon.png" },
     ],
     artifactName: variant.artifactName,
     afterPack: checkPackagedApp,
@@ -224,19 +227,31 @@ async function checkPackagedApp(context) {
     throw new Error(`The packaged app at ${resourcesDir} is missing ${missing.join(", ")}.`);
   }
   if (context.electronPlatformName === "darwin") {
-    const icon = macIconFile(path.join(resourcesDir, "..", "Info.plist"));
-    if (icon === null || icon === "electron.icns" || !existsSync(path.join(resourcesDir, icon))) {
-      throw new Error(`The packaged app's icon is ${icon ?? "missing"}, not Loxaic's: check that ${ICON} exists and mac.icon names it.`);
-    }
+    const problem = macIconProblem(path.join(resourcesDir, "..", "Info.plist"), resourcesDir);
+    if (problem) throw new Error(`${problem} Check that ${ICON} exists and mac.icon names it.`);
   }
 }
 
-/** CFBundleIconFile from a bundle's Info.plist (electron-builder writes XML), or null. */
-function macIconFile(plistPath) {
+/** Why a Mac bundle would not show Loxaic's icon, or null when it would. */
+function macIconProblem(plistPath, resourcesDir) {
   const { existsSync, readFileSync } = require("node:fs");
-  if (!existsSync(plistPath)) return null;
-  const match = /<key>CFBundleIconFile<\/key>\s*<string>([^<]+)<\/string>/.exec(readFileSync(plistPath, "utf8"));
-  return match ? match[1] : null;
+  const path = require("node:path");
+  if (!existsSync(plistPath)) return `The packaged app has no Info.plist at ${plistPath}.`;
+  let text = readFileSync(plistPath);
+  // electron-builder writes XML. A binary plist is read the way macOS reads
+  // it; Mac packaging runs on macOS, where plutil is.
+  if (text.subarray(0, 6).toString() === "bplist") {
+    const { execFileSync } = require("node:child_process");
+    text = execFileSync("plutil", ["-convert", "xml1", "-o", "-", plistPath]);
+  }
+  const match = /<key>CFBundleIconFile<\/key>\s*<string>([^<]+)<\/string>/.exec(text.toString("utf8"));
+  if (!match) return "The packaged app's Info.plist names no CFBundleIconFile.";
+  const name = match[1];
+  if (/^electron(\.icns)?$/.test(name)) return `The packaged app carries Electron's own icon (${name}), not Loxaic's.`;
+  // macOS also accepts the name without its extension.
+  const file = path.extname(name) ? name : `${name}.icns`;
+  if (!existsSync(path.join(resourcesDir, file))) return `The packaged app's Info.plist names ${name}, but ${resourcesDir} has no ${file}.`;
+  return null;
 }
 
 /**

@@ -182,9 +182,10 @@ describe("the electron-builder config", () => {
     expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1024, 1024]);
   });
 
-  it("fails a Mac package that carries Electron's icon instead of Loxaic's", async () => {
+  it("fails a Mac package that would not show Loxaic's icon, saying which way", async () => {
     const contentsDir = mkdtempSync(path.join(os.tmpdir(), "loxaic-packed-"));
     const resourcesDir = path.join(contentsDir, "Resources");
+    const infoPlist = path.join(contentsDir, "Info.plist");
     const context = { appOutDir: "/unused", electronPlatformName: "darwin", arch: 3, packager: { getResourcesDir: () => resourcesDir } };
     const make = (rel) => {
       mkdirSync(path.dirname(path.join(resourcesDir, rel)), { recursive: true });
@@ -194,19 +195,72 @@ describe("the electron-builder config", () => {
       const { PAYLOAD_REQUIRED } = await import("../server-payload.mjs");
       for (const required of PAYLOAD_REQUIRED) make(`server/${required}`);
       for (const executable of postgresExecutables("darwin", "arm64")) make(`app/node_modules/${executable}`);
+      await expect(checkPackagedApp(context)).rejects.toThrow(/has no Info\.plist/);
+      writeFileSync(infoPlist, plist("x").replace(/<key>CFBundleIconFile<\/key>\s*<string>x<\/string>/, ""));
+      await expect(checkPackagedApp(context)).rejects.toThrow(/names no CFBundleIconFile/);
       make("electron.icns");
-      writeFileSync(path.join(contentsDir, "Info.plist"), plist("electron.icns"));
-      await expect(checkPackagedApp(context)).rejects.toThrow(/icon is electron\.icns/);
+      writeFileSync(infoPlist, plist("electron.icns"));
+      await expect(checkPackagedApp(context)).rejects.toThrow(/Electron's own icon \(electron\.icns\)/);
       // Named, but never copied in.
-      writeFileSync(path.join(contentsDir, "Info.plist"), plist("icon.icns"));
-      await expect(checkPackagedApp(context)).rejects.toThrow(/icon is icon\.icns/);
+      writeFileSync(infoPlist, plist("icon.icns"));
+      await expect(checkPackagedApp(context)).rejects.toThrow(/names icon\.icns, but .* has no icon\.icns/);
       make("icon.icns");
       await expect(checkPackagedApp(context)).resolves.toBeUndefined();
-      // Linux and Windows have no Info.plist to read.
-      await expect(checkPackagedApp({ ...context, electronPlatformName: "linux", arch: 1 })).rejects.toThrow(/linux-x64/);
+      // macOS accepts the name without its extension.
+      writeFileSync(infoPlist, plist("icon"));
+      await expect(checkPackagedApp(context)).resolves.toBeUndefined();
     } finally {
       rmSync(contentsDir, { recursive: true, force: true });
     }
+  });
+
+  it.runIf(process.platform === "darwin")("reads a binary Info.plist the way macOS does", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const contentsDir = mkdtempSync(path.join(os.tmpdir(), "loxaic-packed-"));
+    const resourcesDir = path.join(contentsDir, "Resources");
+    const make = (rel) => {
+      mkdirSync(path.dirname(path.join(resourcesDir, rel)), { recursive: true });
+      writeFileSync(path.join(resourcesDir, rel), "");
+    };
+    try {
+      const { PAYLOAD_REQUIRED } = await import("../server-payload.mjs");
+      for (const required of PAYLOAD_REQUIRED) make(`server/${required}`);
+      for (const executable of postgresExecutables("darwin", "arm64")) make(`app/node_modules/${executable}`);
+      make("icon.icns");
+      const infoPlist = path.join(contentsDir, "Info.plist");
+      writeFileSync(infoPlist, plist("icon.icns"));
+      execFileSync("plutil", ["-convert", "binary1", infoPlist]);
+      expect(readFileSync(infoPlist).subarray(0, 6).toString()).toBe("bplist");
+      const context = { appOutDir: "/unused", electronPlatformName: "darwin", arch: 3, packager: { getResourcesDir: () => resourcesDir } };
+      await expect(checkPackagedApp(context)).resolves.toBeUndefined();
+    } finally {
+      rmSync(contentsDir, { recursive: true, force: true });
+    }
+  });
+
+  it("checks no Info.plist on Linux or Windows, which have none", async () => {
+    const outDir = mkdtempSync(path.join(os.tmpdir(), "loxaic-packed-"));
+    const resourcesDir = path.join(outDir, "resources");
+    const make = (rel) => {
+      mkdirSync(path.dirname(path.join(resourcesDir, rel)), { recursive: true });
+      writeFileSync(path.join(resourcesDir, rel), "");
+    };
+    try {
+      const { PAYLOAD_REQUIRED } = await import("../server-payload.mjs");
+      for (const required of PAYLOAD_REQUIRED) make(`server/${required}`);
+      for (const executable of [...postgresExecutables("linux", "x64"), ...postgresExecutables("win32", "x64")]) make(`app/node_modules/${executable}`);
+      // electron-builder's Arch enum: 1 is x64.
+      const context = { appOutDir: outDir, arch: 1, packager: { getResourcesDir: () => resourcesDir } };
+      await expect(checkPackagedApp({ ...context, electronPlatformName: "linux" })).resolves.toBeUndefined();
+      await expect(checkPackagedApp({ ...context, electronPlatformName: "win32" })).resolves.toBeUndefined();
+    } finally {
+      rmSync(outDir, { recursive: true, force: true });
+    }
+  });
+
+  it("ships the icon for Linux windows to show", () => {
+    const shipped = configFor("beta").extraResources.find((r) => r.to === "icon.png");
+    expect(shipped?.from).toBe(ICON);
   });
 
   it("names embedded-postgres's binaries package the way its own loader imports it", () => {

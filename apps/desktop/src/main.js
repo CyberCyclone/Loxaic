@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { describeFetchError } from "./fetch-error.js";
 import { forwardPowerEvents } from "./power.js";
 import { launchSplashPageUrl, SPLASH_BACKGROUND } from "./launch-splash.js";
+import { windowIconOptions } from "./window-icon.js";
 import { DEV_SERVER_WAIT_MS, devUrls, isMetroStatus, loadDevRenderer, serverWaitingPageUrl, waitUntil } from "./dev-launch.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -456,6 +457,7 @@ async function runGui() {
         // closed the moment the real window is constructed (createWindow), not
         // once that window has loaded, which can be minutes more of Metro.
         startupSplash = new BrowserWindow({
+          ...windowIconOptions({ platform: process.platform, isPackaged: app.isPackaged, resourcesPath: process.resourcesPath }),
           width: 560,
           height: 320,
           resizable: false,
@@ -996,6 +998,7 @@ async function runGui() {
 
   async function createWindow() {
     mainWindow = new BrowserWindow({
+      ...windowIconOptions({ platform: process.platform, isPackaged: app.isPackaged, resourcesPath: process.resourcesPath }),
       width: 1280,
       height: 800,
       minWidth: 900,
@@ -1055,6 +1058,7 @@ async function runGui() {
       // `startupSplash` with the dev-server waiting window: createWindow
       // destroys it, and window-all-closed ignores it being closed.
       startupSplash = new BrowserWindow({
+        ...windowIconOptions({ platform: process.platform, isPackaged: app.isPackaged, resourcesPath: process.resourcesPath }),
         width: 420,
         height: 300,
         resizable: false,
