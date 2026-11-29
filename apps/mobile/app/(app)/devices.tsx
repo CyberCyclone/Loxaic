@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useRouter } from 'expo-router';
 import { ScrollView } from 'react-native';
 import { Box } from '@/components/ui/box';
 import { HStack } from '@/components/ui/hstack';
@@ -26,6 +27,7 @@ import type { DeviceView } from '@loxaic/api-client';
  */
 export default function DevicesScreen() {
   const shell = useShell();
+  const router = useRouter();
   const { token, isAdmin } = useSession();
   const reachable = useServerReachable();
   const { mine, all, loading, loadError, adminLoadError, busy, refresh, share, forget, adminSet } = useDevices(token, isAdmin);
@@ -97,6 +99,22 @@ export default function DevicesScreen() {
                 <Text testID={`devices.row.${d.id}.sharing`} size="2xs" className="text-muted-foreground">
                   {sharingLine(d)}
                 </Text>
+                {d.online && !d.admin_disabled && (
+                  // Its downloads, runtime and which models are on: the Host
+                  // Models screen, aimed at this device (#371).
+                  <Button
+                    testID={`devices.row.${d.id}.manage`}
+                    size="sm"
+                    variant="outline"
+                    className="self-start"
+                    isDisabled={!reachable}
+                    onPress={() => {
+                      router.push({ pathname: '/host-models', params: { device: d.id, name: d.name } });
+                    }}
+                  >
+                    <ButtonText>Manage models</ButtonText>
+                  </Button>
+                )}
                 {!d.online && (
                   <Button
                     testID={`devices.row.${d.id}.forget`}

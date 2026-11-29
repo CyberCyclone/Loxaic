@@ -1,14 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Trash2, TriangleAlert } from 'lucide-react-native';
-import {
-  getRuntimeVersions,
-  type CustomRuntimeBackend,
-  type CustomRuntimeBuild,
-  type LocalRuntimeView,
-  type RuntimeReleaseRow,
-  type RuntimeSelection,
-  type RuntimeVersionsView,
-} from '@loxaic/api-client';
+import { type CustomRuntimeBackend, type CustomRuntimeBuild, type LocalRuntimeView, type RuntimeReleaseRow, type RuntimeSelection, type RuntimeVersionsView } from '@loxaic/api-client';
 import {
   Modal,
   ModalBackdrop,
@@ -48,6 +40,7 @@ import {
   type RowAction,
 } from '@/lib/runtimeVersions';
 import { TRUNCATE_TEXT } from '@/lib/truncate';
+import { useIsDeviceTarget, useLocalModelsApi } from '@/components/localModels/LocalModelsTarget';
 
 export interface RuntimeVersionActions {
   downloadVersion: (tag: string) => Promise<boolean>;
@@ -114,6 +107,8 @@ function Pill({ label, tone, testID }: { label: string; tone: 'warning' | 'prima
  * always asks first — inline, since nothing in this app stacks dialogs.
  */
 export function RuntimeVersionModal({ open, runtime, onClose, actions }: RuntimeVersionModalProps) {
+  const api = useLocalModelsApi();
+  const isDevice = useIsDeviceTarget();
   const reachable = useServerReachable();
   const [view, setView] = useState<RuntimeVersionsView | null>(null);
   /** The pages of releases loaded so far, by page number. */
@@ -150,7 +145,7 @@ export function RuntimeVersionModal({ open, runtime, onClose, actions }: Runtime
     const asked = signatureNow.current;
     (head ? setLoading : setLoadingMore)(true);
     try {
-      const next = await getRuntimeVersions(opts.q ? { q: opts.q } : { page: opts.page });
+      const next = await api.getRuntimeVersions(opts.q ? { q: opts.q } : { page: opts.page });
       if (!requests.current.current(mine)) return;
       if (requests.current.takeView(mine)) {
         setView(next);
@@ -174,7 +169,7 @@ export function RuntimeVersionModal({ open, runtime, onClose, actions }: Runtime
     } finally {
       if (requests.current.current(mine)) (head ? setLoading : setLoadingMore)(false);
     }
-  }, []);
+  }, [api]);
 
   // What is chosen, and which downloads are running or have failed. When any
   // of it changes — a download finishing drops out of the list — the first
@@ -645,7 +640,9 @@ export function RuntimeVersionModal({ open, runtime, onClose, actions }: Runtime
                   </Text>
                   {!view.customAllowed ? (
                     <Text testID="localModels.versions.custom.off" size="xs" className="text-muted-foreground">
-                      Third-party builds are switched off on this server (LLAMA_CUSTOM_RUNTIMES=off).
+                      {isDevice
+                        ? 'A device runs official llama.cpp builds only when it is managed through the server.'
+                        : 'Third-party builds are switched off on this server (LLAMA_CUSTOM_RUNTIMES=off).'}
                     </Text>
                   ) : (
                     <>

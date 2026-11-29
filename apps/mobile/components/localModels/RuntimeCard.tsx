@@ -27,6 +27,7 @@ import {
   type ServerProblem,
 } from '@/lib/extraOptions';
 import { AdminSettingsError } from '@loxaic/api-client';
+import { useIsDeviceTarget } from '@/components/localModels/LocalModelsTarget';
 import { cpuWarning, formatBytes, gpuJobLimitWarning, restartHeadline, runtimeHeadline, slotCacheDiskWarning } from '@/lib/localModels';
 import { bundledNewerNote, changeVersionControl, offersRevert, versionLabel } from '@/lib/runtimeVersions';
 import { useServerReachable } from '@/lib/connection';
@@ -71,6 +72,9 @@ interface RuntimeCardProps {
  * running on the CPU says so for as long as it does.
  */
 export function RuntimeCard({ runtime, settings, models, onRestart, onSettings, onChangeVersion, onRevertVersion }: RuntimeCardProps) {
+  // A device's own screen (#371): it takes no extra options and holds no
+  // HuggingFace token through the host.
+  const isDevice = useIsDeviceTarget();
   const [advanced, setAdvanced] = useState(false);
   const [confirmCpu, setConfirmCpu] = useState(false);
   const [token, setToken] = useState('');
@@ -315,6 +319,7 @@ export function RuntimeCard({ runtime, settings, models, onRestart, onSettings, 
             </VStack>
           )}
 
+          {!isDevice && (
           <VStack space="xs">
             <Text size="xs" className="text-muted-foreground">
               HuggingFace token{settings.envOverrides.hfToken ? ' (pinned by HF_TOKEN)' : settings.hasHfToken ? ' (set)' : ''}
@@ -354,10 +359,11 @@ export function RuntimeCard({ runtime, settings, models, onRestart, onSettings, 
               Needed only for gated models (Llama, Gemma and similar), after accepting their terms on huggingface.co.
             </Text>
           </VStack>
+          )}
 
           {/* Absent from a server that predates extra options: it would
               ignore a save, and the rows would vanish at the next poll. */}
-          {runtime.extraOptions !== undefined && (
+          {runtime.extraOptions !== undefined && !isDevice && (
             <RouterOptions
               runtime={runtime}
               reachable={reachable}

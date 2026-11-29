@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { getLlamaOptions, type LlamaOptionInfo } from '@loxaic/api-client';
+import { type LlamaOptionInfo } from '@loxaic/api-client';
 import { describeRequestError } from '@/lib/connection';
+import { useLocalModelsApi } from '@/components/localModels/LocalModelsTarget';
 
 export interface LlamaOptionsState {
   /** What the running build lists in its `--help`, or null while asking or
@@ -17,12 +18,13 @@ export interface LlamaOptionsState {
  * when `version` changes, since a different build may take different ones.
  */
 export function useLlamaOptions(active: boolean, version: string | null): LlamaOptionsState {
+  const api = useLocalModelsApi();
   const [state, setState] = useState<LlamaOptionsState>({ options: null, unavailable: null, loading: false });
   useEffect(() => {
     if (!active) return;
     let cancelled = false;
     setState((s) => ({ ...s, loading: true }));
-    getLlamaOptions()
+    api.getLlamaOptions()
       .then((r) => {
         if (!cancelled) setState({ options: r.options, unavailable: r.unavailable, loading: false });
       })
@@ -30,6 +32,6 @@ export function useLlamaOptions(active: boolean, version: string | null): LlamaO
         if (!cancelled) setState({ options: null, unavailable: describeRequestError(err, "Could not ask which options llama.cpp takes."), loading: false });
       });
     return () => { cancelled = true; };
-  }, [active, version]);
+  }, [api, active, version]);
   return state;
 }
