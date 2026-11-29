@@ -22,7 +22,7 @@ import {
   type Conversation as ApiConversation,
 } from '@loxaic/api-client';
 import type { McpOverrides, ThinkingLevel } from '@loxaic/types';
-import { useEndpoint } from './useEndpoint';
+import { useEndpoint, useServerKey } from './useEndpoint';
 import { NOT_SENT_RECONNECTING, isOffline } from '@/lib/connection';
 import { onReconnectRequest, trackSocket, untrackSocket } from '@/lib/connectionMonitor';
 import { lastUserId, readCachedConversations, removeCachedConversation, writeCachedConversation, writeCachedList } from '@/lib/message-cache';
@@ -179,19 +179,22 @@ export function useChatSession(
   // mode switch or a Settings change reconnects to the new host instead of
   // silently holding the old one until the app restarts.
   const endpoint = useEndpoint();
+  // The cache's scope, not the request address: a desktop client's requests
+  // go to a sidecar port that changes on every launch.
+  const serverKey = useServerKey();
   const { user } = useSession();
 
   /** Where this user's cache lives. Null until both parts are known — caching
    * under a guessed scope would leak one user's threads to the next. */
   const cacheScope = useCallback(() => {
-    if (!endpoint) return null;
+    if (!serverKey) return null;
     // Falls back to the remembered id: offline, the session bootstrap can't
     // reach the server, so `user` is null — and that is precisely when the
     // cache needs to be readable.
-    const userId = user?.id ?? lastUserId(endpoint);
+    const userId = user?.id ?? lastUserId(serverKey);
     if (!userId) return null;
-    return { endpoint, userId };
-  }, [endpoint, user?.id]);
+    return { endpoint: serverKey, userId };
+  }, [serverKey, user?.id]);
 
   // The history loader is a stable callback (it must not re-create per render
   // — `loadedConvIdsRef` dedupes against it), so it reads the scope through a

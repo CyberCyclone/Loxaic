@@ -7,7 +7,8 @@ import { getItem } from './storage';
  *
  * Candidates, in order of preference:
  *   1. Settings override (`loxaic-endpoint`) — always wins, no probing.
- *   2. Electron bridge (`window.loxaic.apiBaseUrl`) — see below.
+ *   2. Electron main process (`instance.getState().apiBaseUrl`, falling back
+ *      to the launch-time `window.loxaic.apiBaseUrl`) — see below.
  *   3. LAN URL (EXPO_PUBLIC_LAN_API_URL) — fastest when at home.
  *   4. Public/tailnet URL (EXPO_PUBLIC_API_URL) — works anywhere on the tailnet.
  *   5. Platform dev default (localhost / 10.0.2.2).
@@ -241,6 +242,43 @@ async function probe(url: string): Promise<boolean> {
 }
 
 let resolved: string | null = null;
+let serverKey: string | null = null;
+
+/**
+ * The name this server's session token and offline cache are filed under.
+ *
+ * Usually the address the requests go to. Not for a desktop client: there the
+ * requests go to the Tailscale sidecar's loopback proxy, whose port is new on
+ * every launch and every server switch, so keying by it signed the person out
+ * at each restart and stranded the cache. The host's own address is stable.
+ */
+export function storageKeyFor(
+  apiBaseUrl: string | null,
+  state: Pick<InstanceState, 'mode' | 'storedMode' | 'client'> | null,
+): string | null {
+  if (!apiBaseUrl) return null;
+  const client = state && (state.mode ?? state.storedMode) === 'client' ? state.client?.hostUrl : null;
+  return client ?? apiBaseUrl;
+}
+
+/**
+ * Where a desktop renderer's requests go, asked of the main process now.
+ *
+ * Never the bridge's `apiBaseUrl` alone when the main process can answer: that
+ * is fixed when the window opens, so after a server switch it names the
+ * previous sidecar's port, which is closed. Onboarding re-resolves right after
+ * its switch, and reading it there sent every request to that dead port.
+ */
+async function desktopResolution(bridge: LoxaicBridge): Promise<{ url: string | null; key: string | null }> {
+  let live: InstanceState | null;
+  try {
+    live = await bridge.instance.getState();
+  } catch {
+    live = null;
+  }
+  const url = live ? live.apiBaseUrl : bridge.apiBaseUrl;
+  return { url, key: storageKeyFor(url, live) };
+}
 
 /**
  * Resolve the best API endpoint and configure the api-client with it.
@@ -253,15 +291,20 @@ export async function resolveEndpoint(force = false): Promise<string> {
   const override = getItem('loxaic-endpoint');
   if (override) {
     resolved = override;
+    serverKey = override;
     setApiBaseUrl(override);
     return override;
   }
 
-  const electronUrl = typeof window !== 'undefined' ? (window as ElectronWindow).loxaic?.apiBaseUrl : null;
-  if (electronUrl) {
-    resolved = electronUrl;
-    setApiBaseUrl(electronUrl);
-    return electronUrl;
+  const bridge = electronBridge();
+  if (bridge) {
+    const desktop = await desktopResolution(bridge);
+    if (desktop.url) {
+      resolved = desktop.url;
+      serverKey = desktop.key;
+      setApiBaseUrl(desktop.url);
+      return desktop.url;
+    }
   }
 
   if (Platform.OS === 'web' && typeof window !== 'undefined') {
@@ -275,6 +318,7 @@ export async function resolveEndpoint(force = false): Promise<string> {
         ? `${window.location.protocol}//${window.location.hostname}:4000`
         : window.location.origin;
     resolved = url;
+    serverKey = url;
     setApiBaseUrl(url);
     return url;
   }
@@ -290,6 +334,7 @@ export async function resolveEndpoint(force = false): Promise<string> {
     const winner = candidates.find((_, i) => results[i]);
     if (winner) {
       resolved = winner;
+      serverKey = winner;
       setApiBaseUrl(winner);
       return winner;
     }
@@ -297,11 +342,13 @@ export async function resolveEndpoint(force = false): Promise<string> {
     // start working once the tailnet reconnects) and let callers re-probe.
     const best = remote ?? candidates[0];
     resolved = best;
+    serverKey = best;
     setApiBaseUrl(best);
     return best;
   }
 
   resolved = fallback;
+  serverKey = fallback;
   setApiBaseUrl(fallback);
   return fallback;
 }
@@ -309,6 +356,11 @@ export async function resolveEndpoint(force = false): Promise<string> {
 /** Currently resolved endpoint, if resolution has run. */
 export function currentEndpoint(): string | null {
   return resolved;
+}
+
+/** What to file this server's token and cache under (`storageKeyFor`). */
+export function currentServerKey(): string | null {
+  return serverKey;
 }
 
 type EndpointListener = (url: string | null) => void;
@@ -325,8 +377,9 @@ const listeners = new Set<EndpointListener>();
  * `null` clears the resolution — the caller has removed the override and the
  * next `resolveEndpoint()` should start over.
  */
-export function setEndpoint(url: string | null): void {
+export function setEndpoint(url: string | null, key: string | null = url): void {
   resolved = url;
+  serverKey = url ? key : null;
   if (url) setApiBaseUrl(url);
   for (const listener of listeners) listener(url);
 }
@@ -352,6 +405,6 @@ export function subscribeToDesktopEndpoint(): () => void {
     // A Settings override outranks the bridge (it always has), so a user who
     // pinned an endpoint keeps it across a mode change they didn't make.
     if (getItem('loxaic-endpoint')) return;
-    setEndpoint(state.apiBaseUrl);
+    setEndpoint(state.apiBaseUrl, storageKeyFor(state.apiBaseUrl, state));
   });
 }

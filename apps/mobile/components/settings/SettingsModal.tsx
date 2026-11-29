@@ -31,7 +31,7 @@ import { clearToken, loadToken } from '@/lib/auth';
 import { useSession } from '@/lib/session';
 import { normalizeUrl } from '@/lib/server-address';
 import { setAuthToken } from '@loxaic/api-client';
-import { currentEndpoint, electronBridge, resolveEndpoint, setEndpoint } from '@/lib/endpoint';
+import { currentServerKey, electronBridge, resolveEndpoint, setEndpoint } from '@/lib/endpoint';
 import { endpointFieldValue, endpointInUse, withoutStaleEndpoint } from '@/lib/endpointField';
 import { unreachableServerName } from '@/lib/instanceAddress';
 import { useEndpoint } from '@/hooks/useEndpoint';
@@ -226,7 +226,7 @@ export function SettingsModal({
    * goes — another host the user has joined keeps its own session and cache.
    */
   const detach = async () => {
-    const endpoint = currentEndpoint();
+    const endpoint = currentServerKey();
     if (endpoint) {
       clearCacheForEndpoint(endpoint);
       await clearToken(endpoint);

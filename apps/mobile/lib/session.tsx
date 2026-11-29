@@ -15,7 +15,7 @@ import {
   type Session,
 } from '@loxaic/api-client';
 import { clearToken, loadToken, saveToken } from './auth';
-import { currentEndpoint, electronBridge, resolveEndpoint, subscribeToDesktopEndpoint } from './endpoint';
+import { currentServerKey, electronBridge, resolveEndpoint, subscribeToDesktopEndpoint } from './endpoint';
 import { setSessionCheck } from './connectionMonitor';
 import { useConnection } from './connection';
 import { clearCacheForEndpoint, rememberUserId } from './message-cache';
@@ -73,7 +73,7 @@ const SessionContext = createContext<SessionState | null>(null);
  * nothing and its cache was unreadable offline.
  */
 function rememberSessionUser(userId: string): void {
-  const endpoint = currentEndpoint();
+  const endpoint = currentServerKey();
   if (endpoint) rememberUserId(endpoint, userId);
 }
 
@@ -223,7 +223,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     // desktop-only path, sign-out is the universal one. The remembered user
     // id goes with it (same prefix) — keeping it would leave a stale record of
     // the last account used on the machine, scoping data that no longer exists.
-    const endpoint = currentEndpoint();
+    const endpoint = currentServerKey();
     await clearToken(); // also clears the api-client's AUTH_TOKEN
     if (endpoint) clearCacheForEndpoint(endpoint);
     setToken(null);

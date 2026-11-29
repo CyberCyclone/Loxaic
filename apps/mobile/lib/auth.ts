@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { setAuthToken } from '@loxaic/api-client';
-import { currentEndpoint } from './endpoint';
+import { currentServerKey } from './endpoint';
 
 /** The unscoped slot, used when no endpoint has resolved yet. */
 const FLAT_TOKEN_KEY = 'loxaic-session-token';
@@ -33,7 +33,7 @@ function tokenKey(endpoint: string | null): string {
 export async function saveToken(token: string): Promise<void> {
   setAuthToken(token);
   try {
-    const key = tokenKey(currentEndpoint());
+    const key = tokenKey(currentServerKey());
     if (Platform.OS === 'web') {
       globalThis.localStorage.setItem(key, token);
     } else {
@@ -45,7 +45,7 @@ export async function saveToken(token: string): Promise<void> {
 }
 
 export async function loadToken(): Promise<string | null> {
-  const endpoint = currentEndpoint();
+  const endpoint = currentServerKey();
   let token: string | null = null;
   try {
     const key = tokenKey(endpoint);
@@ -82,11 +82,12 @@ function secureKey(key: string): string {
   return key.replace(/[^A-Za-z0-9._-]/g, (c) => `_${c.charCodeAt(0).toString(16).padStart(2, '0')}`);
 }
 
-/** Clears this endpoint's token (or a named one, for detach). */
+/** Clears this server's token (or a named one, for detach). `endpoint` is a
+ * server key (`currentServerKey`), not a request address. */
 export async function clearToken(endpoint?: string): Promise<void> {
   setAuthToken(null);
   try {
-    const key = tokenKey(endpoint ?? currentEndpoint());
+    const key = tokenKey(endpoint ?? currentServerKey());
     if (Platform.OS === 'web') {
       globalThis.localStorage.removeItem(key);
     } else {
