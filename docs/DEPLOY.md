@@ -224,9 +224,12 @@ pct exec <ctid> -- /usr/local/sbin/loxaic-install --no-tailscale  # tailnet off
 In the Tailscale admin console, turn off key expiry for the machine, or it
 leaves the tailnet after about 180 days and needs approving again.
 
-**Upgrading** installs the newest release of the container's channel, after
-checking its sha512 against the release's feed, and restarts the service. It
-does nothing when that release is already installed:
+**Upgrading** installs the newest release of the container's channel and
+restarts the service, keeping the port, `--advertise-url` and `--host-name` the
+install already has. It does nothing when that release is already installed.
+The package is checked against the sha512 in its release's feed, which catches
+a corrupted download but is not a signature: the feed comes from the same
+release.
 
 ```bash
 pct exec <ctid> -- /usr/local/sbin/loxaic-install

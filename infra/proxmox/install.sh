@@ -10,9 +10,12 @@
 #   loxaic-install --funnel           # reachable from anywhere, via Tailscale Funnel
 #
 # The .deb comes from this repository's GitHub releases and is checked against
-# the sha512 in the release's own update feed before it is installed. Running
-# it again upgrades in place: the data directory is never touched, and the
-# server applies its migrations on start.
+# the sha512 in the release's own update feed before it is installed. That
+# catches a corrupted or truncated download, not a tampered release: the feed
+# comes from the same release as the package, and nothing here checks a
+# signature. Running it again upgrades in place: the data directory is never
+# touched, the server applies its migrations on start, and the port, address
+# and name the unit already has are kept unless given again.
 set -euo pipefail
 
 REPO="${LOXAIC_REPO:-CyberCyclone/Loxaic}"
@@ -26,9 +29,13 @@ API="https://api.github.com/repos/${REPO}"
 
 CHANNEL=""
 VERSION=""
-PORT=4100
+# Empty until given; a bare upgrade then keeps what the unit already says.
+PORT=""
 ADVERTISE_URL=""
+ADVERTISE_GIVEN=0
 HOST_NAME=""
+HOST_NAME_GIVEN=0
+NVIDIA_UPDATED=0
 # Tailscale: on, off, or empty to keep what the install already has.
 TAILNET=""
 TAILNET_NAME=""
@@ -39,6 +46,9 @@ FUNNEL_DEFERRED=0
 TMP=""
 
 die() { echo "loxaic-install: $*" >&2; exit 1; }
+# For an option that takes a value: `shift 2` on a lone last option would end
+# the script under set -e without a word.
+need_value() { [ "$2" -ge 2 ] || die "$1 needs a value"; }
 log() { echo "==> $*"; }
 
 usage() {
@@ -51,7 +61,8 @@ for agent sandboxes), or upgrades an existing install to the newest release.
   --channel stable|beta  Which app: Loxaic (stable) or Loxaic Beta. Default:
                          the one already installed here, else stable.
   --version <x.y.z>      Install that release instead of the newest.
-  --port <n>             Server port (default 4100).
+  --port <n>             Server port (default 4100, or what the install
+                         already uses).
   --advertise-url <url>  Address other machines should use (a reverse proxy
                          or domain), instead of this machine's LAN address.
   --host-name <name>     Name shown against this host's models.
@@ -165,6 +176,20 @@ WantedBy=multi-user.target
 EOF
 }
 
+# The settings an earlier run wrote into the unit, for those not given now: a
+# bare upgrade must not move a server on --port 8080 back to 4100 under its
+# clients, nor drop its advertised address or name.
+keep_unit_settings() {
+  local unit exec_line
+  unit=$(unit_path "$CHANNEL")
+  [ -f "$unit" ] || return 0
+  exec_line=$(grep '^ExecStart=' "$unit" || true)
+  [ -n "$PORT" ] || PORT=$(sed -n 's/.* --port=\([0-9][0-9]*\).*/\1/p' <<< "$exec_line")
+  [ "$ADVERTISE_GIVEN" = 1 ] || ADVERTISE_URL=$(sed -n 's/.* --advertise-url=\([^ ]*\).*/\1/p' <<< "$exec_line")
+  [ "$HOST_NAME_GIVEN" = 1 ] || HOST_NAME=$(sed -n 's/.* "--host-name=\([^"]*\)".*/\1/p' <<< "$exec_line")
+  return 0
+}
+
 # ── Steps ────────────────────────────────────────────────────────────────────
 check_system() {
   [ "$(id -u)" = 0 ] || die "run this as root"
@@ -222,15 +247,22 @@ install_nvidia_userspace() {
   local run="NVIDIA-Linux-x86_64-${want}.run"
   local url="https://download.nvidia.com/XFree86/Linux-x86_64/${want}/${run}"
   [ "$(fetch "$url" "${TMP}/${run}")" = 200 ] || die "could not download ${url}"
-  if [ "$(fetch "${url}.sha256sum" "${TMP}/${run}.sha256sum")" = 200 ]; then
-    local expected actual
-    expected=$(awk '{ print $1; exit }' "${TMP}/${run}.sha256sum")
-    actual=$(openssl dgst -sha256 "${TMP}/${run}" | awk '{ print $NF }')
-    [ "$expected" = "$actual" ] || die "${run} does not match NVIDIA's published sha256"
-  else
-    log "NVIDIA publishes no checksum for ${run}; relying on HTTPS from download.nvidia.com"
-  fi
+  local code
+  code=$(fetch "${url}.sha256sum" "${TMP}/${run}.sha256sum")
+  case $code in
+    200)
+      local expected actual
+      expected=$(awk '{ print $1; exit }' "${TMP}/${run}.sha256sum")
+      actual=$(openssl dgst -sha256 "${TMP}/${run}" | awk '{ print $NF }')
+      [ "$expected" = "$actual" ] || die "${run} does not match NVIDIA's published sha256" ;;
+    # Only a definite "there is none" goes on without one: an error or a
+    # timeout must not run a root installer unchecked.
+    404) log "NVIDIA publishes no checksum for ${run} (404); relying on HTTPS from download.nvidia.com" ;;
+    *) die "could not fetch NVIDIA's checksum for ${run} (HTTP ${code}); not running an unchecked installer. Try again." ;;
+  esac
   sh "${TMP}/${run}" --silent --no-kernel-modules --no-questions --ui=none
+  # The running server still has the old libraries loaded.
+  NVIDIA_UPDATED=1
 }
 
 # Sets RELEASE_VERSION, DEB_FILE, DEB_SHA512.
@@ -273,9 +305,12 @@ install_package() {
   local url="${GITHUB}/releases/download/v${RELEASE_VERSION}/${DEB_FILE}"
   log "Downloading ${DEB_FILE}"
   [ "$(fetch "$url" "$deb")" = 200 ] || die "could not download ${url}"
+  # Integrity, not authenticity: see the header.
   [ "$(sha512_b64 "$deb")" = "$DEB_SHA512" ] || die "${DEB_FILE} does not match the sha512 in its release feed; not installing it"
   log "Installing $(product_name "$CHANNEL") ${RELEASE_VERSION}"
-  apt-get install -y -qq "$deb"
+  # --allow-downgrades: --version is also how a release is rolled back, and
+  # apt refuses an older package under -y without it.
+  apt-get install -y -qq --allow-downgrades "$deb"
 
   local bin missing
   bin="${ROOT}/opt/$(product_name "$CHANNEL")/$(service_name "$CHANNEL")"
@@ -484,18 +519,18 @@ main() {
   local ts_on=0 ts_off=0 funnel_on=0 funnel_off=0
   while [ $# -gt 0 ]; do
     case $1 in
-      --channel) CHANNEL=${2:-}; shift 2 ;;
+      --channel) need_value "$1" $#; CHANNEL=${2:-}; shift 2 ;;
       --channel=*) CHANNEL=${1#*=}; shift ;;
-      --version) VERSION=${2:-}; shift 2 ;;
+      --version) need_value "$1" $#; VERSION=${2:-}; shift 2 ;;
       --version=*) VERSION=${1#*=}; shift ;;
-      --port) PORT=${2:-}; shift 2 ;;
+      --port) need_value "$1" $#; PORT=${2:-}; shift 2 ;;
       --port=*) PORT=${1#*=}; shift ;;
-      --advertise-url) ADVERTISE_URL=${2:-}; shift 2 ;;
-      --advertise-url=*) ADVERTISE_URL=${1#*=}; shift ;;
-      --host-name) HOST_NAME=${2:-}; shift 2 ;;
-      --host-name=*) HOST_NAME=${1#*=}; shift ;;
+      --advertise-url) need_value "$1" $#; ADVERTISE_URL=${2:-}; ADVERTISE_GIVEN=1; shift 2 ;;
+      --advertise-url=*) ADVERTISE_URL=${1#*=}; ADVERTISE_GIVEN=1; shift ;;
+      --host-name) need_value "$1" $#; HOST_NAME=${2:-}; HOST_NAME_GIVEN=1; shift 2 ;;
+      --host-name=*) HOST_NAME=${1#*=}; HOST_NAME_GIVEN=1; shift ;;
       --tailscale) ts_on=1; shift ;;
-      --tailscale-name) TAILNET_NAME=${2:-}; ts_on=1; shift 2 ;;
+      --tailscale-name) need_value "$1" $#; TAILNET_NAME=${2:-}; ts_on=1; shift 2 ;;
       --tailscale-name=*) TAILNET_NAME=${1#*=}; ts_on=1; shift ;;
       --funnel) funnel_on=1; ts_on=1; shift ;;
       --no-funnel) funnel_off=1; shift ;;
@@ -507,6 +542,8 @@ main() {
   [ -n "$CHANNEL" ] || CHANNEL=$(installed_channel)
   [ -n "$CHANNEL" ] || CHANNEL=stable
   case $CHANNEL in stable|beta) ;; *) die "--channel must be stable or beta" ;; esac
+  keep_unit_settings
+  [ -n "$PORT" ] || PORT=4100
   VERSION=${VERSION#v}
   [ -z "$VERSION" ] || valid_version "$VERSION" || die "--version must look like 1.2.3 or 1.2.3-beta.4"
   [[ $PORT =~ ^[0-9]+$ ]] && [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ] || die "--port must be between 1024 and 65535"
@@ -552,7 +589,7 @@ main() {
   local service
   service=$(service_name "$CHANNEL")
   systemctl enable "$service" >/dev/null
-  if [ "$installed" = 1 ] || [ "$changed" = 1 ]; then
+  if [ "$installed" = 1 ] || [ "$changed" = 1 ] || [ "$NVIDIA_UPDATED" = 1 ]; then
     systemctl restart "$service"
   elif systemctl is-active --quiet "$service"; then
     # Asked to be on the tailnet: still check it is, below.

@@ -55,6 +55,12 @@ while [ $# -gt 0 ]; do
   esac
 done
 src="$FAKE_URLS/$(printf '%s' "$url" | tr -c 'A-Za-z0-9' '_')"
+# A URL given a status (sb.status) answers with it and no body.
+if [ -f "$src.status" ]; then
+  [ -n "$fmt" ] && cat "$src.status"
+  [ "$fail" = 1 ] && exit 22
+  exit 0
+fi
 if [ -f "$src" ]; then
   if [ -n "$out" ]; then cp "$src" "$out"; else cat "$src"; fi
   [ -n "$fmt" ] && printf 200
@@ -83,6 +89,11 @@ class Sandbox {
     const file = path.join(this.bin, name);
     writeFileSync(file, FAKE_HEAD + body + "\n");
     chmodSync(file, 0o755);
+  }
+
+  /** Makes `url` answer with HTTP `code` and no body. */
+  status(url, code) {
+    writeFileSync(path.join(this.urls, `${urlKey(url)}.status`), String(code));
   }
 
   url(url, content) {
@@ -505,6 +516,51 @@ describe("install.sh", SLOW, () => {
     expect(sb.log).toContain("systemctl restart loxaic-beta");
   });
 
+  it("keeps the port, address and name an earlier run set when upgraded bare", () => {
+    sb.url("http://127.0.0.1:8080/health", JSON.stringify({ status: "ok", services: { database: "ok" } }));
+    publish(sb, "beta", "0.0.1-beta.19");
+    useChannel(sb, "beta", "0.0.1-beta.19");
+    const first = ["--channel", "beta", "--version", "0.0.1-beta.19", "--port", "8080", "--advertise-url", "https://loxaic.example.com", "--host-name", "Rack GPU"];
+    expect(sb.run(INSTALL, first).code).toBe(0);
+    const unit = sb.read("etc/systemd/system/loxaic-beta.service");
+
+    sb.url(`${API}/releases?per_page=30`, releasesJson(["v0.0.1-beta.20"], ["v0.0.1-beta.19"]));
+    publish(sb, "beta", "0.0.1-beta.20");
+    sb.env.FAKE_DEB_VERSION = "0.0.1-beta.20";
+    const { code, out } = sb.run(INSTALL, []);
+    expect(code).toBe(0);
+    expect(sb.read("etc/systemd/system/loxaic-beta.service")).toBe(unit);
+    expect(unit).toContain(' --port=8080 --as-host --bind lan "--host-name=Rack GPU" --advertise-url=https://loxaic.example.com\n');
+    expect(out).toContain("http://192.168.1.50:8080");
+    expect(out).toContain("https://loxaic.example.com");
+
+    // Given again, an option still wins; an empty address clears it.
+    expect(sb.run(INSTALL, ["--port", "4100", "--advertise-url", ""]).code).toBe(0);
+    expect(sb.read("etc/systemd/system/loxaic-beta.service")).toContain(' --port=4100 --as-host --bind lan "--host-name=Rack GPU"\n');
+  });
+
+  it("rolls back to an older release, which apt refuses under -y without --allow-downgrades", () => {
+    sb.url(`${API}/releases?per_page=30`, releasesJson(["v0.0.1-beta.20"]));
+    publish(sb, "beta", "0.0.1-beta.20");
+    useChannel(sb, "beta", "0.0.1-beta.20");
+    expect(sb.run(INSTALL, ["--channel", "beta"]).code).toBe(0);
+    publish(sb, "beta", "0.0.1-beta.19");
+    sb.env.FAKE_DEB_VERSION = "0.0.1-beta.19";
+    writeFileSync(sb.logFile, "");
+    expect(sb.run(INSTALL, ["--version", "0.0.1-beta.19"]).code).toBe(0);
+    const install = sb.log.find((l) => l.startsWith("apt-get install") && l.endsWith(".deb"));
+    expect(install?.split(" ")).toContain("--allow-downgrades");
+    expect(install).toMatch(/Loxaic-Beta-0\.0\.1-beta\.19-linux-amd64\.deb$/);
+  });
+
+  it("says which option is missing its value instead of exiting silently", () => {
+    for (const option of ["--version", "--port", "--channel", "--tailscale-name"]) {
+      const { code, out } = sb.run(INSTALL, [option]);
+      expect(code).not.toBe(0);
+      expect(out).toContain(`${option} needs a value`);
+    }
+  });
+
   it("refuses option values systemd would expand", () => {
     for (const args of [["--host-name", "a$HOME"], ["--host-name", "50%"], ["--advertise-url", "https://x.com/path"]]) {
       const { code } = sb.run(INSTALL, args);
@@ -711,6 +767,35 @@ describe("install.sh", SLOW, () => {
       expect(sb.log.some((l) => l.startsWith("nvidia-installer"))).toBe(false);
     });
 
+    it("never runs an unchecked installer when the checksum could not be fetched", () => {
+      sb.url(RUN_URL, RUN);
+      sb.status(`${RUN_URL}.sha256sum`, 503);
+      const { code, out } = sb.run(INSTALL, ["--channel", "beta", "--version", "0.0.1-beta.19"]);
+      expect(code).not.toBe(0);
+      expect(out).toContain("could not fetch NVIDIA's checksum");
+      expect(sb.log.some((l) => l.startsWith("nvidia-installer"))).toBe(false);
+    });
+
+    it("goes on without a checksum only when NVIDIA has none (404)", () => {
+      sb.url(RUN_URL, RUN);
+      const { code, out } = sb.run(INSTALL, ["--channel", "beta", "--version", "0.0.1-beta.19"]);
+      expect(code).toBe(0);
+      expect(out).toContain("NVIDIA publishes no checksum");
+      expect(sb.log).toContain("nvidia-installer --silent --no-kernel-modules --no-questions --ui=none");
+    });
+
+    it("restarts the server after updating the libraries, even when the app is current", () => {
+      expect(sb.run(INSTALL, ["--channel", "beta", "--version", "0.0.1-beta.19"], { FAKE_NVIDIA_SMI: V }).code).toBe(0);
+      // The host's driver was upgraded: the container's libraries no longer match.
+      sb.url(RUN_URL, RUN);
+      sb.url(`${RUN_URL}.sha256sum`, `${sha256(RUN)}  NVIDIA-Linux-x86_64-${V}.run\n`);
+      writeFileSync(sb.logFile, "");
+      const { code, out } = sb.run(INSTALL, ["--version", "0.0.1-beta.19"], { FAKE_NVIDIA_SMI: "570.1.1" });
+      expect(code).toBe(0);
+      expect(out).not.toContain("Already current");
+      expect(sb.log).toContain("systemctl restart loxaic-beta");
+    });
+
     it("skips the driver when the container already has that version", () => {
       const { code } = sb.run(INSTALL, ["--channel", "beta", "--version", "0.0.1-beta.19"], { FAKE_NVIDIA_SMI: V });
       expect(code).toBe(0);
@@ -857,8 +942,8 @@ describe("create-lxc.sh", SLOW, () => {
     expect(log.lastIndexOf("pct start 105")).toBeGreaterThan(stop);
   });
 
-  it("passes every NVIDIA node through when the host driver works", () => {
-    for (const d of ["nvidia0", "nvidiactl", "nvidia-uvm", "nvidia-uvm-tools", "nvidia-caps/nvidia-cap1"]) sb.file(`dev/${d}`);
+  it("passes the NVIDIA nodes llama.cpp needs through, and never the MIG capability nodes", () => {
+    for (const d of ["nvidia0", "nvidiactl", "nvidia-uvm", "nvidia-uvm-tools", "nvidia-caps/nvidia-cap1", "nvidia-caps/nvidia-cap2"]) sb.file(`dev/${d}`);
     const { code, out } = sb.run(CREATE, ["--gpu", "nvidia"], { FAKE_NVIDIA_EXIT: "0" });
     expect(code).toBe(0);
     const sets = sb.log.filter((l) => l.startsWith("pct set"));
@@ -867,7 +952,6 @@ describe("create-lxc.sh", SLOW, () => {
       "pct set 105 --dev1 /dev/nvidiactl,mode=0666",
       "pct set 105 --dev2 /dev/nvidia-uvm,mode=0666",
       "pct set 105 --dev3 /dev/nvidia-uvm-tools,mode=0666",
-      "pct set 105 --dev4 /dev/nvidia-caps/nvidia-cap1,mode=0666",
     ]);
     expect(out).toContain("/dev/nvidia-uvm exists");
   });
@@ -876,7 +960,15 @@ describe("create-lxc.sh", SLOW, () => {
     sb.file("dev/nvidia0");
     sb.file("dev/nvidiactl");
     expect(sb.run(CREATE, ["--gpu", "nvidia"], { FAKE_NVIDIA_EXIT: "0" }).code).toBe(0);
-    expect(sb.log).toContain("nvidia-modprobe -u -c=0");
+    // Only once the container is being made, never while still asking.
+    expect(sb.log.indexOf("nvidia-modprobe -u -c=0")).toBeGreaterThan(sb.log.findIndex((l) => l.startsWith("pct create")));
+  });
+
+  it("changes nothing on the host when it stops before creating the container", () => {
+    sb.file("dev/nvidia0");
+    sb.file("dev/nvidiactl");
+    expect(sb.run(CREATE, ["--gpu", "nvidia"], { FAKE_NVIDIA_EXIT: "0", FAKE_CT_EXISTS: "1" }).code).not.toBe(0);
+    expect(sb.log.some((l) => l.startsWith("nvidia-modprobe"))).toBe(false);
   });
 
   it("refuses a GPU it was asked for and cannot find", () => {
@@ -900,6 +992,13 @@ describe("create-lxc.sh", SLOW, () => {
       [[], { FAKE_CT_EXISTS: "1" }, "container 105 already exists"],
       [["--ip", "192.168.1.50/24"], {}, "a static --ip needs --gateway"],
       [["--hostname", "bad name"], {}, "--hostname may contain only"],
+      [["--port", "80"], {}, "--port must be between 1024 and 65535"],
+      [["--port", "abc"], {}, "--port must be between 1024 and 65535"],
+      [["--advertise-url", "https://x.com/path"], {}, "--advertise-url must be a bare http(s) origin"],
+      [["--ip", "192.168.1.50/24", "--gateway", "192.168.1.1,firewall=0"], {}, "--gateway must be an IPv4 address"],
+      [["--bridge", "vmbr0,firewall=1"], {}, "--bridge may contain only"],
+      [["--ctid"], {}, "--ctid needs a value"],
+      [["--gpu", "none", "--version"], {}, "--version needs a value"],
     ];
     for (const [args, env, message] of cases) {
       const { code, out } = sb.run(CREATE, args, env);

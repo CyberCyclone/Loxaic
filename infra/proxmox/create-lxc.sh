@@ -26,12 +26,17 @@ CORES=4
 MEMORY=8192
 IP=dhcp
 GATEWAY=""
+PORT=""
+ADVERTISE_URL=""
 GPU=auto
 YES=0
 INSTALL_ARGS=()
 TMP=""
 
 die() { echo "create-lxc: $*" >&2; exit 1; }
+# For an option that takes a value: `shift 2` on a lone last option would end
+# the script under set -e without a word.
+need_value() { [ "$2" -ge 2 ] || die "$1 needs a value"; }
 log() { echo "==> $*"; }
 
 usage() {
@@ -98,18 +103,21 @@ dri_devices() {
   return 0
 }
 
+# Never /dev/nvidia-caps/*: those are the MIG capability nodes, root-only on
+# the host, and llama.cpp does not open them. Passed through world-usable they
+# would let anything in the container reconfigure MIG on a shared GPU.
 nvidia_devices() {
   local d
   for d in "${ROOT}"/dev/nvidia[0-9]* "${ROOT}/dev/nvidiactl" "${ROOT}/dev/nvidia-uvm" \
-           "${ROOT}/dev/nvidia-uvm-tools" "${ROOT}"/dev/nvidia-caps/*; do
+           "${ROOT}/dev/nvidia-uvm-tools"; do
     [ -e "$d" ] && echo "${d#"$ROOT"}"
   done
   return 0
 }
 
 # The `pct set` value for one device: DRI nodes keep the container's render
-# group, so only it can open them; NVIDIA's nodes are world-usable on the host
-# too, and their user-space driver expects that.
+# group, so only it can open them; the NVIDIA nodes nvidia_devices passes are
+# world-usable on the host too, and their user-space driver expects that.
 device_spec() {
   case $1 in
     /dev/nvidia*) echo "$1,mode=0666" ;;
@@ -120,20 +128,22 @@ device_spec() {
 parse_args() {
   while [ $# -gt 0 ]; do
     case $1 in
-      --channel) CHANNEL=${2:-}; shift 2 ;;
-      --version|--port|--advertise-url|--tailscale-name) INSTALL_ARGS+=("$1" "${2:-}"); shift 2 ;;
+      --channel) need_value "$1" $#; CHANNEL=${2:-}; shift 2 ;;
+      --port) need_value "$1" $#; PORT=${2:-}; INSTALL_ARGS+=("$1" "$PORT"); shift 2 ;;
+      --advertise-url) need_value "$1" $#; ADVERTISE_URL=${2:-}; INSTALL_ARGS+=("$1" "$ADVERTISE_URL"); shift 2 ;;
+      --version|--tailscale-name) need_value "$1" $#; INSTALL_ARGS+=("$1" "${2:-}"); shift 2 ;;
       --tailscale|--funnel) INSTALL_ARGS+=("$1"); shift ;;
-      --ctid) CTID=${2:-}; shift 2 ;;
-      --hostname) CT_HOSTNAME=${2:-}; shift 2 ;;
-      --storage) STORAGE=${2:-}; shift 2 ;;
-      --template-storage) TEMPLATE_STORAGE=${2:-}; shift 2 ;;
-      --disk) DISK=${2:-}; shift 2 ;;
-      --cores) CORES=${2:-}; shift 2 ;;
-      --memory) MEMORY=${2:-}; shift 2 ;;
-      --bridge) BRIDGE=${2:-}; shift 2 ;;
-      --ip) IP=${2:-}; shift 2 ;;
-      --gateway) GATEWAY=${2:-}; shift 2 ;;
-      --gpu) GPU=${2:-}; shift 2 ;;
+      --ctid) need_value "$1" $#; CTID=${2:-}; shift 2 ;;
+      --hostname) need_value "$1" $#; CT_HOSTNAME=${2:-}; shift 2 ;;
+      --storage) need_value "$1" $#; STORAGE=${2:-}; shift 2 ;;
+      --template-storage) need_value "$1" $#; TEMPLATE_STORAGE=${2:-}; shift 2 ;;
+      --disk) need_value "$1" $#; DISK=${2:-}; shift 2 ;;
+      --cores) need_value "$1" $#; CORES=${2:-}; shift 2 ;;
+      --memory) need_value "$1" $#; MEMORY=${2:-}; shift 2 ;;
+      --bridge) need_value "$1" $#; BRIDGE=${2:-}; shift 2 ;;
+      --ip) need_value "$1" $#; IP=${2:-}; shift 2 ;;
+      --gateway) need_value "$1" $#; GATEWAY=${2:-}; shift 2 ;;
+      --gpu) need_value "$1" $#; GPU=${2:-}; shift 2 ;;
       -y|--yes) YES=1; shift ;;
       -h|--help) usage; exit 0 ;;
       *) usage >&2; die "unknown option: $1" ;;
@@ -144,10 +154,17 @@ parse_args() {
   local n
   for n in "$DISK" "$CORES" "$MEMORY"; do [[ $n =~ ^[0-9]+$ ]] || die "--disk, --cores and --memory take whole numbers"; done
   [[ $CT_HOSTNAME =~ ^[A-Za-z0-9-]+$ ]] || die "--hostname may contain only letters, digits and dashes"
+  # Both go into pct's comma-separated --net0 value, where a comma would add keys.
+  [[ $BRIDGE =~ ^[A-Za-z0-9._-]+$ ]] || die "--bridge may contain only letters, digits, dots, dashes and underscores"
   if [ "$IP" != dhcp ]; then
     [[ $IP =~ ^[0-9.]+/[0-9]+$ ]] || die "--ip must be dhcp or an IPv4 CIDR such as 192.168.1.50/24"
     [ -n "$GATEWAY" ] || die "a static --ip needs --gateway"
   fi
+  [ -z "$GATEWAY" ] || [[ $GATEWAY =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "--gateway must be an IPv4 address"
+  # install.sh's own checks, made here too so a bad value is refused before a
+  # container exists rather than after.
+  [ -z "$PORT" ] || { [[ $PORT =~ ^[0-9]+$ ]] && [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ]; } || die "--port must be between 1024 and 65535"
+  [ -z "$ADVERTISE_URL" ] || [[ $ADVERTISE_URL =~ ^https?://[A-Za-z0-9.:-]+$ ]] || die "--advertise-url must be a bare http(s) origin"
   return 0
 }
 
@@ -168,10 +185,8 @@ select_gpus() {
   if [ "$GPU" = auto ] || [ "$GPU" = dri ]; then DRI=$(dri_devices); fi
   if [ "$GPU" = auto ] || [ "$GPU" = nvidia ]; then
     if nvidia-smi -L >/dev/null 2>&1; then
-      # The UVM node appears only once something has used CUDA since boot.
-      if [ ! -e "${ROOT}/dev/nvidia-uvm" ] && command -v nvidia-modprobe >/dev/null; then
-        nvidia-modprobe -u -c=0 || true
-      fi
+      # Only looked at here: nothing on the host changes before the person has
+      # confirmed. pass_through_gpus creates the UVM node if it is missing.
       NVIDIA=$(nvidia_devices)
     elif [ "$GPU" = nvidia ]; then
       die "--gpu nvidia needs a working NVIDIA driver on this host (nvidia-smi failed)"
@@ -245,6 +260,11 @@ create_container() {
 pass_through_gpus() {
   [ -n "$DRI$NVIDIA" ] || return 0
   local gid="" idx=0 dev
+  # The UVM node appears only once something has used CUDA since boot.
+  if [ -n "$NVIDIA" ] && [ ! -e "${ROOT}/dev/nvidia-uvm" ] && command -v nvidia-modprobe >/dev/null; then
+    nvidia-modprobe -u -c=0 || true
+    NVIDIA=$(nvidia_devices)
+  fi
   if [ -n "$DRI" ]; then
     # The container's own render group, so the service user opens the node
     # through its group membership rather than through a world-writable mode.
