@@ -75,7 +75,7 @@ export async function buildToolset(
     /** Offer the sub-agent tool. Only the agent surface and routines ask for
      * it; a sub-agent's own toolset never does, which is what keeps them one
      * level deep. `models` is what its `model` argument may name. */
-    subagents?: { models?: readonly string[] | null };
+    subagents?: { models?: readonly string[] | null; labels?: Readonly<Record<string, string>> | null };
     /** False to leave out the plan and questions tools in planning mode — a
      * sub-agent has no user to hand either to. */
     handover?: boolean;

@@ -675,11 +675,16 @@ export async function runToolLoop(ctx: {
       (isolation ??= isolationFor(workspaceConvId).catch(() => ({ isolated: false, roots: [] })));
     // Decided once, like the toolset it shapes: which model a child may run
     // on is part of the tool's schema, and so of the prompt's front.
-    let subagents: { policy: SubagentModelPolicy; offered: string[] | null; routine: boolean } | null = null;
+    let subagents: {
+      policy: SubagentModelPolicy;
+      offered: string[] | null;
+      labels: Record<string, string> | null;
+      routine: boolean;
+    } | null = null;
     if (ctx.subagents && !ctx.role) {
       const policy = await loadSubagentPolicy(userId);
       const routine = ctx.subagents.routine;
-      const offered = offersModelChoice(policy, routine)
+      const offer = offersModelChoice(policy, routine)
         ? await offeredSubagentModels({ conversationId: convId, userId, parentModel: model }).catch((err: unknown) => {
             // Unable to say what may be chosen: offer no choice, and children
             // run on this run's model.
@@ -687,7 +692,7 @@ export async function runToolLoop(ctx: {
             return null;
           })
         : null;
-      subagents = { policy, offered, routine };
+      subagents = { policy, offered: offer?.models ?? null, labels: offer?.labels ?? null, routine };
     }
     // The conversation's skills, before the toolset: the `skill` tool lists
     // the frozen catalog, and a change since it was frozen — or a "/name" in
@@ -707,7 +712,7 @@ export async function runToolLoop(ctx: {
       conversationId: workspaceConvId,
       surface: ctx.surface,
       allowlist,
-      ...(subagents ? { subagents: { models: subagents.offered } } : {}),
+      ...(subagents ? { subagents: { models: subagents.offered, labels: subagents.labels } } : {}),
       ...(ctx.role ? { handover: false } : {}),
       ...(skills.listing ? { skills: skills.listing } : {}),
       // Chat (routines run as chats): weather and local news are questions
@@ -2101,7 +2106,7 @@ const SUBAGENT_NOT_RUN = "This sub-agent was not started.";
  */
 async function runSubagentGroup(input: {
   calls: { index: number; call: ToolCall }[];
-  subagents: { policy: SubagentModelPolicy; offered: string[] | null; routine: boolean };
+  subagents: { policy: SubagentModelPolicy; offered: string[] | null; labels: Record<string, string> | null; routine: boolean };
   parentModel: string;
   slot: RunSlot;
   parent: SubagentParent;

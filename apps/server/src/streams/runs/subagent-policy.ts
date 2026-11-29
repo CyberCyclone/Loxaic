@@ -6,7 +6,14 @@ import {
   type SubAgentModelMode,
   type SubAgentStatus,
 } from "@loxaic/types";
-import { assertModelResolvable } from "../../inference/providers.ts";
+import { formatModelRef } from "@loxaic/types";
+import { selfHost } from "../../cluster.ts";
+import { canUseDevice } from "../../devices/policy.ts";
+import { liveNode } from "../../devices/registry.ts";
+import { listDeviceRecords, type DeviceRecord } from "../../devices/store.ts";
+import { cachedProviderModels } from "../../inference/models.ts";
+import { listEnabledProviders, resolveModelRef } from "../../inference/providers.ts";
+import { listServableModels } from "../../llama/catalog.ts";
 import { normalizeRecentModels } from "../../inference/recent-models.ts";
 
 /**
@@ -54,19 +61,34 @@ export function offersModelChoice(policy: SubagentModelPolicy, routine: boolean)
   return policy.mode === "choose" && !routine;
 }
 
-/** How many models the tool's `model` argument names at most: the parent's
- * plus the recently-used list, which is itself capped at eight. */
-const MAX_OFFERED_MODELS = 9;
+/** How many models the tool's `model` argument names at most. Enough for the
+ * parent's, the recently used ones, the host's and a few devices'; few enough
+ * that the tool's description stays a small part of every prompt. */
+export const MAX_OFFERED_MODELS = 24;
+
+/** What a conversation's `subagent` tool offers: the references its `model`
+ * argument may name, and where each one runs, as the tool says it. */
+export interface SubagentOffer {
+  models: string[];
+  labels: Record<string, string>;
+}
 
 /**
  * The models this conversation's `subagent` tool names, frozen on first use.
  *
  * The list rides in the tools array, which is the front of every prompt. Built
- * per run from the sender's recently-used models it would move whenever they
- * sent with a different model anywhere, and whenever a different editor sent
- * into a shared conversation — each a full prompt re-evaluation for a change
- * nobody made on purpose. So it is decided once, stored on the conversation,
- * and read back; sorted, so it does not depend on the order it was found in.
+ * per run it would move whenever a device came or went or the sender used a
+ * different model — each a full prompt re-evaluation for a change nobody made
+ * on purpose. So it is decided once, stored on the conversation with its
+ * labels, and read back; sorted, so it does not depend on the order it was
+ * found in.
+ *
+ * What is offered (#371): every model the sender can use right now, in this
+ * order until the cap — the parent's, their recently used ones, the host's own,
+ * their connected devices', connected devices shared with them, then added
+ * providers' (from the admin's allowlist or what was last listed; the run
+ * path never asks a provider). A device that is not connected is left out; one
+ * that disconnects later fails that call, and the parent picks another.
  *
  * The cost is stated plainly: a model added after this was frozen is not
  * offered to this conversation's sub-agents. The parent's own model always
@@ -79,44 +101,88 @@ export async function offeredSubagentModels(input: {
   conversationId: string;
   userId: string;
   parentModel: string;
-}): Promise<string[] | null> {
+}): Promise<SubagentOffer | null> {
   const row = await db.query.conversations.findFirst({
     where: eq(conversations.id, input.conversationId),
-    columns: { subagentModels: true },
+    columns: { subagentModels: true, subagentModelLabels: true },
   });
-  if (Array.isArray(row?.subagentModels)) return usableList(row.subagentModels);
+  if (Array.isArray(row?.subagentModels)) return usableOffer(row.subagentModels, row.subagentModelLabels);
+
+  const offer = new Map<string, string>();
+  const add = (ref: string, label: string) => {
+    if (offer.size < MAX_OFFERED_MODELS && !offer.has(ref)) offer.set(ref, label);
+  };
+  const actor = { userId: input.userId };
+  const hostLabel = `on ${(await selfHost().catch(() => null))?.name ?? "the server"}`;
+  const devicesSeen = (await listDeviceRecords().catch(() => [])).filter(
+    (d) => canUseDevice(d, input.userId) && liveNode(d.id) !== null,
+  );
+  // Own devices first, then shared ones.
+  devicesSeen.sort((a, b) => Number(b.userId === input.userId) - Number(a.userId === input.userId));
+  const deviceLabel = (d: DeviceRecord) =>
+    d.userId === input.userId ? `on your device ${d.name}` : `on ${d.ownerName}'s device ${d.name}`;
+  const providers = (await listEnabledProviders().catch(() => [])).filter((p) => p.kind === "row");
+
+  /** Where a reference runs, or null when it is not one to offer now. */
+  const labelOf = async (ref: string): Promise<string | null> => {
+    if (!ref || ref === "default") return null;
+    // Database only — no provider is asked — so this costs the run nothing it
+    // would notice, and a deleted provider's reference is simply not offered.
+    const resolved = await resolveModelRef(ref, actor).catch(() => null);
+    if (!resolved) return null;
+    if (resolved.provider.kind === "builtin") return hostLabel;
+    if (resolved.provider.kind === "device") {
+      const device = devicesSeen.find((d) => d.id === resolved.provider.deviceId);
+      return device && liveNode(device.id)?.models.some((m) => m.id === resolved.upstreamModel) ? deviceLabel(device) : null;
+    }
+    return `with ${resolved.provider.name}`;
+  };
 
   const prefs = await db.query.userPrefs.findFirst({
     where: eq(userPrefs.userId, input.userId),
     columns: { recentModels: true },
   });
-  const candidates = [input.parentModel, ...normalizeRecentModels(prefs?.recentModels)];
-  const resolvable: string[] = [];
-  for (const ref of new Set(candidates)) {
-    if (!ref || ref === "default") continue;
-    // Database only — no provider is asked — so this costs the run nothing it
-    // would notice, and a deleted provider's reference is simply not offered.
-    if (await assertModelResolvable(ref, { userId: input.userId }).then(() => true, () => false)) resolvable.push(ref);
-    if (resolvable.length >= MAX_OFFERED_MODELS) break;
+  for (const ref of [input.parentModel, ...normalizeRecentModels(prefs?.recentModels)]) {
+    const label = await labelOf(ref);
+    if (label) add(ref, label);
   }
-  const list = resolvable.sort();
+  for (const m of await listServableModels().catch(() => [])) add(m.id, hostLabel);
+  for (const d of devicesSeen) {
+    for (const m of liveNode(d.id)?.models ?? []) add(formatModelRef(d.slug, m.id), deviceLabel(d));
+  }
+  for (const p of providers) {
+    const ids = p.modelAllowlist ?? (cachedProviderModels(p.id) ?? []).map((m) => m.upstream_id);
+    for (const id of ids) add(formatModelRef(p.slug, id), `with ${p.name}`);
+  }
+
+  const list = [...offer.keys()].sort();
+  const labels = Object.fromEntries(list.map((ref) => [ref, offer.get(ref) ?? ""]));
   // Only if still unset: two runs cannot start on one conversation at once,
   // but a racing writer must lose rather than replace what a request already
   // went out with.
   await db
     .update(conversations)
-    .set({ subagentModels: list })
+    .set({ subagentModels: list, subagentModelLabels: labels })
     .where(and(eq(conversations.id, input.conversationId), isNull(conversations.subagentModels)));
   const stored = await db.query.conversations.findFirst({
     where: eq(conversations.id, input.conversationId),
-    columns: { subagentModels: true },
+    columns: { subagentModels: true, subagentModelLabels: true },
   });
-  return usableList(Array.isArray(stored?.subagentModels) ? stored.subagentModels : list);
+  return Array.isArray(stored?.subagentModels)
+    ? usableOffer(stored.subagentModels, stored.subagentModelLabels)
+    : usableOffer(list, labels);
 }
 
-function usableList(raw: unknown[]): string[] | null {
-  const list = raw.filter((v): v is string => typeof v === "string" && v.length > 0);
-  return list.length > 1 ? list : null;
+function usableOffer(raw: unknown[], rawLabels: unknown): SubagentOffer | null {
+  const models = raw.filter((v): v is string => typeof v === "string" && v.length > 0);
+  if (models.length <= 1) return null;
+  const labels: Record<string, string> = {};
+  if (rawLabels !== null && typeof rawLabels === "object" && !Array.isArray(rawLabels)) {
+    for (const [ref, label] of Object.entries(rawLabels as Record<string, unknown>)) {
+      if (typeof label === "string" && label && models.includes(ref)) labels[ref] = label;
+    }
+  }
+  return { models, labels };
 }
 
 /**

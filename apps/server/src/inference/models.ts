@@ -652,6 +652,13 @@ export async function probeProviderModels(providerId: string): Promise<ModelInfo
   }
 }
 
+/** What a provider last listed, from the cache only — never asked now. For a
+ * run-path caller that may not fan out (the sub-agent offer). Null when there
+ * is nothing cached. */
+export function cachedProviderModels(providerId: string): ModelInfo[] | null {
+  return caches.get(providerId)?.models ?? null;
+}
+
 /** Test seam: caches are process-global and vitest shares one process. */
 export function __resetModelCachesForTest(): void {
   caches.clear();
