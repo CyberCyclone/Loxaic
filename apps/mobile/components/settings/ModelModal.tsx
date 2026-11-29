@@ -21,6 +21,8 @@ import { CloseIcon } from '@/components/ui/icon';
 import { Spinner } from '@/components/ui/spinner';
 import { TRUNCATE_TEXT } from '@/lib/truncate';
 import { loadedFirst, loadState } from '@/lib/modelOrder';
+import { machineOf, rowWhere } from '@/lib/modelMachine';
+import { useInstanceState } from '@/hooks/useInstanceState';
 import { DEFAULT_PROVIDER_ID } from '@loxaic/types';
 import type { ModelInfo } from '@/lib/types';
 
@@ -76,6 +78,8 @@ export function ModelModal({
   onOpenSettings,
 }: ModelModalProps) {
   const [search, setSearch] = useState('');
+  // The desktop's own machine id, so its own device models read "this device".
+  const thisInstanceId = useInstanceState()?.instanceId ?? null;
 
   useEffect(() => {
     if (open) {
@@ -92,7 +96,9 @@ export function ModelModal({
       m.id.toLowerCase().includes(needle) ||
       // Searching for the provider is how you find "that OpenRouter model",
       // which is the name a user remembers when they can't remember the model.
-      m.provider_name.toLowerCase().includes(needle),
+      m.provider_name.toLowerCase().includes(needle) ||
+      // …and a device by its machine's name (#371).
+      (m.host_name ?? '').toLowerCase().includes(needle),
   );
 
   const rows: Row[] = [];
@@ -132,9 +138,11 @@ export function ModelModal({
     // Loaded host models first: one of those answers now, where any other
     // waits for a load first.
     const group = loadedFirst(byProvider.get(providerId) ?? []);
+    // Named for the machine the models run on: the host, this device, one
+    // of yours, someone's shared one — or an added provider's label (#371).
     rows.push({
       type: 'header',
-      label: group[0].provider_name,
+      label: machineOf(group[0], thisInstanceId).header,
       testID: `models.group.${providerId}`,
     });
     if (providerId === DEFAULT_PROVIDER_ID && group.length > 1) {
@@ -221,13 +229,17 @@ export function ModelModal({
                   // twice, once here and once in its own provider's group.
                   key={item.testID}
                   testID={item.testID}
+                  // A device that is not connected cannot answer: shown, so
+                  // its owner can see it, but not picked (#371).
+                  disabled={item.model.offline === true}
+                  aria-disabled={item.model.offline === true}
                   onPress={() => {
                     onSelect(item.model.id);
                     onClose();
                   }}
                   className={`flex-row items-center justify-between px-4 py-2.5 web:hover:bg-muted/30 ${
                     item.model.id === selectedModel ? 'bg-primary/10' : ''
-                  }`}
+                  } ${item.model.offline ? 'opacity-50' : ''}`}
                 >
                   {/* flex-1 + min-w-0 here and a shrinking name below: React Native
                       does not shrink a view by default, so a long name pushed the
@@ -253,23 +265,11 @@ export function ModelModal({
                       {item.model.max_context_tokens > item.model.context_tokens
                         ? ` of ${(item.model.max_context_tokens / 1024).toFixed(0)}K`
                         : ''}
-                      {/* Keyed on where the model runs, not on its price. A
-                          provider that reports no pricing — OpenAI reports
-                          none — would otherwise be labelled "local", which is
-                          the one thing a cloud model is not. */}
-                      {item.model.location === 'remote'
-                        ? item.model.price > 0
-                          ? ` · $${item.model.price.toFixed(2)}/1M`
-                          : ''
-                        : item.model.provider_id === DEFAULT_PROVIDER_ID
-                          ? ' · on the host'
-                          : ' · local'}
-                      {/* Which machine serves this model. Null on an instance
-                          with no registered host identity (a dev server), so
-                          nothing is shown rather than a made-up name. With one
-                          host this is already how a user names the machine
-                          they're talking to; #78 makes the list longer. */}
-                      {item.model.host_name ? ` · ${item.model.host_name}` : ''}
+                      {/* Where it runs: the host by name, this or another
+                          device, or a provider's price. Keyed on where, never
+                          on price: a provider reporting none (OpenAI) is not
+                          "local". An offline device's model says so (#371). */}
+                      {rowWhere(item.model, thisInstanceId) ? ` · ${rowWhere(item.model, thisInstanceId)}` : ''}
                     </Text>
                   </VStack>
                   <HStack space="sm" className="shrink-0 items-center">

@@ -9,12 +9,11 @@
  * reads on their own screen.
  */
 import { adminCreds, apiToken, provisionAdmin, provisionUser, uniqueCreds } from '../helpers/auth.ts';
-import { adminApi } from '../helpers/hostModels.ts';
 import { pauseServer, resumeServer } from '../helpers/server.ts';
 import { shot } from '../helpers/screenshot.ts';
 import { startDeviceNode, type DeviceNode } from '../helpers/deviceNode.ts';
 import { isSwitchOn, tap, waitForFreshText, waitForTextIn, waitForVisible, waitForAbsent } from '../helpers/selectors.ts';
-import { goToSurface, myDevices, openDevices, signIn, signOut } from '../helpers/app.ts';
+import { goToSurface, myDevices, openDevices, setDeviceDisabled, signIn, signOut } from '../helpers/app.ts';
 
 describe('devices (#371)', () => {
   const member = uniqueCreds();
@@ -82,8 +81,7 @@ describe('devices (#371)', () => {
     await shot('devices-switched-off');
 
     // Back on, for the cases after this one.
-    const res = await adminApi(`/v1/admin/devices/${deviceId}`, { method: 'PATCH', body: JSON.stringify({ adminDisabled: false }) });
-    if (!res.ok) throw new Error(`turning the device back on failed: ${String(res.status)}`);
+    await setDeviceDisabled(deviceId, false);
   });
 
   it("says it couldn't load the list when the server can't be reached, rather than spinning", async function () {

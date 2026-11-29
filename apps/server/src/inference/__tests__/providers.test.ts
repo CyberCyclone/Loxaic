@@ -198,8 +198,8 @@ describe("resolveModelRef", () => {
 
   it("refuses a model the admin did not allow", async () => {
     const row = await makeProvider({ modelAllowlist: ["allowed-model"] });
-    await expect(assertModelUsable(`${row.slug}::allowed-model`)).resolves.toBeUndefined();
-    await expect(assertModelUsable(`${row.slug}::expensive-model`)).rejects.toMatchObject({
+    await expect(assertModelUsable(`${row.slug}::allowed-model`, { userId: adminId })).resolves.toBeUndefined();
+    await expect(assertModelUsable(`${row.slug}::expensive-model`, { userId: adminId })).rejects.toMatchObject({
       code: "model_not_allowed",
     });
   });
@@ -208,7 +208,7 @@ describe("resolveModelRef", () => {
     // The UI writes null for "all models"; an empty array would mean "no
     // models at all", which nobody means by it.
     const row = await makeProvider({ modelAllowlist: [] });
-    await expect(assertModelUsable(`${row.slug}::anything`)).resolves.toBeUndefined();
+    await expect(assertModelUsable(`${row.slug}::anything`, { userId: adminId })).resolves.toBeUndefined();
   });
 });
 

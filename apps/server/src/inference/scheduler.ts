@@ -56,7 +56,7 @@
  * Process-local, like the run registry beside it. #78 owns making this work
  * across a cluster.
  */
-import { DEFAULT_PROVIDER_ID, parseModelRef } from "@loxaic/types";
+import { DEFAULT_PROVIDER_ID, deviceIdOfProvider, parseModelRef } from "@loxaic/types";
 import { getInferenceSettings } from "../settings.ts";
 // Type-only, so it is erased: the value import stays dynamic below, because
 // `providers.ts` → `models.ts` → this module is a real runtime cycle.
@@ -485,6 +485,14 @@ const PROBE_TTL_MS = 60_000;
  * own default.
  */
 export async function resolveMaxConcurrent(providerId: string = DEFAULT_PROVIDER_ID): Promise<number> {
+  // A user's device (#371): as many as it said it serves at once, or the
+  // floor — also while it is offline, when its runs fail at their first
+  // request rather than wait.
+  const deviceId = deviceIdOfProvider(providerId);
+  if (deviceId !== null) {
+    const { liveNode } = await import("../devices/registry.ts");
+    return liveNode(deviceId)?.slots ?? 1;
+  }
   if (providerId === DEFAULT_PROVIDER_ID) {
     const { maxConcurrentRuns } = getInferenceSettings();
     if (maxConcurrentRuns !== null) return maxConcurrentRuns;
@@ -518,6 +526,12 @@ export async function resolveMaxConcurrent(providerId: string = DEFAULT_PROVIDER
  * never probed (see `resolveMaxConcurrent`).
  */
 async function reviewSlots(providerId: string, model: string): Promise<number | null> {
+  // A device's own count; it never runs a review beside a run past it.
+  const deviceId = deviceIdOfProvider(providerId);
+  if (deviceId !== null) {
+    const { liveNode } = await import("../devices/registry.ts");
+    return liveNode(deviceId)?.slots ?? null;
+  }
   if (providerId !== DEFAULT_PROVIDER_ID) {
     const { getProviderById } = await import("./providers.ts");
     const provider = await getProviderById(providerId).catch(() => null);

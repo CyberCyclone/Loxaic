@@ -1,6 +1,9 @@
 import { db, eq } from "@loxaic/db";
 import { inferenceProviders } from "@loxaic/db/schema";
-import { DEFAULT_PROVIDER_ID, parseModelRef } from "@loxaic/types";
+import { DEFAULT_PROVIDER_ID, deviceProviderId, parseModelRef } from "@loxaic/types";
+import { canUseDevice } from "../devices/policy.ts";
+import { liveNode } from "../devices/registry.ts";
+import { getDeviceBySlug, storedModels, type DeviceRecord } from "../devices/store.ts";
 import { pickSlug, retireSlug, takenSlugs, withSlugLock, type SlugTx } from "./slugs.ts";
 import { decryptApiKey, encryptApiKey, ProviderKeyUnreadableError } from "./provider-secrets.ts";
 import { listServableModels, rowMmproj } from "../llama/catalog.ts";
@@ -57,7 +60,20 @@ export interface ResolvedProvider {
    * The mock inference backend and the `host_id` stamp apply to it and to
    * nothing else. */
   isDefault: boolean;
+  /** Which kind of backend: the built-in router, an admin-added row, or a
+   * user's device (#371), which is reached over its socket, not by URL. */
+  kind: "builtin" | "row" | "device";
+  /** The device's row id, for `kind: "device"`; null otherwise. */
+  deviceId: string | null;
 }
+
+/**
+ * Who is asking to use a model reference: a person, by id, or the server
+ * itself (a deployment-wide setting such as the permission-check model). A
+ * device's models are a person's to use or not (devices/policy.ts), so the
+ * server alone never may.
+ */
+export type ModelActor = { userId: string } | "server";
 
 export type ProviderRow = typeof inferenceProviders.$inferSelect;
 
@@ -77,7 +93,13 @@ export class ModelRefError extends Error {
     | "no_local_model"
     /** A host model that pinned models leave no GPU memory for (llama/room.ts).
      * The client shows it as a modal rather than a toast. */
-    | "local_model_no_room";
+    | "local_model_no_room"
+    /** A device's model the asker may not use: not theirs and not shared, or
+     * switched off by an admin (#371). */
+    | "device_unavailable"
+    /** A device's model while the device is not connected, or one it no
+     * longer offers. */
+    | "device_offline";
 
   constructor(message: string, code: ModelRefError["code"]) {
     super(message);
@@ -123,6 +145,8 @@ export function defaultProvider(): ResolvedProvider {
     contextWindows: null,
     enabled: true,
     isDefault: true,
+    kind: "builtin",
+    deviceId: null,
   };
 }
 
@@ -202,6 +226,30 @@ export function resolveRow(row: ProviderRow): ResolvedProvider {
     contextWindows: normalizeContextWindows(row.contextWindows),
     enabled: row.enabled,
     isDefault: false,
+    kind: "row",
+    deviceId: null,
+  };
+}
+
+/** A device as a provider (#371): no address and no key — its requests go
+ * over its socket (inference/device-provider.ts). */
+export function deviceProvider(device: Pick<DeviceRecord, "id" | "slug" | "name">): ResolvedProvider {
+  return {
+    id: deviceProviderId(device.id),
+    slug: device.slug,
+    name: device.name,
+    preset: null,
+    apiBase: "",
+    nativeRoot: "",
+    apiKey: null,
+    headers: {},
+    maxConcurrentRuns: null,
+    modelAllowlist: null,
+    contextWindows: null,
+    enabled: true,
+    isDefault: false,
+    kind: "device",
+    deviceId: device.id,
   };
 }
 
@@ -256,13 +304,16 @@ export interface ResolvedModelRef {
  * prefix: that is every model this deployment had before providers existed,
  * and it goes to the built-in backend unchanged.
  */
-export async function resolveModelRef(ref: string): Promise<ResolvedModelRef> {
+export async function resolveModelRef(ref: string, actor?: ModelActor): Promise<ResolvedModelRef> {
   const { providerSlug, upstreamModel } = parseModelRef(ref);
   if (providerSlug === null) return resolveLocalRef(upstreamModel);
 
   const rows = await providerRows();
   const row = rows.find((r) => r.slug === providerSlug);
   if (!row) {
+    // Not a provider: a user's device, under the same namespace (#371).
+    const device = await getDeviceBySlug(providerSlug);
+    if (device) return resolveDeviceRef(device, upstreamModel, actor);
     throw new ModelRefError(
       `This conversation's model came from a provider that is no longer configured ("${providerSlug}"). Pick another model.`,
       "unknown_provider",
@@ -285,6 +336,32 @@ export async function resolveModelRef(ref: string): Promise<ResolvedModelRef> {
 }
 
 /**
+ * A device's model reference. With an `actor`, whether they may use it
+ * (`canUseDevice`) — the check for a run, a saved choice, and every request a
+ * run makes. Without one, only where it goes: the info lookups on the run
+ * path (a window, thinking levels) read what a device offers and spend
+ * nothing, for a run its starter already checked.
+ *
+ * Refused alike whether the device is not yours or does not exist for you, so
+ * the message says nothing about a private device to anyone but its owner.
+ */
+function resolveDeviceRef(device: DeviceRecord, upstreamModel: string, actor: ModelActor | undefined): ResolvedModelRef {
+  if (actor !== undefined) {
+    const allowed = actor !== "server" && canUseDevice(device, actor.userId);
+    if (!allowed) {
+      const mine = actor !== "server" && device.userId === actor.userId;
+      throw new ModelRefError(
+        mine
+          ? `"${device.name}" was switched off by an admin. Pick another model.`
+          : "This model is on someone's device that is not shared with you. Pick another model.",
+        "device_unavailable",
+      );
+    }
+  }
+  return { provider: deviceProvider(device), upstreamModel };
+}
+
+/**
  * Refuse a model reference before anything is written.
  *
  * Called by the run starters beside `assertAttachmentsOwned`, and for the same
@@ -296,14 +373,27 @@ export async function resolveModelRef(ref: string): Promise<ResolvedModelRef> {
 /** Whether `ref` names a model this server can serve at all — the check for
  * saving a choice (a routine's model), where what happens to be loaded right
  * now is beside the point. */
-export async function assertModelResolvable(ref: string): Promise<void> {
-  await resolveModelRef(ref);
+export async function assertModelResolvable(ref: string, actor: ModelActor): Promise<void> {
+  await resolveModelRef(ref, actor);
 }
 
 /** `assertModelResolvable`, plus whether it can be served *now*: the check for
  * starting a run. */
-export async function assertModelUsable(ref: string): Promise<void> {
-  const resolved = await resolveModelRef(ref);
+export async function assertModelUsable(ref: string, actor: ModelActor): Promise<void> {
+  const resolved = await resolveModelRef(ref, actor);
+  // A device must be connected, and still offer the model, to start a run on
+  // it: failing here is a modal before anything is written, rather than a
+  // conversation whose first turn fails.
+  if (resolved.provider.kind === "device" && resolved.provider.deviceId) {
+    const live = liveNode(resolved.provider.deviceId);
+    if (!live) {
+      throw new ModelRefError(`"${resolved.provider.name}" is not connected right now. Pick another model, or open Loxaic on that machine.`, "device_offline");
+    }
+    if (!live.models.some((m) => m.id === resolved.upstreamModel)) {
+      throw new ModelRefError(`"${resolved.provider.name}" no longer offers "${resolved.upstreamModel}". Pick another model.`, "device_offline");
+    }
+    return;
+  }
   // Before any row is written, like the checks above: a host model that
   // pinned models leave no room for is refused here, as a modal, rather than
   // as a failed turn in the transcript. Only refuses; nothing is unloaded
@@ -703,7 +793,13 @@ export function __resetProviderCacheForTest(): void {
 export async function modelSupportsImages(ref: string): Promise<boolean> {
   if (MOCK_MODE()) return true;
   const { providerSlug, upstreamModel } = parseModelRef(ref);
-  if (providerSlug !== null) return false;
+  if (providerSlug !== null) {
+    // A device says, per model, what its own catalog says (#371).
+    const device = await getDeviceBySlug(providerSlug).catch(() => null);
+    if (!device) return false;
+    const models = liveNode(device.id)?.models ?? storedModels(device);
+    return models.find((m) => m.id === upstreamModel)?.vision === true;
+  }
   try {
     const servable = await listServableModels();
     // "default" names the first servable model, which may or may not be a

@@ -193,14 +193,14 @@ describe("pinning", () => {
     expect(pinned.body.pinned).toBe(true);
 
     // At send time: a typed error, before any conversation row exists.
-    await expect(assertModelUsable(a)).rejects.toMatchObject({ code: "local_model_no_room" });
-    await expect(assertModelUsable(a)).rejects.toBeInstanceOf(ModelRefError);
-    await expect(assertModelUsable(a)).rejects.toThrow(/while "Model B" is pinned/);
+    await expect(assertModelUsable(a, { userId: "pinning-test" })).rejects.toMatchObject({ code: "local_model_no_room" });
+    await expect(assertModelUsable(a, { userId: "pinning-test" })).rejects.toBeInstanceOf(ModelRefError);
+    await expect(assertModelUsable(a, { userId: "pinning-test" })).rejects.toThrow(/while "Model B" is pinned/);
     // At request time, the same refusal — and B is never unloaded for it.
     await expect(collect(a)).rejects.toBeInstanceOf(NoRoomError);
     expect(await statusOf(b)).toBe("loaded");
     // The loaded, pinned model itself is still fine to use.
-    await expect(assertModelUsable(b)).resolves.toBeUndefined();
+    await expect(assertModelUsable(b, { userId: "pinning-test" })).resolves.toBeUndefined();
   });
 
   it("tells the picker which models are loaded and pinned", async () => {

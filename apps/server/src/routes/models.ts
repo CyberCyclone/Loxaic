@@ -14,8 +14,10 @@ export function modelRoutes(app: FastifyInstance) {
    * `authedFetch`), so nothing in the wild loses access.
    */
   app.get("/v1/models", async (request, reply) => {
-    await authenticate(request, reply);
-    return listBackendModels();
+    const userId = await authenticate(request, reply);
+    // Per person: a device's models are its owner's, and shared ones
+    // everyone's (#371).
+    return listBackendModels(userId);
   });
 
   app.get("/v1/model-registry", async (request, reply) => {

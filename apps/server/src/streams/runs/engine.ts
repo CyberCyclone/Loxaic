@@ -887,6 +887,7 @@ export async function runToolLoop(ctx: {
     // a ceiling on its working time besides.
     const unattended = ctx.role !== undefined || ctx.subagents?.routine === true;
     reviewer = new ProgressReviewer({
+      userId,
       prefs: reviewPrefs,
       subagent: ctx.role !== undefined,
       unattended,
@@ -1360,6 +1361,8 @@ export async function runToolLoop(ctx: {
             thinking: lastAnswer.asked ? leastThinkingBody : thinkingBody,
             reportProgress,
             conversationId: convId,
+            // Whose run this is: a device's model is re-checked per request.
+            userId,
           }),
         )) {
           if (event.type === "cache") {

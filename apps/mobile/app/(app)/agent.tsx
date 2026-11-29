@@ -153,7 +153,7 @@ export default function AgentScreen() {
   // Stop and the header are already about. A sub-agent's follows, named.
   const childApproval = pendingApproval ? null : subAgents.approvalChild;
   const shownApproval = pendingApproval ?? childApproval?.approval ?? null;
-  const { models, loading: modelsLoading, error: modelsError, refresh: refreshModels, defaultModel, getName, getWindow, isKnown } =
+  const { models, loading: modelsLoading, error: modelsError, refresh: refreshModels, defaultModel, getName, getChipLabel, getWindow, isKnown } =
     useModels(token);
   const { recentModels, refreshRecentModels, bumpRecentModel } = useRecentModels(token);
   const { showToast } = useToastHelper();
@@ -668,7 +668,7 @@ export default function AgentScreen() {
                 onStop={handleStop}
                 stopping={stopping}
                 streaming={busy}
-                modelName={selectedModel ? getName(selectedModel) : 'Select model'}
+                modelName={selectedModel ? getChipLabel(selectedModel) : 'Select model'}
                 context={context}
                 onOpenModelModal={() => { setModelModalOpen(true); }}
                 skills={skills}

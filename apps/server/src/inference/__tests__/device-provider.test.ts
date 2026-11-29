@@ -1,0 +1,240 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AddressInfo } from "node:net";
+import Fastify, { type FastifyInstance } from "fastify";
+import websocket from "@fastify/websocket";
+import WebSocket from "ws";
+import { v4 as uuid } from "uuid";
+import { db, inArray } from "@loxaic/db";
+import { devices, user } from "@loxaic/db/schema";
+import { NODE_PROTOCOL_VERSION, type HostToNode, type NodeCallMessage } from "../../node/protocol.ts";
+
+/**
+ * A device's models used through the host (#371): `streamCompletion`, the
+ * pre-flight checks, the listing and the scheduler, against a node played by
+ * this test over a real socket and the real database. Only the session lookup
+ * is stubbed: a token is the user id it stands for.
+ */
+const run = uuid().slice(0, 8);
+const OWNER = `devprov-owner-${run}`;
+const OTHER = `devprov-other-${run}`;
+const USERS = [OWNER, OTHER];
+
+vi.mock("../../auth/middleware", () => ({
+  resolveSessionFromToken: (token: string) => Promise.resolve({ user: { id: token } }),
+}));
+
+process.env.MOCK_INFERENCE = "";
+process.env.NODE_PING_MS = "300";
+
+const { nodeWsHandler } = await import("../../ws/node.ts");
+const registry = await import("../../devices/registry.ts");
+const store = await import("../../devices/store.ts");
+const { streamCompletion } = await import("../provider.ts");
+const { assertModelUsable, assertModelResolvable, modelSupportsImages } = await import("../providers.ts");
+const { listBackendModels, getModelInfo, modelRunInfo } = await import("../models.ts");
+const { resolveMaxConcurrent } = await import("../scheduler.ts");
+const { ContextOverflowError } = await import("../context-overflow.ts");
+
+const MODEL = "e2e/device-qwen:Q4_K_M";
+const nodeModel = {
+  id: MODEL,
+  display_name: "Device Qwen",
+  quant: "Q4_K_M",
+  format: "gguf",
+  context_tokens: 16384,
+  max_context_tokens: 32768,
+  loaded_context_tokens: 16384,
+  context_source: "loaded",
+  loaded: true,
+  loading: false,
+  pinned: false,
+  thinking: null,
+  vision: true,
+};
+
+const doneResult = {
+  text: "Hi there",
+  content: "Hi there",
+  toolCalls: [],
+  finishReason: "stop",
+  ttftMs: 12,
+  totalMs: 40,
+  usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
+  timings: null,
+  cachedTokens: 0,
+  promptTps: null,
+  genTps: 50,
+};
+
+let app: FastifyInstance;
+let port: number;
+const sockets: WebSocket[] = [];
+
+beforeAll(async () => {
+  await db.insert(user).values(
+    USERS.map((id) => ({ id, name: id === OWNER ? "Owner" : "Other", email: `${id}@example.test`, emailVerified: true, createdAt: new Date(), updatedAt: new Date() })),
+  );
+  app = Fastify();
+  await app.register(websocket);
+  nodeWsHandler(app);
+  await app.listen({ port: 0, host: "127.0.0.1" });
+  port = (app.server.address() as AddressInfo).port;
+});
+
+afterAll(async () => {
+  await app.close();
+  await db.delete(devices).where(inArray(devices.userId, USERS));
+  await db.delete(user).where(inArray(user.id, USERS));
+});
+
+type Answer = (call: NodeCallMessage, ws: WebSocket) => void;
+
+/** The default node: streams "Hi there" and finishes. */
+const answerHi: Answer = (call, ws) => {
+  ws.send(JSON.stringify({ type: "chunk", id: call.id, event: { type: "delta", content: "Hi " } }));
+  ws.send(JSON.stringify({ type: "chunk", id: call.id, event: { type: "delta", content: "there" } }));
+  ws.send(JSON.stringify({ type: "chunk", id: call.id, event: { type: "done", result: doneResult } }));
+  ws.send(JSON.stringify({ type: "result", id: call.id, ok: true, value: null }));
+};
+
+let answer: Answer = answerHi;
+let calls: NodeCallMessage[] = [];
+let ws: WebSocket;
+let deviceId = "";
+let slug = "";
+let ref = "";
+
+async function connect(): Promise<void> {
+  ws = new WebSocket(`ws://127.0.0.1:${String(port)}/ws/node?token=${OWNER}`);
+  sockets.push(ws);
+  await new Promise((r) => ws.once("open", r));
+  const welcomed = new Promise<{ deviceId: string; slug: string }>((resolve) => {
+    ws.on("message", (data) => {
+      const msg = JSON.parse((data as Buffer).toString()) as HostToNode;
+      if (msg.type === "welcome") resolve(msg);
+      else if (msg.type === "ping") ws.send(JSON.stringify({ type: "pong" }));
+      else if (msg.type === "call") {
+        calls.push(msg);
+        answer(msg, ws);
+      }
+    });
+  });
+  ws.send(JSON.stringify({ type: "hello", version: NODE_PROTOCOL_VERSION, nodeId: `inst-${run}`, name: "Owner Laptop", platform: "darwin", slots: 3, models: [nodeModel] }));
+  ({ deviceId, slug } = await welcomed);
+  ref = `${slug}::${MODEL}`;
+}
+
+beforeEach(async () => {
+  answer = answerHi;
+  calls = [];
+  await connect();
+  await store.updateDevice(deviceId, { shared: false, adminDisabled: false });
+});
+
+afterEach(async () => {
+  for (const s of sockets.splice(0)) s.close();
+  await new Promise((r) => setTimeout(r, 30));
+  registry.__resetNodeRegistryForTest();
+  store.__resetDeviceCacheForTest();
+});
+
+async function collect(stream: AsyncIterable<{ type: string }>) {
+  const out: { type: string }[] = [];
+  for await (const e of stream) out.push(e);
+  return out;
+}
+
+const msgs = [{ role: "user" as const, content: "Hello" }];
+
+describe("a device's model through the host", () => {
+  it("is listed to its owner only, until shared", async () => {
+    const mine = (await listBackendModels(OWNER)).find((m) => m.id === ref);
+    expect(mine).toMatchObject({ location: "device", provider_id: `device:${deviceId}`, host_name: "Owner Laptop", device_instance_id: `inst-${run}` });
+    expect((await listBackendModels(OTHER)).some((m) => m.id === ref)).toBe(false);
+    await store.updateDevice(deviceId, { shared: true });
+    const theirs = (await listBackendModels(OTHER)).find((m) => m.id === ref);
+    expect(theirs).toMatchObject({ device_owner_name: "Owner" });
+    expect(theirs?.device_instance_id).toBeUndefined();
+  });
+
+  it("streams a reply through the device, without the conversation id or slot", async () => {
+    const events = await collect(streamCompletion(ref, msgs, { userId: OWNER, conversationId: "c1", slotId: 2, reportProgress: true }));
+    expect(events.map((e) => e.type)).toEqual(["delta", "delta", "done"]);
+    expect(calls).toHaveLength(1);
+    const params = calls[0].params as Record<string, unknown>;
+    expect(params.model).toBe(MODEL);
+    expect(params.reportProgress).toBe(true);
+    expect(params).not.toHaveProperty("conversationId");
+    expect(params).not.toHaveProperty("slotId");
+  });
+
+  it("is refused to anyone it is not shared with, to the server, and to a request that names nobody", async () => {
+    await expect(assertModelUsable(ref, { userId: OTHER })).rejects.toMatchObject({ code: "device_unavailable" });
+    await expect(assertModelResolvable(ref, "server")).rejects.toMatchObject({ code: "device_unavailable" });
+    await expect(collect(streamCompletion(ref, msgs, { userId: OTHER }))).rejects.toMatchObject({ code: "device_unavailable" });
+    await expect(collect(streamCompletion(ref, msgs, {}))).rejects.toMatchObject({ code: "device_unavailable" });
+    expect(calls).toHaveLength(0);
+    await expect(assertModelUsable(ref, { userId: OWNER })).resolves.toBeUndefined();
+  });
+
+  it("stops serving someone the request after the owner unshares, mid-run", async () => {
+    await store.updateDevice(deviceId, { shared: true });
+    await collect(streamCompletion(ref, msgs, { userId: OTHER }));
+    await store.updateDevice(deviceId, { shared: false });
+    await expect(collect(streamCompletion(ref, msgs, { userId: OTHER }))).rejects.toMatchObject({ code: "device_unavailable" });
+  });
+
+  it("stops everyone, its owner too, once an admin switches it off", async () => {
+    await store.updateDevice(deviceId, { adminDisabled: true });
+    await expect(assertModelUsable(ref, { userId: OWNER })).rejects.toMatchObject({ code: "device_unavailable" });
+    expect((await listBackendModels(OWNER)).some((m) => m.id === ref)).toBe(false);
+  });
+
+  it("fails at once when the device is not connected, and lists its models greyed to its owner only", async () => {
+    await store.updateDevice(deviceId, { shared: true });
+    ws.close();
+    await new Promise((r) => setTimeout(r, 50));
+    await expect(assertModelUsable(ref, { userId: OWNER })).rejects.toMatchObject({ code: "device_offline" });
+    const started = Date.now();
+    await expect(collect(streamCompletion(ref, msgs, { userId: OWNER }))).rejects.toThrow(/not connected right now/);
+    expect(Date.now() - started).toBeLessThan(500);
+    expect((await listBackendModels(OWNER)).find((m) => m.id === ref)).toMatchObject({ offline: true, loaded: false });
+    expect((await listBackendModels(OTHER)).some((m) => m.id === ref)).toBe(false);
+  });
+
+  it("fails a reply in flight when the device goes away", async () => {
+    answer = (call, socket) => {
+      socket.send(JSON.stringify({ type: "chunk", id: call.id, event: { type: "delta", content: "Hi" } }));
+      setTimeout(() => { socket.close(); }, 20);
+    };
+    await expect(collect(streamCompletion(ref, msgs, { userId: OWNER }))).rejects.toThrow(/not connected right now/);
+  });
+
+  it("turns the device's context overflow into the one the engine compacts on", async () => {
+    answer = (call, socket) => {
+      socket.send(JSON.stringify({ type: "result", id: call.id, ok: false, error: "Too long.", code: "context_overflow" }));
+    };
+    await expect(collect(streamCompletion(ref, msgs, { userId: OWNER }))).rejects.toBeInstanceOf(ContextOverflowError);
+  });
+
+  it("ends a reply that carries anything a model could not have sent", async () => {
+    answer = (call, socket) => {
+      socket.send(JSON.stringify({ type: "chunk", id: call.id, event: { type: "cache", cache: { step: "restored" } } }));
+      socket.send(JSON.stringify({ type: "result", id: call.id, ok: true, value: null }));
+    };
+    await expect(collect(streamCompletion(ref, msgs, { userId: OWNER }))).rejects.toThrow(/not part of a reply/);
+    answer = (call, socket) => {
+      socket.send(JSON.stringify({ type: "result", id: call.id, ok: true, value: null }));
+    };
+    await expect(collect(streamCompletion(ref, msgs, { userId: OWNER }))).rejects.toThrow(/before it was finished/);
+  });
+
+  it("sizes the device's queue from the slots it reported, and answers model info without asking it", async () => {
+    expect(await resolveMaxConcurrent(`device:${deviceId}`)).toBe(3);
+    const before = calls.length;
+    expect(await getModelInfo(ref)).toMatchObject({ id: ref, context_tokens: 16384 });
+    expect(await modelRunInfo(ref)).toMatchObject({ windowTokens: 16384, loaded: true, nativeRuntime: true });
+    expect(await modelSupportsImages(ref)).toBe(true);
+    expect(calls.length).toBe(before);
+  });
+});

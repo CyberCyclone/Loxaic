@@ -5,7 +5,8 @@ import { PLAN_REQUIRED_NUDGE, QUESTIONS_ANSWERED_PREFIX, parseProgressNote } fro
 import { scenarioDecisionFor } from "./mock-scenarios.ts";
 import { parsePromptProgress } from "./prompt-progress.ts";
 import { redactSecrets } from "./provider-secrets.ts";
-import { resolveModelRef, type ResolvedProvider } from "./providers.ts";
+import { ModelRefError, resolveModelRef, type ResolvedProvider } from "./providers.ts";
+import { deviceStream } from "./device-provider.ts";
 import { routerModelName } from "../llama/preset.ts";
 import { lostDeviceFor, modelLoadFailureReason, routerEndpoint, routerUnavailableReason } from "../llama/router.ts";
 import { listServableModels } from "../llama/catalog.ts";
@@ -214,6 +215,14 @@ export interface StreamOptions {
    */
   conversationId?: string;
   /**
+   * Who this request is for: the person whose run it is. Required for a
+   * device's model (#371), whose use is re-checked on every request — so an
+   * owner unsharing a device, or an admin switching it off, stops a run that
+   * is already going at its next request. Without it a device's model is
+   * refused.
+   */
+  userId?: string;
+  /**
    * llama.cpp's `id_slot`: run in exactly this slot. Only the warm-up before a
    * slot is saved sets it (llama/slot-store.ts), so the slot it then saves is
    * the one it warmed — never another conversation's that happened to run
@@ -236,7 +245,16 @@ export async function* streamCompletion(
   messages: ChatMessage[],
   options: StreamOptions = {},
 ): AsyncGenerator<StreamEvent, void, unknown> {
-  const { provider, upstreamModel } = await resolveModelRef(model);
+  const { provider, upstreamModel } = await resolveModelRef(model, options.userId !== undefined ? { userId: options.userId } : undefined);
+  // A user's device (#371): its requests go over its socket, to its own
+  // router, and only for someone who may use it.
+  if (provider.kind === "device") {
+    if (options.userId === undefined) {
+      throw new ModelRefError("A model on someone's device can only be used in their own or a shared conversation.", "device_unavailable");
+    }
+    yield* deviceStream(provider, upstreamModel, messages, options);
+    return;
+  }
   // Mock mode stands in for the backend this deployment was configured with,
   // not for a provider an admin added: an added one has a real address and a
   // real key, so leaving it live is what lets the mock lane exercise the whole

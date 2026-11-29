@@ -133,7 +133,7 @@ export async function executeRoutine(routineId: string): Promise<string | undefi
   // `routines.model`. A routine that has none, or whose provider has since
   // been deleted, fails the run and says which, rather than running on
   // whatever the backend happens to have loaded.
-  const resolved = await resolveRoutineModel(routine.model);
+  const resolved = await resolveRoutineModel(routine.model, routine.ownerId);
 
   const runId = uuid();
   const convId = uuid();
@@ -205,6 +205,7 @@ export async function executeRoutine(routineId: string): Promise<string | undefi
  */
 async function resolveRoutineModel(
   model: string | null,
+  ownerId: string,
 ): Promise<{ ok: true; model: string } | { ok: false; reason: string }> {
   if (!model) {
     return {
@@ -213,7 +214,8 @@ async function resolveRoutineModel(
     };
   }
   try {
-    await assertModelUsable(model);
+    // The routine's owner is who uses its model, a device's included (#371).
+    await assertModelUsable(model, { userId: ownerId });
     return { ok: true, model };
   } catch (err) {
     if (err instanceof ModelRefError) {

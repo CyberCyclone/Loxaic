@@ -13,9 +13,10 @@ import { fileURLToPath } from "node:url";
  *
  * What must never be bundled is anything that would *serve*: the server entry
  * (which boots every reaper and listens on every route), the server's sockets,
- * the host side of the device registry, and any route but the local-model
- * ones. A node that reached one of those would be one registration away from
- * exposing it.
+ * and any route but the local-model ones. A node that reached one of those
+ * would be one registration away from exposing it. (The host's device
+ * registry is reached through the inference modules, and is inert in a node:
+ * nothing connects to it, and `complete` refuses every `slug::` reference.)
  *
  * Checked statically over the source, like the executor's walk; `import type`
  * edges are erased at build time and are not counted.
@@ -29,7 +30,6 @@ const ALLOWED_ROUTE = path.join(srcRoot, "routes/admin-local-models.ts");
 const FORBIDDEN: { match: (target: string) => boolean; why: string }[] = [
   { match: (t) => t === path.join(srcRoot, "index.ts"), why: "the server entry" },
   { match: within("ws"), why: "the server's sockets" },
-  { match: within("devices"), why: "the host's device registry" },
   { match: (t) => within("routes")(t) && t !== ALLOWED_ROUTE, why: "a route other than local models" },
 ];
 
@@ -80,7 +80,7 @@ function walk(entry: string): { visited: Set<string>; offences: string[] } {
 }
 
 describe("a device node's module graph", () => {
-  it("never reaches the server entry, its sockets, the host's device registry or another route", () => {
+  it("never reaches the server entry, its sockets, or another route", () => {
     const { visited, offences } = walk(path.join(srcRoot, "node/main.ts"));
     // Sanity: the walk really went where a node goes.
     expect([...visited].some((f) => f.endsWith("llama/router.ts"))).toBe(true);

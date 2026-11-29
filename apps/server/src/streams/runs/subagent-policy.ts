@@ -96,7 +96,7 @@ export async function offeredSubagentModels(input: {
     if (!ref || ref === "default") continue;
     // Database only — no provider is asked — so this costs the run nothing it
     // would notice, and a deleted provider's reference is simply not offered.
-    if (await assertModelResolvable(ref).then(() => true, () => false)) resolvable.push(ref);
+    if (await assertModelResolvable(ref, { userId: input.userId }).then(() => true, () => false)) resolvable.push(ref);
     if (resolvable.length >= MAX_OFFERED_MODELS) break;
   }
   const list = resolvable.sort();

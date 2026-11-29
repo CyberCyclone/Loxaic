@@ -238,7 +238,8 @@ export async function runSubagent(
   // pinned models leave no room for. Its messages are ours, written to be
   // shown.
   try {
-    await assertModelUsable(call.model);
+    // The parent's sender is who uses the child's model, a device's included.
+    await assertModelUsable(call.model, { userId: parent.userId });
   } catch (err) {
     return failed((err as Error).message);
   }

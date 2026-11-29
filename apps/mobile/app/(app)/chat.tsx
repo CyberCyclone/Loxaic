@@ -113,7 +113,7 @@ export default function ChatScreen() {
   const mcp = useMcpSwitches(token, activeId, 'chat', promotion);
   pendingMcpRef.current = mcp.pendingOverrides;
   const runLimits = useRunLimits(token, activeId, promotion, runLimitsRef);
-  const { models, loading: modelsLoading, error: modelsError, refresh: refreshModels, defaultModel, getName, getWindow, isKnown } =
+  const { models, loading: modelsLoading, error: modelsError, refresh: refreshModels, defaultModel, getName, getChipLabel, getWindow, isKnown } =
     useModels(token);
   const { recentModels, refreshRecentModels, bumpRecentModel } = useRecentModels(token);
   const { showToast } = useToastHelper();
@@ -393,7 +393,7 @@ export default function ChatScreen() {
           onStop={handleStop}
           stopping={stopping}
           streaming={streaming}
-          modelName={selectedModel ? getName(selectedModel) : 'Select model'}
+          modelName={selectedModel ? getChipLabel(selectedModel) : 'Select model'}
           context={context}
           onOpenModelModal={() => { setModelModalOpen(true); }}
           skills={skills}

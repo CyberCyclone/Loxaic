@@ -23,13 +23,13 @@ async function findOwnedRoutine(id: string, userId: string) {
  * scheduled, and an unusable model was only discovered by the run itself, at
  * 6am, with nobody watching. Returns the message to answer with, or null.
  */
-async function rejectionFor(input: { cron?: string; model?: string | null }): Promise<string | null> {
+async function rejectionFor(userId: string, input: { cron?: string; model?: string | null }): Promise<string | null> {
   if (input.cron !== undefined && !cron.validate(input.cron)) {
     return `"${input.cron}" is not a valid cron expression.`;
   }
   if (input.model !== undefined && input.model !== null) {
     try {
-      await assertModelResolvable(input.model);
+      await assertModelResolvable(input.model, { userId });
     } catch (err) {
       if (err instanceof ModelRefError) return err.message;
       throw err;
@@ -58,7 +58,7 @@ export function routineRoutes(app: FastifyInstance) {
       // the reason in the run's own chat, until someone picks a model.
       model?: string | null;
     };
-    const rejection = await rejectionFor({ cron: cronExpr, model });
+    const rejection = await rejectionFor(userId, { cron: cronExpr, model });
     if (rejection) {
       reply.code(400);
       return { error: rejection };
@@ -92,7 +92,7 @@ export function routineRoutes(app: FastifyInstance) {
       reply.code(400);
       return { error: "A routine needs a model. Choose a different one instead of removing it." };
     }
-    const rejection = await rejectionFor({ cron: cronExpr, model });
+    const rejection = await rejectionFor(userId, { cron: cronExpr, model });
     if (rejection) {
       reply.code(400);
       return { error: rejection };

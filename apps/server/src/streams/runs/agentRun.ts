@@ -159,7 +159,7 @@ export async function startAgentRun(input: {
   const atts = input.attachments?.length ? await assertAttachmentsOwned(userId, input.attachments) : [];
 
   // Same rule for the model — see chatRun.ts.
-  await assertModelUsable(model);
+  await assertModelUsable(model, { userId });
 
   let convId = input.conversationId;
   let workspace: Workspace = { kind: "scratch" };
@@ -278,7 +278,7 @@ export async function retryAgentRun(input: {
   const { userId, conversationId: convId, model, mode } = input;
   const grant = await assertConversationAccess(userId, convId, "editor");
   if (grant.kind !== "agent") throw new NotFoundError();
-  await assertModelUsable(model);
+  await assertModelUsable(model, { userId });
   const loaded = await loadWorkspace(convId);
   const workspace: Workspace = loaded?.workspace ?? { kind: "scratch" };
   const ownerId = loaded?.ownerId ?? userId;

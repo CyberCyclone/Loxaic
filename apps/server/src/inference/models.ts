@@ -1,5 +1,8 @@
 import { DEFAULT_PROVIDER_ID, formatModelRef, type ModelInfo, type ModelThinking } from "@loxaic/types";
 import { selfHost } from "../cluster.ts";
+import { canUseDevice, stampDeviceModel, type DeviceStamp } from "../devices/policy.ts";
+import { liveNode } from "../devices/registry.ts";
+import { getDeviceRecord, listDeviceRecords, storedModels, type DeviceRecord } from "../devices/store.ts";
 import { builtinSlots, listLocalModelInfos } from "../llama/listing.ts";
 import { redactSecrets } from "./provider-secrets.ts";
 import { readCapped } from "../llama/hf.ts";
@@ -525,12 +528,19 @@ function windowFor(model: ModelInfo | null): number | null {
  */
 export async function getModelInfo(ref: string): Promise<ModelInfo | null> {
   let provider: ResolvedProvider;
+  let upstreamModel: string;
   try {
-    ({ provider } = await resolveModelRef(ref));
+    ({ provider, upstreamModel } = await resolveModelRef(ref));
   } catch {
     // An unusable reference has no model info. The run starters refuse it by
     // name; here it is simply unknown, which callers already handle.
     return null;
+  }
+  // A device answers from what it offered over its socket: nothing is asked
+  // of it here, so a device that went quiet costs a run nothing (#371).
+  if (provider.kind === "device" && provider.deviceId) {
+    const device = await getDeviceRecord(provider.deviceId).catch(() => null);
+    return device ? (deviceModels(device, device.userId).find((m) => m.upstream_id === upstreamModel) ?? null) : null;
   }
   const models = await providerModels(provider);
   return models.find((m) => m.id === ref) ?? null;
@@ -564,7 +574,9 @@ export async function modelRunInfo(
   // The built-in provider is always llama.cpp now, loaded or not, so it may
   // always be asked for prompt progress — including on the request that loads
   // the model, which is the one that waits longest.
-  const nativeRuntime = model.loaded_context_tokens != null || (model.provider_id === DEFAULT_PROVIDER_ID && !MOCK_MODE());
+  // A device's model is its own llama.cpp router (#371), asked the same way.
+  const nativeRuntime =
+    model.loaded_context_tokens != null || (model.provider_id === DEFAULT_PROVIDER_ID && !MOCK_MODE()) || model.location === "device";
   return { windowTokens: windowFor(model), loaded: model.loaded, nativeRuntime, thinking: model.thinking ?? null };
 }
 
@@ -586,10 +598,40 @@ export function invalidateBackendModels(providerId?: string): void {
  * an empty list rather than failing the call, so one dead backend cannot take
  * the picker down for the others.
  */
-export async function listBackendModels(): Promise<ModelInfo[]> {
+export async function listBackendModels(viewerId?: string): Promise<ModelInfo[]> {
   const providers = await listEnabledProviders();
   const lists = await Promise.all(providers.map((p) => providerModels(p)));
-  return lists.flat();
+  // Devices go after the host's own models and before any added provider's:
+  // a machine of the person's own, or one shared with them, before anything
+  // billed (#371). Without a viewer there is no one to show them to.
+  const devices = viewerId === undefined ? [] : await viewerDeviceModels(viewerId).catch(() => []);
+  const [builtin, ...rows] = lists;
+  return [...builtin, ...devices, ...rows.flat()];
+}
+
+function stampOf(device: DeviceRecord): DeviceStamp {
+  return { id: device.id, userId: device.userId, instanceId: device.instanceId, name: device.name, slug: device.slug, ownerName: device.ownerName };
+}
+
+/** One device's models as `viewerId` sees them: live while it is connected,
+ * its last list (marked offline) while it is not. */
+function deviceModels(device: DeviceRecord, viewerId: string): ModelInfo[] {
+  const live = liveNode(device.id);
+  const models = live?.models ?? storedModels(device);
+  return models.map((m) => stampDeviceModel(m, stampOf(device), viewerId, live !== null));
+}
+
+/** Every device model `viewerId` may use: their own devices first, then the
+ * ones shared with them. Read from memory and the cached rows; no device is
+ * asked anything. Their own devices are listed while offline too, greyed, so
+ * they can see what they have; someone else's only while it is connected —
+ * another person's laptop that is shut is not something to choose from. */
+async function viewerDeviceModels(viewerId: string): Promise<ModelInfo[]> {
+  const records = (await listDeviceRecords()).filter(
+    (d) => canUseDevice(d, viewerId) && (d.userId === viewerId || liveNode(d.id) !== null),
+  );
+  records.sort((a, b) => Number(b.userId === viewerId) - Number(a.userId === viewerId));
+  return records.flatMap((d) => deviceModels(d, viewerId));
 }
 
 /** A provider's live model list for the admin screen, unfiltered and
