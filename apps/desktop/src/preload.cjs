@@ -110,6 +110,21 @@ contextBridge.exposeInMainWorld("loxaic", {
     },
   },
 
+  /**
+   * This machine as a device node (#371): its own llama.cpp models, offered to
+   * the host it is a client of. Booleans only; the node follows the session
+   * the executor was handed.
+   */
+  node: {
+    getState: () => ipcRenderer.invoke("loxaic:node.getState"),
+    setEnabled: (enabled) => ipcRenderer.invoke("loxaic:node.setEnabled", enabled === true),
+    onState: (callback) => {
+      const listener = (_event, state) => { callback(state); };
+      ipcRenderer.on("loxaic:nodeState", listener);
+      return () => { ipcRenderer.off("loxaic:nodeState", listener); };
+    },
+  },
+
   executor: {
     /** Hand the executor the signed-in session (null on sign-out). The token
      * goes main-process → executor stdin and is never persisted. */

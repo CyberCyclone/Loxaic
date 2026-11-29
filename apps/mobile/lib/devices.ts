@@ -1,4 +1,5 @@
 import type { DeviceView } from '@loxaic/api-client';
+import type { DeviceNodeState } from './endpoint';
 
 /**
  * Devices as model providers (#371): what the Devices screen says about each
@@ -50,3 +51,25 @@ export function orderDevices(list: DeviceView[]): DeviceView[] {
 /** What the confirmation says before a device's models are offered to everyone. */
 export const SHARE_WARNING =
   'Everyone signed in to this server will be able to pick this device’s models. Their prompts, and whatever they attach, will be processed on this machine while it is connected. You can stop sharing at any time.';
+
+/** What the desktop says about its own node, under "Run models on this device". */
+export function nodeStatusLine(n: DeviceNodeState): string {
+  if (!n.enabled) return 'Off. Only the server’s models, and other devices’ shared ones, are offered here.';
+  if (n.disabled) return 'Switched off by an admin on this server. Its models are not offered to anyone.';
+  switch (n.state) {
+    case 'starting':
+      return 'Starting…';
+    case 'online':
+      return 'Connected. Its models are in your model picker.';
+    case 'connecting':
+      return n.reason ? `Reconnecting (${n.reason})…` : 'Reconnecting…';
+    case 'unauthorized':
+      return 'The server did not accept this session. Sign out and in again.';
+    case 'refused':
+      return n.reason ?? 'The server refused this device.';
+    case 'unavailable':
+      return 'This build of Loxaic cannot run models on this device.';
+    default:
+      return n.reason === 'not signed in' ? 'Starts once you are signed in.' : 'Not running.';
+  }
+}

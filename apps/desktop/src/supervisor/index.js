@@ -10,7 +10,7 @@ import { resolveRuntimePaths } from "./paths.js";
 const HEALTH_TIMEOUT_MS = 30_000;
 
 /** Env vars a user may set on the app that pass straight through to the server. */
-const PASSTHROUGH_ENV = [
+export const PASSTHROUGH_ENV = [
   "MOCK_INFERENCE",
   // No longer names the built-in backend (that is the managed llama.cpp
   // runtime now): the server converts it into an added provider once, at

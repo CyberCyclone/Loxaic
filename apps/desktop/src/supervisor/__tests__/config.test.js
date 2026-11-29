@@ -305,11 +305,37 @@ describe("clientServerKey", () => {
   });
 });
 
+describe("client: running models on this device (#371)", () => {
+  const client = { hostUrl: "http://box.local:4100" };
+
+  it("is off unless asked, and stores nothing when off", () => {
+    const config = buildConfig({ mode: "client", client });
+    expect(config.client.runModels).toBeUndefined();
+    expect(clientSettingsView(config.client).runModels).toBe(false);
+  });
+
+  it("is kept across a reconnect that does not mention it, and cleared when told", () => {
+    const on = buildConfig({ mode: "client", client: { ...client, runModels: true } });
+    expect(on.client.runModels).toBe(true);
+    expect(buildConfig({ mode: "client", client }, on).client.runModels).toBe(true);
+    expect(buildConfig({ mode: "client", client: { ...client, runModels: false } }, on).client.runModels).toBeUndefined();
+  });
+
+  it("takes only a boolean", () => {
+    expect(buildConfig({ mode: "client", client: { ...client, runModels: "yes" } }).client.runModels).toBeUndefined();
+  });
+
+  it("is a client's alone: a host never carries it", () => {
+    const on = buildConfig({ mode: "client", client: { ...client, runModels: true } });
+    expect(buildConfig({ mode: "solo" }, on).client).toBeUndefined();
+  });
+});
+
 describe("client via tsnet", () => {
   it("defaults to a direct connection and stores no via", () => {
     const config = buildConfig({ mode: "client", client: { hostUrl: "http://box.local:4100" } });
     expect(config.client.via).toBeUndefined();
-    expect(clientSettingsView(config.client)).toEqual({ hostUrl: "http://box.local:4100", via: "direct", controlUrl: null });
+    expect(clientSettingsView(config.client)).toEqual({ hostUrl: "http://box.local:4100", via: "direct", controlUrl: null, runModels: false });
   });
 
   it("records tsnet and the control URL", () => {

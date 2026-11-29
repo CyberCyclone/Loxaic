@@ -40,6 +40,7 @@ async function runGui() {
   const { startStack } = await import("./supervisor/index.js");
   const { defaultDataDir, resolveRuntimePaths, tsnetProxyPath } = await import("./supervisor/paths.js");
   const { startExecutor } = await import("./supervisor/executor.js");
+  const { startNode } = await import("./supervisor/node.js");
   const { startTsnet } = await import("./supervisor/tsnet.js");
   const { addRoot, loadOrCreateExecutorId, loadRoots, removeRoot, rootsPath } = await import("./supervisor/executor-store.js");
   const { readSecrets, updateSecrets } = await import("./supervisor/secrets.js");
@@ -597,6 +598,7 @@ async function runGui() {
     mainWindow?.webContents.send("loxaic:stackState", stackState());
     // The executor follows the API URL, so any stack change is its cue.
     void syncExecutor();
+    void syncNode();
   }
 
   // ── Local executor ──────────────────────────────────────
@@ -712,6 +714,99 @@ async function runGui() {
     return executorSync;
   }
 
+  // ── Device node (#371) ──────────────────────────────────
+  // This machine's own models, offered to the host it is a client of. Runs
+  // only in client mode, with "Run models on this device" on, while signed in
+  // and with a host to reach. It owns this install's embedded Postgres while
+  // it runs, so applyConfig stops it before any stack starts.
+  let node = null;
+  let nodeSpawnedFor = null;
+  let nodeState = { state: "offline", reason: "off", disabled: false };
+  let nodeSync = Promise.resolve();
+
+  function nodeEntry() {
+    return path.join(resolveRuntimePaths().serverDir, "dist/node.js");
+  }
+
+  function nodeStateView() {
+    const config = loadConfig(dataDir());
+    return {
+      ...nodeState,
+      // Whether this install is a client at all: only a client can be a node.
+      available: instanceMode === "client",
+      enabled: config?.mode === "client" && config.client?.runModels === true,
+    };
+  }
+
+  function pushNodeState() {
+    mainWindow?.webContents.send("loxaic:nodeState", nodeStateView());
+  }
+
+  async function stopNode() {
+    if (!node) return;
+    const previous = node;
+    node = null;
+    nodeSpawnedFor = null;
+    await previous.stop().catch(() => undefined);
+  }
+
+  /** Bring the node in line with the config, the session and the API URL.
+   * Serialised, like syncExecutor, so no two can run at once. */
+  function syncNode() {
+    nodeSync = nodeSync.then(async () => {
+      const config = loadConfig(dataDir());
+      const wanted =
+        instanceMode === "client" && config?.mode === "client" && config.client?.runModels === true && sessionToken && apiBaseUrl;
+      if (
+        node &&
+        wanted &&
+        nodeSpawnedFor &&
+        nodeSpawnedFor.token === sessionToken &&
+        nodeSpawnedFor.apiBaseUrl === apiBaseUrl
+      ) {
+        return;
+      }
+      await stopNode();
+      if (!wanted) {
+        nodeState = {
+          state: "offline",
+          reason: config?.client?.runModels !== true ? "off" : !sessionToken ? "not signed in" : "no server to connect to",
+          disabled: false,
+        };
+        pushNodeState();
+        return;
+      }
+      const entry = nodeEntry();
+      if (!existsSync(entry)) {
+        nodeState = { state: "unavailable", reason: `no node payload at ${entry}`, disabled: false };
+        pushNodeState();
+        return;
+      }
+      const identity = executorIdentity();
+      nodeSpawnedFor = { token: sessionToken, apiBaseUrl };
+      node = await startNode({
+        dataDir: dataDir(),
+        entry,
+        cwd: resolveRuntimePaths().serverDir,
+        migrationsDir: resolveRuntimePaths().migrationsDir,
+        apiBaseUrl,
+        instanceId: identity.executorId,
+        name: identity.name,
+        token: sessionToken,
+        log: (line) => { console.log(`[loxaic] ${line}`); },
+        onState: (state) => {
+          nodeState = state;
+          pushNodeState();
+        },
+      });
+    }).catch((err) => {
+      console.log(`[loxaic] [node] sync failed: ${err?.message ?? String(err)}`);
+      nodeState = { state: "offline", reason: "could not start this device's models", disabled: false };
+      pushNodeState();
+    });
+    return nodeSync;
+  }
+
   /**
    * Tears the current stack down and brings up whatever `config` asks for,
    * then tells the renderer where to point.
@@ -722,6 +817,11 @@ async function runGui() {
    * restart — `endpoint.ts` re-resolves on the event.
    */
   async function applyConfig(config) {
+    // First: the node holds this install's embedded Postgres, which a Solo or
+    // Host stack is about to start on the same data directory. Waits for any
+    // sync in flight, so a node that was starting is stopped too.
+    await nodeSync;
+    await stopNode();
     const previous = stack;
     stack = null;
     apiBaseUrl = null;
@@ -902,6 +1002,9 @@ async function runGui() {
     // onboarding. Deliberately does NOT delete the data directory — a Host
     // that detaches keeps its own database.
     ipcMain.handle("loxaic:detach", async () => {
+      // Leaving the host ends this machine's offer to it.
+      await nodeSync;
+      await stopNode();
       const previous = stack;
       stack = null;
       apiBaseUrl = null;
@@ -925,7 +1028,23 @@ async function runGui() {
     ipcMain.handle("loxaic:executor.setSession", async (_event, token) => {
       sessionToken = typeof token === "string" && token.trim() ? token.trim() : null;
       await syncExecutor();
+      // The node follows the same session: a sign-out stops it (#371).
+      void syncNode();
       return executorStateView();
+    });
+
+    ipcMain.handle("loxaic:node.getState", () => nodeStateView());
+
+    // A boolean, and only for a client: nothing here takes a path or a URL.
+    ipcMain.handle("loxaic:node.setEnabled", async (_event, enabled) => {
+      const config = loadConfig(dataDir());
+      if (config?.mode !== "client") return nodeStateView();
+      const next = { ...config, client: { ...config.client } };
+      if (enabled === true) next.client.runModels = true;
+      else delete next.client.runModels;
+      saveConfig(dataDir(), next);
+      await syncNode();
+      return nodeStateView();
     });
 
     ipcMain.handle("loxaic:executor.getState", () => executorStateView());
@@ -1127,6 +1246,8 @@ async function runGui() {
   function shutdownChildren() {
     const stops = [];
     if (executor) stops.push(executor.stop().catch(() => undefined));
+    // The node stops its router and then its own embedded Postgres.
+    if (node) stops.push(stopNode());
     if (stack) stops.push(stack.stop());
     stops.push(stopTsnet());
     return Promise.all(stops);
@@ -1138,7 +1259,7 @@ async function runGui() {
     // itself. Both must be allowed to proceed: preventing this one is how an
     // update gets installed into a process that then refuses to exit.
     if (quitting) return;
-    if (!stack && !executor && !tsnet) return;
+    if (!stack && !executor && !tsnet && !node) return;
     event.preventDefault();
     quitting = true;
     shutdownChildren().finally(() => { app.exit(0); });

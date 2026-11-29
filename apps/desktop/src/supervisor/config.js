@@ -314,6 +314,11 @@ export function buildConfig(input, previous = null) {
       const controlUrl = normalizeControlUrl(client.controlUrl);
       if (controlUrl) config.client.controlUrl = controlUrl;
     }
+    // Whether this machine runs models of its own and offers them to its
+    // host (#371). Kept across a reconnect unless the input says otherwise;
+    // a boolean, never anything a renderer could smuggle a value through.
+    const runModels = typeof client.runModels === "boolean" ? client.runModels : previous?.client?.runModels === true;
+    if (runModels) config.client.runModels = true;
   }
 
   return config;
@@ -361,6 +366,7 @@ export function clientSettingsView(clientConfig) {
     hostUrl: clientConfig.hostUrl,
     via: clientConfig.via ?? "direct",
     controlUrl: clientConfig.controlUrl ?? null,
+    runModels: clientConfig.runModels === true,
   };
 }
 
