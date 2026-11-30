@@ -62,13 +62,59 @@ export const verification = pgTable("verification", {
 });
 
 // ── Devices ──
-export const devices = pgTable("devices", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  userId: text("user_id").notNull().references(() => user.id),
-  name: text("name").notNull(),
-  platform: text("platform").notNull(),
-  lastSeenAt: timestamp("last_seen_at").defaultNow(),
-  createdAt: timestamp("created_at").defaultNow().notNull(),
+/**
+ * A user's desktop, connected to this host as a client, that runs llama.cpp
+ * models of its own and offers them here (apps/server/src/devices/). One row
+ * per (user, machine): the machine is the desktop's `instanceId`, which is not
+ * a secret, so it is never the key on its own — a user who learned another's
+ * would otherwise take over that row. `id` is minted here and is what every
+ * route and the device's provider id (`device:<id>`) name.
+ *
+ * Its models are always usable by `userId`; `shared` offers them to everyone
+ * on this host, and only the owner turns that on. `adminDisabled` is an
+ * admin's switch: the device is then neither listed nor routable for anyone,
+ * its owner included, until an admin turns it back.
+ */
+export const devices = pgTable(
+  "devices",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+    /** The desktop's stable `instanceId` (apps/desktop config.json). */
+    instanceId: text("instance_id").notNull(),
+    /** What the machine calls itself, refreshed at each connection. It is the
+     * label every user sees against its models in the picker. */
+    name: text("name").notNull(),
+    platform: text("platform").notNull(),
+    /** Immutable, and from the same namespace as `inference_providers.slug`:
+     * it prefixes every stored reference to one of this device's models
+     * (`slug::<repo>:<quant>`), so a rename must not touch it. */
+    slug: text("slug").notNull(),
+    shared: boolean("shared").notNull().default(false),
+    adminDisabled: boolean("admin_disabled").notNull().default(false),
+    /** The models the device last offered, so the picker can still show them,
+     * greyed, while it is offline. Capped by the server (devices/policy.ts). */
+    lastModels: jsonb("last_models"),
+    lastSeenAt: timestamp("last_seen_at").defaultNow(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex("devices_user_instance_idx").on(t.userId, t.instanceId),
+    uniqueIndex("devices_slug_idx").on(t.slug),
+  ],
+);
+
+/**
+ * Model-reference slugs a device may never take (#371): every slug a deleted
+ * provider or a forgotten device held, and every prefix a stored reference
+ * used when this table was made. A user names their own device, so a device
+ * that could take a freed slug would inherit every conversation, routine and
+ * recents entry still naming it. An admin re-adding a provider may still take
+ * one back (inference/providers.ts `allocateSlug`).
+ */
+export const retiredModelRefSlugs = pgTable("retired_model_ref_slugs", {
+  slug: text("slug").primaryKey(),
+  retiredAt: timestamp("retired_at").defaultNow().notNull(),
 });
 
 // ── Conversations ──
@@ -134,6 +180,14 @@ export const conversations = pgTable("conversations", {
    * the choice.
    */
   subagentModels: jsonb("subagent_models"),
+  /**
+   * Where each of `subagentModels` runs, as the tool's description names it
+   * ("on Casey's MacBook"), frozen with that list and for the same reason: it
+   * is part of the prompt's front, and a device's name can change. A map from
+   * model reference to label; null beside a null list, or a list frozen
+   * before labels existed.
+   */
+  subagentModelLabels: jsonb("subagent_model_labels"),
   /**
    * The skills the model was told of (`SkillCatalogSnapshot` in
    * apps/server/src/skills/session.ts), frozen on the conversation's first run

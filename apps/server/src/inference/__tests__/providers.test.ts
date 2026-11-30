@@ -11,6 +11,7 @@ import { inferenceProviders, user } from "@loxaic/db/schema";
 import { DEFAULT_PROVIDER_ID, formatModelRef, parseModelRef } from "@loxaic/types";
 import { decryptApiKey, encryptApiKey, redactSecrets } from "../provider-secrets.ts";
 import { useServableModels } from "../../llama/__tests__/servable-model.ts";
+import { withSlugLock } from "../slugs.ts";
 import {
   __resetProviderCacheForTest,
   allocateSlug,
@@ -299,7 +300,7 @@ describe("names and slugs", () => {
   it("never allocates the reserved default slug", async () => {
     // ws/chat.ts sends the literal string "default" when a client names no
     // model, so a provider holding that slug would capture it.
-    expect(await allocateSlug("default")).not.toBe(DEFAULT_PROVIDER_ID);
+    expect(await withSlugLock((tx) => allocateSlug("default", tx))).not.toBe(DEFAULT_PROVIDER_ID);
   });
 
   it("keeps the slug when the name changes", async () => {

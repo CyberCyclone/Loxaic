@@ -2,6 +2,7 @@ import { db, eq, sql } from "@loxaic/db";
 import { conversations, inferenceProviders, routines, serverSettings, userPrefs } from "@loxaic/db/schema";
 import { MODEL_REF_SEPARATOR } from "@loxaic/types";
 import { allocateSlug, invalidateProviderCache, normalizeBaseUrl } from "./providers.ts";
+import { withSlugLock } from "./slugs.ts";
 
 /**
  * `INFERENCE_BASE_URL` used to name the built-in backend. The built-in
@@ -74,10 +75,12 @@ export async function migrateLegacyInferenceUrl(
   // An admin may already have added the same backend by hand. Reuse that row
   // rather than adding a twin — its slug is where the references should point.
   const existing = (await db.select().from(inferenceProviders).where(eq(inferenceProviders.baseUrl, baseUrl)).limit(1)).at(0);
-  const slug = existing?.slug ?? (await allocateSlug(NAME));
   const name = existing?.name ?? NAME;
-  const prefix = `${slug}${MODEL_REF_SEPARATOR}`;
-  const result = await db.transaction(async (tx) => {
+  // One transaction under the slug lock from allocation to insert, so a device
+  // connecting for the first time meanwhile cannot take the same slug.
+  const { slug, ...result } = await withSlugLock(async (tx) => {
+    const slug = existing?.slug ?? (await allocateSlug(NAME, tx));
+    const prefix = `${slug}${MODEL_REF_SEPARATOR}`;
     if (!existing) await tx.insert(inferenceProviders).values({ name: NAME, slug, baseUrl, enabled: true });
 
     // A bare ref has no `::` (or a `::` whose left side is not slug-shaped —
@@ -119,7 +122,7 @@ export async function migrateLegacyInferenceUrl(
       .insert(serverSettings)
       .values({ key: FLAG_KEY, value: { baseUrl, slug, at: new Date().toISOString() }, updatedAt: new Date() })
       .onConflictDoNothing();
-    return { conversations: convs.length, routines: routs.length, users: users.length };
+    return { slug, conversations: convs.length, routines: routs.length, users: users.length };
   });
   invalidateProviderCache();
   log(

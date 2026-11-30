@@ -337,6 +337,20 @@ export interface ModelInfo {
    * goes on the wire to the backend, and what the allowlist matches. Equal to
    * `id` for the default provider. */
   upstream_id: string;
+  /** A model on a user's own desktop rather than on the host (`location:
+   * "device"`, devices.ts): the device's id, as `GET /v1/devices` lists it.
+   * Absent on every other model and from an older server. */
+  device_id?: string;
+  /** Whose device it is, for a device that is not the reader's own; absent on
+   * the reader's own devices. */
+  device_owner_name?: string;
+  /** The desktop's `instanceId`, given only to the device's owner, so the app
+   * running on that very machine can say "this device". */
+  device_instance_id?: string;
+  /** A device model whose machine is not connected right now: listed so the
+   * person can see it, but it cannot be picked or sent to. Absent means
+   * reachable. */
+  offline?: boolean;
 }
 
 export interface ModelPref { model?: string }
@@ -418,6 +432,7 @@ export * from "./progress-review";
 export * from "./commands";
 export * from "./mcp-state";
 export * from "./thinking";
+export * from "./devices";
 export * from "./subagents";
 export * from "./favourites";
 export * from "./local-time";
