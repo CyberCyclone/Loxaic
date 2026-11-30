@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -48,7 +48,7 @@ export async function startNode({
   onState(state);
 
   const pidFile = path.join(dataDir, "node.pid");
-  reapRecorded(pidFile, log);
+  await reapRecordedNode(pidFile, log);
   const database = await openDatabase({ dataDir, log });
   const secrets = loadOrCreateSecrets(dataDir);
 
@@ -82,7 +82,8 @@ export async function startNode({
   const spawnChild = () => {
     const spawned = spawn(process.execPath, [entry], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
     child = spawned;
-    if (spawned.pid) writeFileSync(pidFile, String(spawned.pid));
+    // The entry too: a reaper must only ever stop a process that is this.
+    if (spawned.pid) writeFileSync(pidFile, `${String(spawned.pid)}\n${entry}\n`);
     let final = false;
 
     // See executor.js: a child that died before this write must not take the
@@ -165,20 +166,89 @@ export async function startNode({
   };
 }
 
-/** A node a previous run left behind (the app crashed): only a pid we wrote. */
-function reapRecorded(pidFile, log) {
-  let pid;
+/** The command line of `pid`, or null when it cannot be read (gone, or a
+ * platform without `ps`, where nothing is reaped rather than guessed at). */
+export function processCommand(pid) {
+  if (process.platform === "win32") return null;
   try {
-    pid = Number(readFileSync(pidFile, "utf8").trim());
+    return execFileSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+const REAP_GRACE_MS = 5_000;
+
+/**
+ * A node a previous run left behind (the app crashed, or the machine lost
+ * power). The pid file outlives both, and after a reboot its pid may well be
+ * someone else's process now — so it is stopped only if its command line
+ * still names the node entry it was written with. SIGTERM first, so the node
+ * stops its own llama.cpp router; SIGKILL only if it will not go.
+ */
+export async function reapRecordedNode(pidFile, log, { commandOf = processCommand, graceMs = REAP_GRACE_MS } = {}) {
+  let pid;
+  let entry;
+  try {
+    [pid, entry] = readFileSync(pidFile, "utf8").split("\n");
+    pid = Number(pid);
   } catch {
     return;
   }
   rmSync(pidFile, { force: true });
-  if (!Number.isInteger(pid) || pid <= 0) return;
+  if (!Number.isInteger(pid) || pid <= 0 || !entry) return;
+  const command = commandOf(pid);
+  if (!command?.includes(entry)) return;
   try {
-    process.kill(pid, "SIGKILL");
-    log(`[node] reaped an orphaned node from a previous run (pid ${String(pid)})`);
+    process.kill(pid, "SIGTERM");
   } catch {
-    // Already gone.
+    return; // Already gone.
   }
+  log(`[node] stopping an orphaned node from a previous run (pid ${String(pid)})`);
+  const deadline = Date.now() + graceMs;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return; // Exited.
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+}
+
+const trimSlash = (url) => (typeof url === "string" ? url.replace(/\/+$/, "") : url);
+
+/**
+ * Whether this launch talks to the host config.json names. A launch can be
+ * pointed elsewhere (`--remote`, `LOXAIC_REMOTE_URL`, `EXPO_PUBLIC_API_URL`,
+ * the dev server), and the node must not register with a server the owner
+ * never chose to run models for. `apiClient` is the stored client config a
+ * tsnet launch was started from, or null.
+ */
+export function launchFollowsConfig({ config, apiBaseUrl, apiClient }) {
+  if (config?.mode !== "client" || !config.client?.hostUrl) return false;
+  if (config.client.via === "tsnet") return apiClient?.hostUrl === config.client.hostUrl;
+  return Boolean(apiBaseUrl) && trimSlash(apiBaseUrl) === trimSlash(config.client.hostUrl);
+}
+
+/** Whether "Run models on this device" can be offered at all: a client whose
+ * launch follows its stored config. */
+export function nodeAvailable({ instanceMode, config, apiBaseUrl, apiClient }) {
+  return instanceMode === "client" && launchFollowsConfig({ config, apiBaseUrl, apiClient });
+}
+
+/**
+ * Whether the node should be running, and if not, why — the one decision
+ * main.js `syncNode` acts on. `suspended` is a mode switch, a detach or a
+ * quit in progress: nothing may start a node on the database they are about
+ * to hand to something else.
+ */
+export function nodeWanted({ suspended, instanceMode, config, apiBaseUrl, apiClient, sessionToken }) {
+  if (suspended || config?.client?.runModels !== true) return { wanted: false, reason: "off" };
+  if (!nodeAvailable({ instanceMode, config, apiBaseUrl, apiClient })) {
+    return { wanted: false, reason: "this app is connected to a different server than the one it is set up for" };
+  }
+  if (!sessionToken) return { wanted: false, reason: "not signed in" };
+  return { wanted: true, reason: null };
 }

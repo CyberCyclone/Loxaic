@@ -85,6 +85,15 @@ describe('nodeStatusLine', () => {
 
   it("puts an admin's switch above a connection", () => {
     expect(nodeStatusLine(node({ disabled: true }))).toMatch(/Switched off by an admin/);
+    expect(nodeStatusLine(node({ disabled: true, state: 'connecting' }))).toMatch(/Switched off by an admin/);
+  });
+
+  it("never lets a switch the node last heard hide that the server has since refused it", () => {
+    expect(nodeStatusLine(node({ disabled: true, state: 'unauthorized' }))).toMatch(/Sign out and in again/);
+    expect(nodeStatusLine(node({ disabled: true, state: 'refused', reason: 'Another copy of this device connected.' }))).toBe(
+      'Another copy of this device connected.',
+    );
+    expect(nodeStatusLine(node({ disabled: true, state: 'offline', reason: 'not signed in' }))).toBe('Starts once you are signed in.');
   });
 
   it('reads each state', () => {

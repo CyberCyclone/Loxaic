@@ -38,6 +38,34 @@ export default function DevicesScreen() {
   const { node, setEnabled } = useDeviceNode();
   const now = Date.now();
 
+  // Above the list and whatever happened to it: switching this machine's own
+  // node off is a local action, which a server that is down must not hide.
+  const thisDevice = node?.available ? (
+    <Box className="px-4 pt-4">
+      <VStack space="sm" className="rounded-lg border border-border bg-card p-3">
+        <Text size="sm" className="font-medium text-foreground">
+          This device
+        </Text>
+        <HStack space="sm" className="items-center">
+          <Switch
+            testID="devices.thisDevice.runModels"
+            value={node.enabled}
+            onValueChange={(on) => { void setEnabled(on); }}
+          />
+          <Text size="sm" className="min-w-0 flex-1 shrink text-foreground">
+            Run models on this device
+          </Text>
+        </HStack>
+        <Text testID="devices.thisDevice.status" size="2xs" className="text-muted-foreground">
+          {nodeStatusLine(node)}
+        </Text>
+        <Text size="2xs" className="text-muted-foreground">
+          Its models are yours to use. Offer them to everyone below once it has connected.
+        </Text>
+      </VStack>
+    </Box>
+  ) : null;
+
   const body = () => {
     if (loading && !mine) {
       return (
@@ -65,30 +93,6 @@ export default function DevicesScreen() {
           A desktop signed in to this server can download and run models of its own. They appear in the model picker
           under the machine’s name, beside this server’s.
         </Text>
-
-        {node?.available && (
-          <VStack testID="devices.thisDevice" space="sm" className="rounded-lg border border-border bg-card p-3">
-            <Text size="sm" className="font-medium text-foreground">
-              This device
-            </Text>
-            <HStack space="sm" className="items-center">
-              <Switch
-                testID="devices.thisDevice.runModels"
-                value={node.enabled}
-                onValueChange={(on) => { void setEnabled(on); }}
-              />
-              <Text size="sm" className="min-w-0 flex-1 shrink text-foreground">
-                Run models on this device
-              </Text>
-            </HStack>
-            <Text testID="devices.thisDevice.status" size="2xs" className="text-muted-foreground">
-              {nodeStatusLine(node)}
-            </Text>
-            <Text size="2xs" className="text-muted-foreground">
-              Its models are yours to use. Offer them to everyone below once it has connected.
-            </Text>
-          </VStack>
-        )}
 
         <VStack space="sm">
           <Text size="xs" className="text-muted-foreground">
@@ -221,6 +225,7 @@ export default function DevicesScreen() {
     <VStack className="h-full flex-1">
       <MainHeader title="Devices" onOpenMenu={shell.overlaySidebar ? shell.openSidebar : undefined} />
       <ScrollView testID="devices.scroll" className="flex-1">
+        {thisDevice}
         {body()}
       </ScrollView>
       <WarningConfirmModal

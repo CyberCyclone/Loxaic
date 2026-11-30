@@ -325,6 +325,14 @@ describe("client: running models on this device (#371)", () => {
     expect(buildConfig({ mode: "client", client: { ...client, runModels: "yes" } }).client.runModels).toBeUndefined();
   });
 
+  it("is never carried to a different host, or to the same one reached another way", () => {
+    const on = buildConfig({ mode: "client", client: { ...client, runModels: true } });
+    expect(buildConfig({ mode: "client", client: { hostUrl: "http://other.local:4100" } }, on).client.runModels).toBeUndefined();
+    expect(buildConfig({ mode: "client", client: { ...client, via: "tsnet" } }, on).client.runModels).toBeUndefined();
+    // Unless the owner says so for the new one.
+    expect(buildConfig({ mode: "client", client: { hostUrl: "http://other.local:4100", runModels: true } }, on).client.runModels).toBe(true);
+  });
+
   it("is a client's alone: a host never carries it", () => {
     const on = buildConfig({ mode: "client", client: { ...client, runModels: true } });
     expect(buildConfig({ mode: "solo" }, on).client).toBeUndefined();

@@ -2,7 +2,8 @@ import { describe, it, expect, afterEach } from "vitest";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { startNode } from "../node.js";
+import { spawn } from "node:child_process";
+import { nodeAvailable, nodeWanted, reapRecordedNode, startNode } from "../node.js";
 
 /**
  * A stand-in for dist/node.js that reports what it was given, so the test can
@@ -144,5 +145,92 @@ describe("startNode", () => {
     expect(db.stopped).toBe(true);
     expect(existsSync(path.join(dir, "node.pid"))).toBe(false);
     expect(states.at(-1)?.state).toBe("offline");
+  });
+});
+
+describe("reaping a node a previous run left behind", () => {
+  const children = [];
+  afterEach(() => {
+    for (const c of children.splice(0)) if (c.exitCode === null) c.kill("SIGKILL");
+  });
+
+  /** A long-lived process whose command line names `marker`, and whether it
+   * was asked to stop (it exits 0 on SIGTERM) or killed. */
+  async function orphan(marker) {
+    const child = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 1000);", marker]);
+    children.push(child);
+    const exited = new Promise((resolve) => { child.once("exit", (code, signal) => { resolve({ code, signal }); }); });
+    await new Promise((r) => setTimeout(r, 150));
+    return { pid: child.pid, exited, child };
+  }
+
+  it("stops a recorded process that is still the node, asking it to stop first", async () => {
+    dir = mkdtempSync(path.join(os.tmpdir(), "loxaic-node-reap-"));
+    const entry = path.join(dir, "dist", "node.js");
+    const o = await orphan(entry);
+    const pidFile = path.join(dir, "node.pid");
+    writeFileSync(pidFile, `${String(o.pid)}\n${entry}\n`);
+    await reapRecordedNode(pidFile, () => undefined);
+    // SIGTERM, which it handled: a clean exit, not a kill.
+    expect(await o.exited).toEqual({ code: 0, signal: null });
+    expect(existsSync(pidFile)).toBe(false);
+  });
+
+  it("leaves alone a process that now has the recorded pid but is something else", async () => {
+    dir = mkdtempSync(path.join(os.tmpdir(), "loxaic-node-reap-"));
+    const o = await orphan("someone-elses-program");
+    const pidFile = path.join(dir, "node.pid");
+    writeFileSync(pidFile, `${String(o.pid)}\n${path.join(dir, "dist", "node.js")}\n`);
+    await reapRecordedNode(pidFile, () => undefined);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(o.child.exitCode).toBeNull();
+    expect(o.child.signalCode).toBeNull();
+    expect(existsSync(pidFile)).toBe(false);
+  });
+
+  it("kills a node that will not stop when asked", async () => {
+    dir = mkdtempSync(path.join(os.tmpdir(), "loxaic-node-reap-"));
+    const entry = path.join(dir, "dist", "node.js");
+    const child = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);", entry]);
+    children.push(child);
+    const exited = new Promise((resolve) => { child.once("exit", (code, signal) => { resolve({ code, signal }); }); });
+    await new Promise((r) => setTimeout(r, 150));
+    const pidFile = path.join(dir, "node.pid");
+    writeFileSync(pidFile, `${String(child.pid)}\n${entry}\n`);
+    await reapRecordedNode(pidFile, () => undefined, { graceMs: 300 });
+    expect(await exited).toEqual({ code: null, signal: "SIGKILL" });
+  });
+});
+
+describe("whether the node should run", () => {
+  const config = { mode: "client", client: { hostUrl: "http://box.local:4100", runModels: true } };
+  const base = { suspended: false, instanceMode: "client", config, apiBaseUrl: "http://box.local:4100", apiClient: null, sessionToken: "t" };
+
+  it("runs for a signed-in client of the host it is set up for, with the switch on", () => {
+    expect(nodeWanted(base)).toEqual({ wanted: true, reason: null });
+    expect(nodeWanted({ ...base, apiBaseUrl: "http://box.local:4100/" }).wanted).toBe(true);
+  });
+
+  it("never runs while a mode switch, detach or quit is under way", () => {
+    expect(nodeWanted({ ...base, suspended: true })).toEqual({ wanted: false, reason: "off" });
+  });
+
+  it("does not follow a launch pointed at another server, and is not offered there", () => {
+    const elsewhere = { ...base, apiBaseUrl: "http://127.0.0.1:4055" };
+    expect(nodeWanted(elsewhere).wanted).toBe(false);
+    expect(nodeAvailable(elsewhere)).toBe(false);
+    // No stored client config at all (a launch override on a fresh install).
+    expect(nodeAvailable({ ...base, config: null })).toBe(false);
+  });
+
+  it("over a tailnet, follows the stored config the launch was started from", () => {
+    const tsnet = { mode: "client", client: { hostUrl: "box", via: "tsnet", runModels: true } };
+    expect(nodeWanted({ ...base, config: tsnet, apiBaseUrl: "http://127.0.0.1:61234", apiClient: tsnet.client }).wanted).toBe(true);
+    expect(nodeWanted({ ...base, config: tsnet, apiBaseUrl: "http://127.0.0.1:61234", apiClient: null }).wanted).toBe(false);
+  });
+
+  it("says why it is not running", () => {
+    expect(nodeWanted({ ...base, config: { ...config, client: { hostUrl: config.client.hostUrl } } }).reason).toBe("off");
+    expect(nodeWanted({ ...base, sessionToken: null }).reason).toBe("not signed in");
   });
 });

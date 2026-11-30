@@ -55,7 +55,11 @@ export const SHARE_WARNING =
 /** What the desktop says about its own node, under "Run models on this device". */
 export function nodeStatusLine(n: DeviceNodeState): string {
   if (!n.enabled) return 'Off. Only the server’s models, and other devices’ shared ones, are offered here.';
-  if (n.disabled) return 'Switched off by an admin on this server. Its models are not offered to anyone.';
+  // Only while it is connected, or getting there: `disabled` is what the node
+  // last heard, and must not hide that the server has since refused it.
+  if (n.disabled && (n.state === 'online' || n.state === 'connecting')) {
+    return 'Switched off by an admin on this server. Its models are not offered to anyone.';
+  }
   switch (n.state) {
     case 'starting':
       return 'Starting…';
