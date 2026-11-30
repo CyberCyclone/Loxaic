@@ -7,7 +7,7 @@
  * `withSlugLock` serialises every allocation across both.
  */
 import { db, sql } from "@loxaic/db";
-import { devices, inferenceProviders } from "@loxaic/db/schema";
+import { devices, inferenceProviders, retiredModelRefSlugs } from "@loxaic/db/schema";
 import { DEFAULT_PROVIDER_ID, isProviderSlug } from "@loxaic/types";
 
 export function slugify(value: string): string {
@@ -39,13 +39,26 @@ export function pickSlug(name: string, taken: ReadonlySet<string>, fallback: str
 
 export type SlugTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-/** Every slug either table holds, read inside `tx`. */
-export async function takenSlugs(tx: SlugTx): Promise<Set<string>> {
-  const [providerSlugs, deviceSlugs] = await Promise.all([
+/**
+ * Every slug either table holds, read inside `tx`. A device also passes
+ * `retired`: it may never take a slug a deleted provider or forgotten device
+ * held, since its user chose its name and stored references to the old holder
+ * would resolve to it. A provider is added by an admin, who may rebind those
+ * references on purpose, so it ignores them.
+ */
+export async function takenSlugs(tx: SlugTx, opts: { retired?: boolean } = {}): Promise<Set<string>> {
+  const [providerSlugs, deviceSlugs, retiredSlugs] = await Promise.all([
     tx.select({ slug: inferenceProviders.slug }).from(inferenceProviders),
     tx.select({ slug: devices.slug }).from(devices),
+    opts.retired ? tx.select({ slug: retiredModelRefSlugs.slug }).from(retiredModelRefSlugs) : Promise.resolve([]),
   ]);
-  return new Set([...providerSlugs, ...deviceSlugs].map((r) => r.slug));
+  return new Set([...providerSlugs, ...deviceSlugs, ...retiredSlugs].map((r) => r.slug));
+}
+
+/** Record that `slug` was freed, so no device takes it again. Call it in the
+ * transaction that deletes the row holding it. */
+export async function retireSlug(tx: SlugTx | typeof db, slug: string): Promise<void> {
+  await tx.insert(retiredModelRefSlugs).values({ slug }).onConflictDoNothing();
 }
 
 /** Run `fn` in a transaction holding the slug allocation lock, so two writers

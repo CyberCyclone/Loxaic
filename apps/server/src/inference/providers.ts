@@ -1,7 +1,7 @@
 import { db, eq } from "@loxaic/db";
 import { inferenceProviders } from "@loxaic/db/schema";
 import { DEFAULT_PROVIDER_ID, parseModelRef } from "@loxaic/types";
-import { pickSlug, takenSlugs, withSlugLock, type SlugTx } from "./slugs.ts";
+import { pickSlug, retireSlug, takenSlugs, withSlugLock, type SlugTx } from "./slugs.ts";
 import { decryptApiKey, encryptApiKey, ProviderKeyUnreadableError } from "./provider-secrets.ts";
 import { listServableModels, rowMmproj } from "../llama/catalog.ts";
 import { checkRoom, NoRoomError } from "../llama/room.ts";
@@ -541,11 +541,11 @@ function normalizePreset(raw: unknown): ProviderPreset | null {
  * reference to the new row. Devices' slugs (#371) share the namespace
  * (slugs.ts), so they are taken too.
  *
- * Pass the transaction `withSlugLock` opened when the row is inserted in it.
+ * `tx` is the transaction `withSlugLock` opened, and the row must be inserted
+ * in it: the lock is only held that long.
  */
-export async function allocateSlug(name: string, tx?: SlugTx): Promise<string> {
-  const taken = tx ? await takenSlugs(tx) : await withSlugLock(takenSlugs);
-  return pickSlug(name, taken, "provider");
+export async function allocateSlug(name: string, tx: SlugTx): Promise<string> {
+  return pickSlug(name, await takenSlugs(tx), "provider");
 }
 
 export interface CreateProviderInput {
@@ -642,7 +642,11 @@ export async function updateProvider(id: string, input: UpdateProviderInput): Pr
  * named one of its models keep the reference and report it as unconfigured,
  * which is the honest answer. */
 export async function deleteProvider(id: string): Promise<boolean> {
-  const deleted = await db.delete(inferenceProviders).where(eq(inferenceProviders.id, id)).returning();
+  const deleted = await db.transaction(async (tx) => {
+    const rows = await tx.delete(inferenceProviders).where(eq(inferenceProviders.id, id)).returning();
+    for (const row of rows) await retireSlug(tx, row.slug);
+    return rows;
+  });
   invalidateProviderCache();
   return deleted.length > 0;
 }

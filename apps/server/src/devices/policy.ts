@@ -62,17 +62,29 @@ export function canUseDevice(device: DeviceAccess, userId: string): boolean {
   return device.userId === userId || device.shared;
 }
 
-/** Global, for `replace`; never `.test()` it (a `g` regex is stateful). */
-// eslint-disable-next-line no-control-regex -- stripping them is the point.
-const CONTROL_RE = /[\x00-\x1f\x7f]/g;
-// eslint-disable-next-line no-control-regex -- refusing them is the point.
-const HAS_CONTROL_RE = /[\x00-\x1f\x7f]/;
+/**
+ * What another user must never be shown from a device: control characters
+ * (C0 and C1), format characters (bidi overrides and isolates, zero-widths)
+ * the line and paragraph separators, and lone surrogates (\p{Cs} under `u`),
+ * which jsonb cannot store. A label is read in the picker and
+ * frozen into prompts, where any of these could fake a line or reorder text.
+ * Global, for `replace`; never `.test()` it (a `g` regex is stateful).
+ */
+const UNSAFE_RE = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/gu;
+const HAS_UNSAFE_RE = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u;
 
-/** A display string: control characters stripped, trimmed, capped; null when
+/** The first `max` characters of `s`, never splitting a surrogate pair: a lone
+ * half is text Postgres's jsonb refuses to store. */
+export function capChars(s: string, max: number): string {
+  if (s.length <= max) return s;
+  return Array.from(s).slice(0, max).join("");
+}
+
+/** A display string: unsafe characters stripped, trimmed, capped; null when
  * nothing is left or it is not a string. */
 export function cleanLabel(raw: unknown, max = MAX_LABEL_LENGTH): string | null {
   if (typeof raw !== "string") return null;
-  const s = raw.replace(CONTROL_RE, "").trim().slice(0, max);
+  const s = capChars(raw.replace(UNSAFE_RE, "").trim(), max).trim();
   return s.length > 0 ? s : null;
 }
 
@@ -80,7 +92,7 @@ function cleanId(raw: unknown): string | null {
   if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_ID_LENGTH) return null;
   // An id is sent back to the device as the model to run and becomes part of
   // a stored reference: refuse rather than repair anything odd in it.
-  return HAS_CONTROL_RE.test(raw) ? null : raw;
+  return HAS_UNSAFE_RE.test(raw) ? null : raw;
 }
 
 function tokenCount(raw: unknown): number | null {
@@ -127,7 +139,7 @@ function sanitizeNodeModel(raw: unknown): NodeModel | null {
     : "default";
   return {
     id,
-    display_name: cleanLabel(m.display_name) ?? id.slice(0, MAX_LABEL_LENGTH),
+    display_name: cleanLabel(m.display_name) ?? capChars(id, MAX_LABEL_LENGTH),
     quant: cleanLabel(m.quant, 32) ?? "—",
     format: cleanLabel(m.format, 16) ?? "—",
     context_tokens: context,

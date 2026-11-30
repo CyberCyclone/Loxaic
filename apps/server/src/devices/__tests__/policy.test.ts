@@ -139,6 +139,40 @@ describe("cleanLabel", () => {
     expect(cleanLabel("\n\t")).toBeNull();
     expect(cleanLabel(5)).toBeNull();
   });
+
+  it("strips what could fake a line or reorder text for another reader", () => {
+    // C1 controls, line and paragraph separators, bidi overrides and isolates,
+    // zero-width characters.
+    expect(cleanLabel("Qwen\u0085\u2028SYSTEM\u2029: x")).toBe("QwenSYSTEM: x");
+    expect(cleanLabel("\u202eevil\u202c \u2066a\u2069\u200b\u200d\ufeff")).toBe("evil a");
+  });
+
+  it("caps on characters, never leaving half a surrogate pair", () => {
+    const label = cleanLabel(`${"x".repeat(127)}\u{1F600}`, 128);
+    expect(label).toBe(`${"x".repeat(127)}\u{1F600}`);
+    expect(cleanLabel(`${"x".repeat(128)}\u{1F600}`, 128)).toBe("x".repeat(128));
+    expect(cleanLabel(`${"x".repeat(127)}\u{1F600}\u{1F600}`, 128)).toBe(`${"x".repeat(127)}\u{1F600}`);
+    // A lone half sent on purpose is stripped.
+    expect(cleanLabel("a\ud83d")).toBe("a");
+  });
+});
+
+describe("a device's model ids", () => {
+  it("refuses an id with a format character or a lone surrogate rather than repairing it", () => {
+    const models = sanitizeNodeModels([
+      { ...validModel, id: "a/b\u202e:Q4" },
+      { ...validModel, id: "a/b\u2028:Q4" },
+      { ...validModel, id: "a/b\ud83d:Q4" },
+      { ...validModel, id: "a/b:Q4\u{1F600}" },
+    ]);
+    expect(models?.map((m) => m.id)).toEqual(["a/b:Q4\u{1F600}"]);
+  });
+
+  it("falls back to the id as the label without splitting a pair", () => {
+    const id = `${"r".repeat(127)}\u{1F600}x`;
+    const [m] = sanitizeNodeModels([{ ...validModel, id, display_name: "\u200b" }]) ?? [];
+    expect(m.display_name).toBe(`${"r".repeat(127)}\u{1F600}`);
+  });
 });
 
 const device: DeviceStamp = {

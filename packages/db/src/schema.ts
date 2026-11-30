@@ -104,6 +104,19 @@ export const devices = pgTable(
   ],
 );
 
+/**
+ * Model-reference slugs a device may never take (#371): every slug a deleted
+ * provider or a forgotten device held, and every prefix a stored reference
+ * used when this table was made. A user names their own device, so a device
+ * that could take a freed slug would inherit every conversation, routine and
+ * recents entry still naming it. An admin re-adding a provider may still take
+ * one back (inference/providers.ts `allocateSlug`).
+ */
+export const retiredModelRefSlugs = pgTable("retired_model_ref_slugs", {
+  slug: text("slug").primaryKey(),
+  retiredAt: timestamp("retired_at").defaultNow().notNull(),
+});
+
 // ── Conversations ──
 export const conversations = pgTable("conversations", {
   id: uuid("id").primaryKey().defaultRandom(),
