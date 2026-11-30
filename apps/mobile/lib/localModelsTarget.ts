@@ -54,6 +54,11 @@ export function pickerStatusText(audience: PickerAudience, enabled: boolean): st
   return enabled ? 'In your picker' : 'Not in your picker';
 }
 
+/** Why "Keep loaded" cannot be switched on for a model that is off. */
+export function enableFirstNote(audience: PickerAudience): string {
+  return audience === 'everyone' ? 'Enable it for everyone first.' : 'Switch it on first.';
+}
+
 /** What deleting an enabled model takes away, as part of the confirmation. */
 export function deletePickerNote(audience: PickerAudience): string {
   return audience === 'everyone' ? 'everyone’s model picker' : 'your model picker';

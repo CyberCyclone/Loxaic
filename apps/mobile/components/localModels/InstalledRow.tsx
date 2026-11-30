@@ -14,7 +14,7 @@ import { etaSeconds, formatBytes, formatEta, LOAD_STATE_TEXT, modelLoadState, pr
 import { mtpBadge } from '@/lib/mtp';
 import { useServerReachable } from '@/lib/connection';
 import { TRUNCATE_TEXT } from '@/lib/truncate';
-import { pickerStatusText, type PickerAudience } from '@/lib/localModelsTarget';
+import { enableFirstNote, pickerStatusText, type PickerAudience } from '@/lib/localModelsTarget';
 
 interface InstalledRowProps {
   model: LocalModel;
@@ -153,7 +153,7 @@ export function InstalledRow({ model, audience, onToggle, onPin, onLoad, onUnloa
             <Text size="2xs" className="text-muted-foreground">
               {model.enabled
                 ? 'Answers without waiting for a load, and is never unloaded to make room for another model.'
-                : 'Enable it for everyone first.'}
+                : enableFirstNote(audience)}
             </Text>
           </VStack>
         </HStack>

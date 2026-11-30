@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deletePickerNote, pickerAudience, pickerStatusText, targetOffers, targetTitle } from './localModelsTarget';
+import { deletePickerNote, enableFirstNote, pickerAudience, pickerStatusText, targetOffers, targetTitle } from './localModelsTarget';
 
 describe('what a machine’s model screen offers', () => {
   it('offers the host everything', () => {
@@ -28,6 +28,7 @@ describe('whose picker a model is in', () => {
     expect(pickerStatusText('everyone', true)).toBe('In everyone’s picker');
     expect(pickerStatusText('everyone', false)).toBe('Not offered to users');
     expect(deletePickerNote('everyone')).toBe('everyone’s model picker');
+    expect(enableFirstNote('everyone')).toBe('Enable it for everyone first.');
   });
 
   it('is the owner’s alone on a device they have not shared', () => {
@@ -35,6 +36,7 @@ describe('whose picker a model is in', () => {
     expect(pickerStatusText('owner', true)).toBe('In your picker');
     expect(pickerStatusText('owner', false)).toBe('Not in your picker');
     expect(deletePickerNote('owner')).toBe('your model picker');
+    expect(enableFirstNote('owner')).toBe('Switch it on first.');
   });
 
   it('is everyone’s on a shared device', () => {
