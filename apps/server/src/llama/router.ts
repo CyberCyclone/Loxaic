@@ -985,13 +985,22 @@ function childEnv(bin: string, apiKey: string): NodeJS.ProcessEnv {
  * llama.cpp prints the version while parsing arguments, before any backend is
  * loaded, so this costs a process start.
  */
+/**
+ * How long `--version` may take. It is the first run of a newly installed
+ * build, and on macOS the first run of a downloaded binary and its ~60 dylibs
+ * waits on the system's malware scan: measured at 2.4 s to over 5 s for b12858
+ * on an M3 Max, when every later run takes 35 ms. 5 s failed a build that
+ * would have run, as "could not be run on this machine".
+ */
+const VERSION_TIMEOUT_MS = 60_000;
+
 function reportedVersion(bin: string): Promise<{ version: string | null; failure: string | null }> {
   return new Promise((resolve) => {
     try {
       execFile(
         bin,
         ["--version"],
-        { timeout: 5000, windowsHide: true, env: childEnv(bin, "unused") },
+        { timeout: VERSION_TIMEOUT_MS, windowsHide: true, env: childEnv(bin, "unused") },
         (err, stdout, stderr) => {
           const out = `${stdout}\n${stderr}`;
           const m = /^version:\s*(.+)$/m.exec(out);

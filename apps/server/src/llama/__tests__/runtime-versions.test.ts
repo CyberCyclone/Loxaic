@@ -149,7 +149,13 @@ async function revert(): Promise<void> {
 
 beforeAll(async () => {
   await app.ready();
-  for (const tag of ["b9001", "b9004"]) archives.set(`${tag}/llama-${tag}-bin-ubuntu-vulkan-x64.tar.gz`, wrapperArchive(tag));
+  archives.set("b9001/llama-b9001-bin-ubuntu-vulkan-x64.tar.gz", wrapperArchive("b9001"));
+  // A build whose first run is slow, as a downloaded binary's is on macOS
+  // while the system scans it: its first `--version` takes 6 s.
+  archives.set(
+    "b9004/llama-b9004-bin-ubuntu-vulkan-x64.tar.gz",
+    wrapperArchive("b9004", 'if [ "$1" = "--version" ] && [ ! -f "$0.ran" ]; then touch "$0.ran"; sleep 6; fi'),
+  );
   archives.set("b9001/llama-b9001-bin-ubuntu-x64.tar.gz", wrapperArchive("b9001-cpu"));
   // A build that does not know a key Loxaic always writes.
   archives.set("b9002/llama-b9002-bin-ubuntu-vulkan-x64.tar.gz", wrapperArchive("b9002", "export LOXAIC_FAKE_REJECT_KEY=jinja"));
@@ -330,6 +336,15 @@ describe.skipIf(!posix)("choosing a llama.cpp version", () => {
     expect(existsSync(path.join(runtimeDir(), "b9002-vulkan"))).toBe(false);
     expect((await versions()).official.downloadedTags).toEqual(["b9001"]);
   });
+
+  it("waits out a build's slow first run rather than calling it unrunnable", async () => {
+    await download("b9004");
+    await select({ kind: "official", tag: "b9004" });
+    await until("the slow build to run", () => running() && runtimeView().restart === null, 30_000);
+    expect(runtimeView().version).toMatchObject({ kind: "official", tag: "b9004", reported: "b9004" });
+    await revert();
+    expect((await inject("DELETE", "/runtime/versions?tag=b9004")).statusCode).toBe(200);
+  }, 60_000);
 
   it("says a build that cannot be run cannot be run, rather than that there is no GPU", async () => {
     await download("b9003");
