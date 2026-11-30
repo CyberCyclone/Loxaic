@@ -79,7 +79,7 @@ function LocalModelsBody({ deviceId }: { deviceId: string | null }) {
           <Icon as={ShieldAlert} className="text-muted-foreground" />
           <Text testID="localModels.denied" size="sm" className="text-center text-muted-foreground">
             Host models are downloaded and set up by an administrator. The ones they enable appear in your model
-            picker under Built-in.
+            picker under this server’s name.
           </Text>
         </VStack>
       );

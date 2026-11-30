@@ -38,6 +38,14 @@ export async function listDeviceRecords(): Promise<DeviceRecord[]> {
   return records;
 }
 
+/** Every row, read now rather than from the cache: for a decision that is
+ * frozen once made (a sub-agent offer), where a few seconds' staleness would
+ * last. */
+export async function readDeviceRecords(): Promise<DeviceRecord[]> {
+  invalidateDeviceCache();
+  return listDeviceRecords();
+}
+
 export async function getDeviceRecord(id: string): Promise<DeviceRecord | null> {
   return (await listDeviceRecords()).find((d) => d.id === id) ?? null;
 }

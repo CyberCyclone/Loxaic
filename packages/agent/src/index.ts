@@ -300,8 +300,14 @@ export const SUBAGENT_TOOL_NAME = "subagent";
  * has no such argument and a child runs on the model the server picks. A
  * function rather than a constant because that list is per conversation.
  */
-export function subagentTool(models?: readonly string[]): ToolDef {
+export function subagentTool(models?: readonly string[], labels?: Readonly<Record<string, string>> | null): ToolDef {
   const choice = models && models.length > 1 ? models : null;
+  // Where each model runs (#371) — the host, a person's device, a provider —
+  // so the parent can tell two copies of one model apart. A JSON object, not
+  // prose lines: a device's name is chosen by whoever owns it, so it is shown
+  // as quoted data. Absent for a list frozen before labels existed: its
+  // description must stay as it was.
+  const where = choice && labels ? Object.fromEntries(choice.filter((m) => labels[m]).map((m) => [m, labels[m]])) : {};
   return {
     name: SUBAGENT_TOOL_NAME,
     description:
@@ -323,7 +329,9 @@ export function subagentTool(models?: readonly string[]): ToolDef {
               model: {
                 type: "string",
                 enum: [...choice],
-                description: "The model to run it on. Omit to use the model you are running on.",
+                description:
+                  "The model to run it on. Omit to use the model you are running on." +
+                  (Object.keys(where).length > 0 ? `\nWhere each runs, as data: ${JSON.stringify(where)}` : ""),
               },
             }
           : {}),
@@ -499,7 +507,7 @@ export function resolveBuiltinTools(
     handover?: boolean;
     /** Present to offer the sub-agent tool; `models` is what its `model`
      * argument may name (see `subagentTool`). */
-    subagents?: { models?: readonly string[] | null };
+    subagents?: { models?: readonly string[] | null; labels?: Readonly<Record<string, string>> | null };
     /** Present to offer the `skill` tool, listing these skills (see
      * `skillTool`). Absent when the conversation has none. */
     skills?: readonly SkillListing[];
@@ -515,7 +523,7 @@ export function resolveBuiltinTools(
     ...TOOLS.map((t) => (t.name === "web_fetch" && opts?.browsing === true ? WEB_FETCH_BROWSING_TOOL : t)),
     ...(opts?.location ? [LOCATION_TOOL] : []),
     ...(mode === "planning" && opts?.handover !== false ? [PLAN_TOOL, QUESTIONS_TOOL] : []),
-    ...(opts?.subagents ? [subagentTool(opts.subagents.models ?? undefined)] : []),
+    ...(opts?.subagents ? [subagentTool(opts.subagents.models ?? undefined, opts.subagents.labels ?? null)] : []),
     ...(opts?.skills ? [skillTool(opts.skills)] : []),
   ];
   return defs.map((t) => ({
