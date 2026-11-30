@@ -40,7 +40,7 @@ import {
   type RowAction,
 } from '@/lib/runtimeVersions';
 import { TRUNCATE_TEXT } from '@/lib/truncate';
-import { useIsDeviceTarget, useLocalModelsApi } from '@/components/localModels/LocalModelsTarget';
+import { useLocalModelsApi, useTargetOffers } from '@/components/localModels/LocalModelsTarget';
 
 export interface RuntimeVersionActions {
   downloadVersion: (tag: string) => Promise<boolean>;
@@ -108,7 +108,7 @@ function Pill({ label, tone, testID }: { label: string; tone: 'warning' | 'prima
  */
 export function RuntimeVersionModal({ open, runtime, onClose, actions }: RuntimeVersionModalProps) {
   const api = useLocalModelsApi();
-  const isDevice = useIsDeviceTarget();
+  const offers = useTargetOffers();
   const reachable = useServerReachable();
   const [view, setView] = useState<RuntimeVersionsView | null>(null);
   /** The pages of releases loaded so far, by page number. */
@@ -640,7 +640,7 @@ export function RuntimeVersionModal({ open, runtime, onClose, actions }: Runtime
                   </Text>
                   {!view.customAllowed ? (
                     <Text testID="localModels.versions.custom.off" size="xs" className="text-muted-foreground">
-                      {isDevice
+                      {!offers.customRuntimes
                         ? 'A device runs official llama.cpp builds only when it is managed through the server.'
                         : 'Third-party builds are switched off on this server (LLAMA_CUSTOM_RUNTIMES=off).'}
                     </Text>

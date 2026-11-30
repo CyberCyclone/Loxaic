@@ -13,7 +13,7 @@
 import { apiToken, provisionAdmin, provisionUser, uniqueCreds } from '../helpers/auth.ts';
 import { shot } from '../helpers/screenshot.ts';
 import { startDeviceNode, type DeviceNode } from '../helpers/deviceNode.ts';
-import { expectNeverPresent, tap, typeInto, waitForFreshText, waitForFreshTextCaseless, waitForVisible } from '../helpers/selectors.ts';
+import { expectNeverPresent, scrollTo, tap, typeInto, waitForFreshText, waitForFreshTextCaseless, waitForVisible } from '../helpers/selectors.ts';
 import { goToSurface, myDevices, openDevices, signIn, startNewThread } from '../helpers/app.ts';
 import { userApi } from '../helpers/hostModels.ts';
 import { mockHf } from '../../scripts/standup.ts';
@@ -48,17 +48,26 @@ describe('managing a device’s models through the host (#371)', () => {
     await openDevices();
     await tap(`devices.row.${deviceId}.manage`);
     await waitForFreshText('shell.header.title', 'Models on E2E Workstation');
+    // Both live in the advanced section: open it, and wait for something in
+    // it, so their absence is the device's and not a closed section's.
+    await scrollTo('localModels.runtime.advanced');
+    await tap('localModels.runtime.advanced');
+    await waitForVisible('localModels.runtime.backend.auto');
     // Not offered for a device: it takes neither from the host.
     await expectNeverPresent(['localModels.runtime.hfToken', 'localModels.extraOptions.router.save'], 1_000);
+    await shot('device-model-admin-advanced');
+    await tap('localModels.runtime.advanced');
 
     await tap('localModels.tab.discover');
     await typeInto('localModels.search', 'tiny');
     await tap(`localModels.result.${hf.repos.tiny}`);
     await tap(`localModels.download.${hf.quants.download}`);
     await waitForVisible(`localModels.row.${id}`);
-    await waitForFreshText(`localModels.status.${id}`, 'Not offered to users', 90_000);
+    // The device is not shared: an enabled model is in its owner's picker only.
+    await waitForFreshText(`localModels.status.${id}`, 'Not in your picker', 90_000);
     await shot('device-model-admin-downloaded');
     await tap(`localModels.toggle.${id}`);
+    await waitForFreshText(`localModels.status.${id}`, 'In your picker');
 
     await goToSurface('chat');
     await startNewThread();

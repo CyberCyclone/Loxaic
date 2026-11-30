@@ -1,5 +1,6 @@
 import { createContext, useContext, useMemo, type ReactNode } from 'react';
 import { HOST_LOCAL_MODELS, localModelsApi, type LocalModelsApi, type LocalModelsTarget } from '@loxaic/api-client';
+import { targetOffers, type TargetOffers } from '@/lib/localModelsTarget';
 
 /**
  * Which machine the Host Models screen is managing (#371): the host itself
@@ -17,11 +18,10 @@ export function useLocalModelsTarget(): LocalModelsTarget {
   return useContext(TargetContext);
 }
 
-/** A device's own screen: some host-only controls (third-party builds, extra
- * llama.cpp options, context stages) are not offered there — the device
- * refuses them from the host. */
-export function useIsDeviceTarget(): boolean {
-  return useLocalModelsTarget().kind === 'device';
+/** What this machine's screen offers (lib/localModelsTarget.ts): a device
+ * refuses some host-only controls from the host, and has no context stages. */
+export function useTargetOffers(): TargetOffers {
+  return targetOffers(useLocalModelsTarget().kind);
 }
 
 export function useLocalModelsApi(): LocalModelsApi {

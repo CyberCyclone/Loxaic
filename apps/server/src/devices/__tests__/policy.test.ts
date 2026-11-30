@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseModelRef } from "@loxaic/types";
 import {
+  canManageDevice,
   canUseDevice,
   cleanLabel,
   MAX_DEVICE_MODELS,
@@ -30,6 +31,13 @@ describe("canUseDevice", () => {
       expect(canUseDevice({ userId: OWNER, ...flags }, viewer)).toBe(expected);
     });
   }
+});
+
+describe("canManageDevice", () => {
+  it("is its owner's alone, shared or not — an admin is no exception", () => {
+    expect(canManageDevice({ userId: OWNER }, OWNER)).toBe(true);
+    expect(canManageDevice({ userId: OWNER }, OTHER)).toBe(false);
+  });
 });
 
 const validModel = {

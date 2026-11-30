@@ -6,6 +6,7 @@ The host's side of devices as model providers (#371): the `devices` table (`stor
 
 - A device row is keyed by (user, `instanceId`); never look one up by `instanceId` alone (it is not a secret).
 - `canUseDevice` is the only visibility rule: the owner, or everyone when `shared`, and nobody when `adminDisabled`.
+- `canManageDevice` is the only rule for managing a device's models through the host: its owner, never an admin.
 - An admin may switch a device off or stop it being shared, never share it.
 - Another user's device answers exactly as a missing one (404, same body).
 

@@ -21,6 +21,8 @@ import { RepoDetailsModal } from '@/components/localModels/RepoDetailsModal';
 import { RuntimeVersionModal } from '@/components/localModels/RuntimeVersionModal';
 import { ModelSettingsModal } from '@/components/localModels/ModelSettingsModal';
 import { useLocalModels } from '@/hooks/useLocalModels';
+import { useDevices } from '@/hooks/useDevices';
+import { deletePickerNote, pickerAudience, targetTitle, type TargetDevice } from '@/lib/localModelsTarget';
 import { formatBytes, loadedFirst } from '@/lib/localModels';
 import { useSession } from '@/lib/session';
 
@@ -33,24 +35,31 @@ type Tab = 'installed' | 'discover';
  * Admin-only on the server; a non-admin who reaches the route is told what the
  * screen is for instead of being shown a 403.
  *
- * With `?device=<id>&name=<name>` it is one of the signed-in person's devices
- * instead (#371): the same screen, its requests forwarded by the host to that
- * device, which only its owner may do.
+ * With `?device=<id>` it is one of the signed-in person's devices instead
+ * (#371): the same screen, its requests forwarded by the host to that device,
+ * which only its owner may do. Its name and whether it is shared come from the
+ * owner's own device list, never from the link.
  */
 export default function LocalModelsScreen() {
-  const { device, name } = useLocalSearchParams<{ device?: string; name?: string }>();
+  const { device } = useLocalSearchParams<{ device?: string }>();
   const target = useMemo<LocalModelsTarget>(() => (device ? { kind: 'device', id: device } : HOST_LOCAL_MODELS), [device]);
   return (
     <LocalModelsTargetProvider target={target}>
-      <LocalModelsBody deviceName={device ? (name ?? 'your device') : null} />
+      {/* Keyed by machine: nothing one machine's screen holds (its list, an
+          open sheet) may survive onto another's if the route is reused. */}
+      <LocalModelsBody key={device ?? 'host'} deviceId={device ?? null} />
     </LocalModelsTargetProvider>
   );
 }
 
-function LocalModelsBody({ deviceName }: { deviceName: string | null }) {
+function LocalModelsBody({ deviceId }: { deviceId: string | null }) {
   const shell = useShell();
   const { token, isAdmin } = useSession();
-  const isDevice = deviceName !== null;
+  const isDevice = deviceId !== null;
+  const { mine } = useDevices(isDevice ? token : null, false);
+  const known = isDevice ? (mine?.find((d) => d.id === deviceId) ?? null) : null;
+  const device: TargetDevice | null = known ? { name: known.name, shared: known.shared } : null;
+  const audience = pickerAudience(isDevice ? 'device' : 'host', device);
   // A device's owner manages it whatever their role; the host checks.
   const lm = useLocalModels(isAdmin || isDevice ? token : null);
   const [tab, setTab] = useState<Tab>('installed');
@@ -175,6 +184,7 @@ function LocalModelsBody({ deviceName }: { deviceName: string | null }) {
         renderItem={({ item }) => (
           <InstalledRow
             model={item}
+            audience={audience}
             onToggle={(enabled) => { void lm.update(item.id, { enabled }); }}
             onPin={(pinned) => { void lm.update(item.id, { pinned }); }}
             onLoad={() => { void lm.load(item.id); }}
@@ -193,7 +203,7 @@ function LocalModelsBody({ deviceName }: { deviceName: string | null }) {
   return (
     <VStack className="h-full flex-1">
       <MainHeader
-        title={isDevice ? `Models on ${deviceName}` : 'Host Models'}
+        title={targetTitle(isDevice ? 'device' : 'host', device)}
         onOpenMenu={shell.overlaySidebar ? shell.openSidebar : undefined}
       />
       {body()}
@@ -248,7 +258,7 @@ function LocalModelsBody({ deviceName }: { deviceName: string | null }) {
         message={
           `This frees ${formatBytes(deleting?.sizeBytes)}. ` +
           (deleting?.enabled
-            ? `It disappears from ${isDevice ? 'the model picker' : 'everyone’s model picker'}, and conversations that used it will ask for another model. `
+            ? `It disappears from ${deletePickerNote(audience)}, and conversations that used it will ask for another model. `
             : '') +
           'Downloading it again later starts from scratch.'
         }

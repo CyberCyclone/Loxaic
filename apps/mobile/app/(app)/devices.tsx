@@ -109,7 +109,7 @@ export default function DevicesScreen() {
                     className="self-start"
                     isDisabled={!reachable}
                     onPress={() => {
-                      router.push({ pathname: '/host-models', params: { device: d.id, name: d.name } });
+                      router.push({ pathname: '/host-models', params: { device: d.id } });
                     }}
                   >
                     <ButtonText>Manage models</ButtonText>

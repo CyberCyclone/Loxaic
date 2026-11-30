@@ -14,6 +14,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { authenticate } from "../auth/middleware";
 import { callNode, DeviceOfflineError, NodeCallError } from "../devices/registry.ts";
+import { canManageDevice } from "../devices/policy.ts";
 import { getDeviceRecord } from "../devices/store.ts";
 import type { AdminParams, AdminResult } from "../node/protocol.ts";
 
@@ -35,7 +36,7 @@ function queryOf(raw: unknown): Record<string, string> {
 async function forward(request: FastifyRequest<{ Params: { id: string; "*"?: string } }>, reply: FastifyReply) {
   const userId = await authenticate(request, reply);
   const device = await getDeviceRecord(request.params.id);
-  if (device?.userId !== userId) return reply.code(404).send(NOT_FOUND);
+  if (!device || !canManageDevice(device, userId)) return reply.code(404).send(NOT_FOUND);
   if (device.adminDisabled) {
     return reply.code(409).send({ error: `"${device.name}" was switched off by an admin.` });
   }
@@ -58,8 +59,10 @@ async function forward(request: FastifyRequest<{ Params: { id: string; "*"?: str
 }
 
 export function deviceLocalModelRoutes(app: FastifyInstance) {
+  // No HEAD twin of the GETs: the device takes only these four methods, and
+  // would refuse a forwarded HEAD as malformed.
   for (const method of ["GET", "POST", "PATCH", "DELETE"] as const) {
-    app.route({ method, url: PREFIX, handler: forward });
-    app.route({ method, url: `${PREFIX}/*`, handler: forward });
+    app.route({ method, url: PREFIX, handler: forward, exposeHeadRoute: false });
+    app.route({ method, url: `${PREFIX}/*`, handler: forward, exposeHeadRoute: false });
   }
 }

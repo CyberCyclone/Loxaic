@@ -116,6 +116,12 @@ describe("/v1/devices/:id/local-models", () => {
     expect(calls).toHaveLength(0);
   });
 
+  it("has no HEAD route to forward: the device takes only four methods", async () => {
+    const res = await app.inject({ method: "HEAD", url: `/v1/devices/${deviceId}/local-models`, headers: as(OWNER) });
+    expect(res.statusCode).toBe(404);
+    expect(calls).toHaveLength(0);
+  });
+
   it("passes on the device's refusal as a 403", async () => {
     answer = (call, socket) => {
       socket.send(JSON.stringify({ type: "result", id: call.id, ok: false, error: "This device does not accept that change from the host.", code: "refused" }));
