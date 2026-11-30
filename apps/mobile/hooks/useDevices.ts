@@ -27,6 +27,7 @@ export function useDevices(token: string | null, isAdmin: boolean) {
   const [all, setAll] = useState<DeviceView[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [adminLoadError, setAdminLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const gate = useRef(createReadGate()).current;
   const { showToast } = useToastHelper();
@@ -44,14 +45,21 @@ export function useDevices(token: string | null, isAdmin: boolean) {
     }
     const read = gate.beginRead();
     try {
-      const [own, everyone] = await Promise.all([getDevices(), isAdmin ? getAdminDevices() : Promise.resolve(null)]);
+      // Apart, so an admin whose everyone-list fails still sees their own.
+      const [own, everyone] = await Promise.allSettled([getDevices(), isAdmin ? getAdminDevices() : Promise.resolve(null)]);
       if (!gate.landed(read)) return;
-      setMine(own);
-      setAll(everyone);
-      setLoadError(null);
-    } catch (err) {
-      if (!gate.landed(read)) return;
-      setLoadError(describeRequestError(err, "Couldn't load your devices."));
+      if (own.status === 'fulfilled') {
+        setMine(own.value);
+        setLoadError(null);
+      } else {
+        setLoadError(describeRequestError(own.reason, "Couldn't load your devices."));
+      }
+      if (everyone.status === 'fulfilled') {
+        setAll(everyone.value);
+        setAdminLoadError(null);
+      } else {
+        setAdminLoadError(describeRequestError(everyone.reason, "Couldn't load everyone's devices."));
+      }
     } finally {
       gate.endRead();
       setLoading(false);
@@ -59,7 +67,12 @@ export function useDevices(token: string | null, isAdmin: boolean) {
   }, [token, isAdmin, gate]);
 
   useEffect(() => {
-    if (!reachable || !foreground) return;
+    if (!reachable) {
+      // Could not ask, which is not "none": say so rather than spin.
+      setLoading(false);
+      return;
+    }
+    if (!foreground) return;
     void refresh();
     const timer = setInterval(() => {
       if (!gate.busy()) void refresh();
@@ -94,5 +107,5 @@ export function useDevices(token: string | null, isAdmin: boolean) {
     [act],
   );
 
-  return { mine, all, loading, loadError, busy, refresh, share, forget, adminSet };
+  return { mine, all, loading, loadError, adminLoadError, busy, refresh, share, forget, adminSet };
 }

@@ -14,7 +14,8 @@
 import type { FastifyInstance } from "fastify";
 import { authenticate, requireAdmin } from "../auth/middleware";
 import { toDeviceView } from "../devices/policy.ts";
-import { isNodeOnline, liveNode, notifyDeviceChange, setNodeDisabled } from "../devices/registry.ts";
+import { closeNode, isNodeOnline, liveNode, notifyDeviceChange, setNodeDisabled } from "../devices/registry.ts";
+import { NODE_CLOSE } from "../node/protocol.ts";
 import {
   deleteDevice,
   getDeviceRecord,
@@ -67,6 +68,9 @@ export function deviceRoutes(app: FastifyInstance) {
       });
     }
     await deleteDevice(record.id);
+    // A node that registered between the check above and the delete would
+    // otherwise stay connected under a row that no longer exists.
+    closeNode(record.id, NODE_CLOSE.forgotten, "This device was forgotten");
     notifyDeviceChange(record.id);
     return { ok: true };
   });

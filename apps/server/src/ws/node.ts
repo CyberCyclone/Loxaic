@@ -23,7 +23,7 @@ import {
   registerNode,
   updateNodeModels,
 } from "../devices/registry.ts";
-import { saveDeviceModels, touchDevice, upsertDevice } from "../devices/store.ts";
+import { DeviceLimitError, deviceExists, saveDeviceModels, touchDevice, upsertDevice } from "../devices/store.ts";
 import {
   NODE_CLOSE,
   NODE_HELLO_DEADLINE_MS,
@@ -186,9 +186,19 @@ export function nodeWsHandler(app: FastifyInstance) {
               },
               { models: hello.models, slots: hello.slots },
             );
+            // Forgotten between upsertDevice and now: it must not stay
+            // connected under a row nobody can see. It reconnects as new.
+            if (!(await deviceExists(device.id))) {
+              socket.close(NODE_CLOSE.forgotten, "This device was forgotten");
+              return;
+            }
             send({ type: "welcome", deviceId: device.id, slug: device.slug, disabled: device.adminDisabled });
           })
           .catch((err: unknown) => {
+            if (err instanceof DeviceLimitError) {
+              socket.close(NODE_CLOSE.limit, err.message);
+              return;
+            }
             request.log.error({ err }, "device node registration failed");
             socket.close(1011, "Could not register this device");
           });

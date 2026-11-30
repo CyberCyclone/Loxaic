@@ -7,9 +7,9 @@
  * request, and an owner who unshares a device or an admin who switches one off
  * must take effect within seconds on a run already in flight.
  */
-import { db, eq, and } from "@loxaic/db";
+import { db, eq, and, count } from "@loxaic/db";
 import { devices, user } from "@loxaic/db/schema";
-import { pickSlug, takenSlugs, withSlugLock } from "../inference/slugs.ts";
+import { pickSlug, retireSlug, takenSlugs, withSlugLock } from "../inference/slugs.ts";
 import { MAX_DEVICE_MODELS, sanitizeNodeModels, type NodeModel } from "./policy.ts";
 
 export type DeviceRow = typeof devices.$inferSelect;
@@ -52,9 +52,23 @@ export function storedModels(row: Pick<DeviceRow, "lastModels">): NodeModel[] {
   return sanitizeNodeModels(row.lastModels) ?? [];
 }
 
+/** The most devices one person may have on a host: every first connection
+ * makes a row and takes a slug, so without a cap a script could make them
+ * without end. */
+export const MAX_DEVICES_PER_USER = 16;
+
+export class DeviceLimitError extends Error {
+  constructor() {
+    // A close reason: at most 123 bytes.
+    super(`You have ${String(MAX_DEVICES_PER_USER)} devices on this host already. Forget one in Settings › Devices.`);
+    this.name = "DeviceLimitError";
+  }
+}
+
 /**
  * The row for this user's machine, created on its first connection with a
- * slug of its own. A later connection refreshes the name and platform the
+ * slug of its own (never one a deleted provider or forgotten device held:
+ * slugs.ts), up to `MAX_DEVICES_PER_USER`. A later connection refreshes the name and platform the
  * machine reports, never the slug.
  */
 export async function upsertDevice(input: {
@@ -79,7 +93,9 @@ export async function upsertDevice(input: {
     return updated;
   }
   const created = await withSlugLock(async (tx) => {
-    const slug = pickSlug(input.name, await takenSlugs(tx), "device");
+    const [owned] = await tx.select({ n: count() }).from(devices).where(eq(devices.userId, input.userId));
+    if (owned.n >= MAX_DEVICES_PER_USER) throw new DeviceLimitError();
+    const slug = pickSlug(input.name, await takenSlugs(tx, { retired: true }), "device");
     const rows = await tx
       .insert(devices)
       .values({ ...input, slug, lastSeenAt: now })
@@ -121,8 +137,21 @@ export async function updateDevice(
   return rows.at(0) ?? null;
 }
 
+/** Whether the row still exists, read past the cache: a connection checks
+ * it once registered, in case the device was forgotten meanwhile. */
+export async function deviceExists(id: string): Promise<boolean> {
+  const rows = await db.select({ id: devices.id }).from(devices).where(eq(devices.id, id)).limit(1);
+  return rows.length > 0;
+}
+
+/** Forget a device. Its slug is retired, so no device ever takes it again and
+ * inherits the references still naming it. */
 export async function deleteDevice(id: string): Promise<boolean> {
-  const deleted = await db.delete(devices).where(eq(devices.id, id)).returning({ id: devices.id });
+  const deleted = await db.transaction(async (tx) => {
+    const rows = await tx.delete(devices).where(eq(devices.id, id)).returning({ slug: devices.slug });
+    for (const row of rows) await retireSlug(tx, row.slug);
+    return rows;
+  });
   invalidateDeviceCache();
   return deleted.length > 0;
 }

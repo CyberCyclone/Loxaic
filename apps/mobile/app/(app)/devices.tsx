@@ -28,7 +28,7 @@ export default function DevicesScreen() {
   const shell = useShell();
   const { token, isAdmin } = useSession();
   const reachable = useServerReachable();
-  const { mine, all, loading, loadError, busy, refresh, share, forget, adminSet } = useDevices(token, isAdmin);
+  const { mine, all, loading, loadError, adminLoadError, busy, refresh, share, forget, adminSet } = useDevices(token, isAdmin);
   const [confirmShare, setConfirmShare] = useState<DeviceView | null>(null);
   const now = Date.now();
 
@@ -114,6 +114,11 @@ export default function DevicesScreen() {
           )}
         </VStack>
 
+        {isAdmin && all === null && adminLoadError !== null && (
+          <Text testID="devices.admin.loadError" size="sm" className="border-t border-border pt-4 text-muted-foreground">
+            {adminLoadError}
+          </Text>
+        )}
         {isAdmin && all !== null && (
           <VStack space="sm" className="border-t border-border pt-4">
             <Text size="xs" className="text-muted-foreground">

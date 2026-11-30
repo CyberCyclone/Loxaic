@@ -170,7 +170,7 @@ export function startTunnel(opts: TunnelOptions): { stop(): void } {
         opts.onFatal(code);
         return;
       }
-      if (code === NODE_CLOSE.version) {
+      if (code === NODE_CLOSE.version || code === NODE_CLOSE.replaced || code === NODE_CLOSE.limit) {
         console.log(`${NODE_STDOUT.refused} ${reason.toString("utf8")}`);
         stopped = true;
         opts.onFatal(code);

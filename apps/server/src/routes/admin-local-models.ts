@@ -330,8 +330,9 @@ function idFrom(value: unknown): string | null {
 /**
  * Who may call these routes. The host's own are `requireAdmin`; a device node
  * (#371) registers them on an instance that never listens, behind its own
- * check (node/admin.ts), and its principal is nobody — the person asking is a
- * user of the host, not of the node's database.
+ * check (node/admin-allowlist.ts, dispatched by node/service.ts), and its
+ * principal is nobody — the person asking is a user of the host, not of the
+ * node's database.
  */
 export type LocalModelAuthorize = (request: FastifyRequest, reply: FastifyReply) => Promise<string | null>;
 

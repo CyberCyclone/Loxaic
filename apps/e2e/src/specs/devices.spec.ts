@@ -9,11 +9,12 @@
  * reads on their own screen.
  */
 import { adminCreds, apiToken, provisionAdmin, provisionUser, uniqueCreds } from '../helpers/auth.ts';
+import { adminApi } from '../helpers/hostModels.ts';
+import { pauseServer, resumeServer } from '../helpers/server.ts';
 import { shot } from '../helpers/screenshot.ts';
 import { startDeviceNode, type DeviceNode } from '../helpers/deviceNode.ts';
-import { isSwitchOn, tap, waitForFreshText, waitForVisible, waitForAbsent } from '../helpers/selectors.ts';
-import { myDevices, openDevices, signIn, signOut } from '../helpers/app.ts';
-import { BASE_URL } from '../../scripts/standup.ts';
+import { isSwitchOn, tap, waitForFreshText, waitForTextIn, waitForVisible, waitForAbsent } from '../helpers/selectors.ts';
+import { goToSurface, myDevices, openDevices, signIn, signOut } from '../helpers/app.ts';
 
 describe('devices (#371)', () => {
   const member = uniqueCreds();
@@ -37,6 +38,10 @@ describe('devices (#371)', () => {
 
   after(async () => {
     await node?.stop();
+  });
+
+  afterEach(() => {
+    resumeServer();
   });
 
   it('lists a connected device to its owner, with its models counted', async () => {
@@ -77,12 +82,21 @@ describe('devices (#371)', () => {
     await shot('devices-switched-off');
 
     // Back on, for the cases after this one.
-    const token = await apiToken(adminCreds());
-    await fetch(`${BASE_URL}/v1/admin/devices/${deviceId}`, {
-      method: 'PATCH',
-      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ adminDisabled: false }),
-    });
+    const res = await adminApi(`/v1/admin/devices/${deviceId}`, { method: 'PATCH', body: JSON.stringify({ adminDisabled: false }) });
+    if (!res.ok) throw new Error(`turning the device back on failed: ${String(res.status)}`);
+  });
+
+  it("says it couldn't load the list when the server can't be reached, rather than spinning", async function () {
+    this.timeout(3 * 60_000);
+    await goToSurface('chat');
+    pauseServer();
+    await waitForTextIn('shell.offlineBanner', "Can't reach your server", 60_000);
+    await openDevices();
+    await waitForVisible('devices.loadError', 10_000);
+    await shot('devices-unreachable');
+    resumeServer();
+    // And loads once it is back.
+    await waitForFreshText(`devices.row.${deviceId}.name`, 'E2E Laptop', 60_000);
   });
 
   it('reads as not connected the moment the device goes away, and can then be forgotten', async () => {

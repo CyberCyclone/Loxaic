@@ -28,7 +28,10 @@ const ALLOWED = new Map<string, readonly string[] | null>([
   ["POST /runtime/select", null],
   ["POST /runtime/revert", null],
   ["GET /runtime/options", null],
-  ["PATCH /settings", ["backend", "devices", "modelsMax"]],
+  // `cpuAcknowledged` is the owner confirming the CPU warning, which the
+  // settings route requires alongside `backend: "cpu"`; a boolean, not an
+  // argument, path or credential.
+  ["PATCH /settings", ["backend", "cpuAcknowledged", "devices", "modelsMax"]],
   ["GET /hf/search", null],
   ["GET /hf/mtp-heads", null],
   ["GET /hf/details", null],

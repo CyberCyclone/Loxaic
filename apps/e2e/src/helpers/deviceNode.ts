@@ -88,7 +88,20 @@ export async function startDeviceNode(opts: { token: string; name: string; model
       reject(new Error(`the device node exited (${String(code)}) before connecting`));
     });
   });
-  await connected;
+  try {
+    await connected;
+  } catch (err) {
+    // Nobody gets a handle to stop() it: clean up here, or the process, its
+    // database and its models directory outlive the run.
+    if (child.exitCode === null) {
+      const exited = new Promise((r) => child.once('exit', r));
+      child.kill('SIGKILL');
+      await exited;
+    }
+    nodeDb(['drop', dbName]);
+    rmSync(llamaDir, { recursive: true, force: true });
+    throw err;
+  }
 
   let stopped = false;
   return {

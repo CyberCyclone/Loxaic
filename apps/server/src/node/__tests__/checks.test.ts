@@ -109,6 +109,11 @@ describe("checkAdminRequest", () => {
     expect(checkAdminRequest({ method: "PATCH", path: "/settings", body: { backend: "metal" } }).ok).toBe(true);
   });
 
+  it("lets the owner choose the CPU backend, which the settings route requires them to acknowledge", () => {
+    const cpu = checkAdminRequest({ method: "PATCH", path: "/settings", body: { backend: "cpu", cpuAcknowledged: true } });
+    expect(cpu.ok).toBe(true);
+  });
+
   it("switches only to official builds", () => {
     expect(checkAdminRequest({ method: "POST", path: "/runtime/select", body: { kind: "custom", id: "x" } }).ok).toBe(false);
     expect(checkAdminRequest({ method: "POST", path: "/runtime/select", body: { kind: "official", tag: "b1" } }).ok).toBe(true);

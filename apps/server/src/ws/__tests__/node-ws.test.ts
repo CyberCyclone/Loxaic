@@ -4,8 +4,8 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import websocket from "@fastify/websocket";
 import WebSocket from "ws";
 import { v4 as uuid } from "uuid";
-import { db, eq, inArray } from "@loxaic/db";
-import { devices, user } from "@loxaic/db/schema";
+import { db, eq, ilike, inArray } from "@loxaic/db";
+import { devices, retiredModelRefSlugs, user } from "@loxaic/db/schema";
 import { NODE_PROTOCOL_VERSION, type HostToNode } from "../../node/protocol.ts";
 
 /**
@@ -19,6 +19,8 @@ const OWNER = `node-ws-owner-${run}`;
 const OTHER = `node-ws-other-${run}`;
 const ADMIN = `node-ws-admin-${run}`;
 const USERS = [OWNER, OTHER, ADMIN];
+/** Run-unique, since a forgotten device's slug is retired for good. */
+const NAME = `Owner's MacBook ${run}`;
 
 vi.mock("../../auth/middleware", () => {
   const caller = (request: FastifyRequest) => request.headers["x-test-user"] as string;
@@ -35,12 +37,33 @@ vi.mock("../../auth/middleware", () => {
   };
 });
 
+/** Seams in the store, so a test can make a device be forgotten at exactly
+ * the moment a race would. Everything else is the real store. */
+const hooks = vi.hoisted(() => ({
+  afterSaveModels: null as ((id: string) => Promise<void>) | null,
+  beforeDelete: null as ((id: string) => void) | null,
+}));
+vi.mock("../../devices/store.ts", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../devices/store.ts")>();
+  return {
+    ...real,
+    saveDeviceModels: async (...args: Parameters<typeof real.saveDeviceModels>) => {
+      await real.saveDeviceModels(...args);
+      await hooks.afterSaveModels?.(args[0]);
+    },
+    deleteDevice: async (id: string) => {
+      hooks.beforeDelete?.(id);
+      return real.deleteDevice(id);
+    },
+  };
+});
+
 process.env.NODE_PING_MS = "300";
 
 const { nodeWsHandler } = await import("../node.ts");
 const { deviceRoutes } = await import("../../routes/devices.ts");
 const registry = await import("../../devices/registry.ts");
-const { __resetDeviceCacheForTest } = await import("../../devices/store.ts");
+const { __resetDeviceCacheForTest, MAX_DEVICES_PER_USER } = await import("../../devices/store.ts");
 
 let app: FastifyInstance;
 let port: number;
@@ -69,9 +92,13 @@ afterAll(async () => {
   await app.close();
   await db.delete(devices).where(inArray(devices.userId, USERS));
   await db.delete(user).where(inArray(user.id, USERS));
+  // Forgetting a device retires its slug for good; these are this run's.
+  await db.delete(retiredModelRefSlugs).where(ilike(retiredModelRefSlugs.slug, `%${run}%`));
 });
 
 afterEach(async () => {
+  hooks.afterSaveModels = null;
+  hooks.beforeDelete = null;
   for (const s of sockets.splice(0)) s.close();
   await new Promise((r) => setTimeout(r, 30));
   registry.__resetNodeRegistryForTest();
@@ -100,7 +127,7 @@ function hello(overrides: Record<string, unknown> = {}) {
     type: "hello",
     version: NODE_PROTOCOL_VERSION,
     nodeId: `instance-${run}`,
-    name: "Owner's MacBook",
+    name: NAME,
     platform: "darwin",
     slots: 2,
     models: [model],
@@ -190,13 +217,13 @@ describe("/ws/node", () => {
 
   it("registers the device, welcomes it with its slug, and lists it to its owner only", async () => {
     const { welcome } = await connectedNode();
-    expect(welcome.slug).toBe("owner-s-macbook");
+    expect(welcome.slug).toBe(`owner-s-macbook-${run}`);
     expect(welcome.disabled).toBe(false);
     expect(registry.isNodeOnline(welcome.deviceId)).toBe(true);
 
     const mine = await app.inject({ method: "GET", url: "/v1/devices", headers: as(OWNER) });
     expect(mine.json()).toMatchObject([
-      { id: welcome.deviceId, name: "Owner's MacBook", online: true, model_count: 1, shared: false, mine: true, instance_id: `instance-${run}` },
+      { id: welcome.deviceId, name: NAME, online: true, model_count: 1, shared: false, mine: true, instance_id: `instance-${run}` },
     ]);
     const theirs = await app.inject({ method: "GET", url: "/v1/devices", headers: as(OTHER) });
     expect(theirs.json()).toEqual([]);
@@ -222,6 +249,72 @@ describe("/ws/node", () => {
     expect((await firstClosed).code).toBe(4000);
     expect(String(await failed)).toMatch(/not connected right now/);
     expect(registry.isNodeOnline(second.welcome.deviceId)).toBe(true);
+  });
+
+  it("stops a node that was replaced rather than letting it take the device back", async () => {
+    // The node exits on 4000 (tunnel-client.ts); the host's reason says why.
+    const first = await connectedNode();
+    const firstClosed = closed(first.ws);
+    await connectedNode();
+    expect(await firstClosed).toEqual({ code: 4000, reason: expect.stringMatching(/Another copy of this device/) as unknown });
+  });
+
+  it("refuses a new device past the per-person cap, saying what to forget", async () => {
+    await db.insert(devices).values(
+      Array.from({ length: MAX_DEVICES_PER_USER }, (_, i) => ({
+        userId: OTHER,
+        instanceId: `filler-${String(i)}-${run}`,
+        name: "Filler",
+        platform: "linux",
+        slug: `filler-${run}-${String(i)}`,
+      })),
+    );
+    const ws = await open(OTHER);
+    const done = closed(ws);
+    ws.send(JSON.stringify(hello({ nodeId: `one-too-many-${run}` })));
+    const { code, reason } = await done;
+    expect(code).toBe(4009);
+    expect(reason).toMatch(/Forget one/);
+    // An existing machine of theirs still connects.
+    const again = await connectedNode(OTHER, { nodeId: `filler-0-${run}` });
+    expect(again.welcome.slug).toBe(`filler-${run}-0`);
+  });
+
+  it("never gives a new device the slug of one that was forgotten", async () => {
+    const name = `Forget Me ${run}`;
+    const { ws, welcome } = await connectedNode(OWNER, { name });
+    ws.close();
+    await new Promise((r) => setTimeout(r, 50));
+    expect((await app.inject({ method: "DELETE", url: `/v1/devices/${welcome.deviceId}`, headers: as(OWNER) })).statusCode).toBe(200);
+    const next = await connectedNode(OWNER, { nodeId: `another-${run}`, name });
+    expect(next.welcome.slug).not.toBe(welcome.slug);
+  });
+
+  it("closes a node whose device was forgotten while it was saying hello, so it reconnects as new", async () => {
+    hooks.afterSaveModels = async (id) => {
+      const { deleteDevice } = await import("../../devices/store.ts");
+      await deleteDevice(id);
+    };
+    const ws = await open(OWNER);
+    const done = closed(ws);
+    ws.send(JSON.stringify(hello({ name: `Forgotten ${run}` })));
+    expect((await done).code).toBe(4010);
+    expect((await app.inject({ method: "GET", url: "/v1/devices", headers: as(OWNER) })).json()).toEqual([]);
+  });
+
+  it("closes a node that connected between the forget's check and its delete", async () => {
+    const { ws, welcome } = await connectedNode(OWNER, { name: `Late ${run}` });
+    ws.close();
+    await new Promise((r) => setTimeout(r, 50));
+    let closedWith: number | null = null;
+    hooks.beforeDelete = (id) => {
+      registry.registerNode(
+        { deviceId: id, userId: OWNER, name: "late", send: () => undefined, close: (code) => { closedWith = code; } },
+        { models: [], slots: 1 },
+      );
+    };
+    expect((await app.inject({ method: "DELETE", url: `/v1/devices/${welcome.deviceId}`, headers: as(OWNER) })).statusCode).toBe(200);
+    expect(closedWith).toBe(4010);
   });
 
   it("streams a call's chunks and result back to it, and sends cancel on abort", async () => {
@@ -257,7 +350,7 @@ describe("/ws/node", () => {
     const pending = registry.callNode(welcome.deviceId, "complete", {});
     await box.next("call");
     ws.close();
-    await expect(pending).rejects.toThrow(/"Owner's MacBook" is not connected right now/);
+    await expect(pending).rejects.toThrow(/"Owner's MacBook [0-9a-f]+" is not connected right now/);
     await new Promise((r) => setTimeout(r, 30));
     expect(registry.isNodeOnline(welcome.deviceId)).toBe(false);
     await expect(registry.callNode(welcome.deviceId, "complete", {})).rejects.toThrow(/not connected right now/);

@@ -164,7 +164,8 @@ export async function requireAdmin(
   return session.user.id;
 }
 
-/** The header a device node's own in-process requests carry (node/admin.ts). */
+/** The header a device node's own in-process requests carry: node/service.ts
+ * dispatches the allowlisted calls to the routes node/main.ts registers. */
 export const NODE_CALLER_HEADER = "x-loxaic-node-caller";
 
 /**

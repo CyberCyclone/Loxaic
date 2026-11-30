@@ -90,15 +90,15 @@ function notify(deviceId: string, online: boolean): void {
   }
 }
 
-/** Every call in flight on a node that is gone fails as "offline": whether it
- * dropped, missed its heartbeat or was replaced, that process will never
- * answer. */
 /** A device's row changed (shared, switched off, forgotten): whatever caches
  * what it offers must ask again. */
 export function notifyDeviceChange(deviceId: string): void {
   notify(deviceId, byId.has(deviceId));
 }
 
+/** Every call in flight on a node that is gone fails as "offline": whether it
+ * dropped, missed its heartbeat or was replaced, that process will never
+ * answer. */
 function failPending(entry: Entry): void {
   for (const [id, p] of entry.pending) {
     if (p.timer) clearTimeout(p.timer);
@@ -128,7 +128,7 @@ export function registerNode(
   const existing = byId.get(conn.deviceId);
   if (existing) {
     drop(existing);
-    existing.conn.close(NODE_CLOSE.replaced, "Replaced by a newer connection");
+    existing.conn.close(NODE_CLOSE.replaced, "Another copy of this device connected to the host in its place.");
   }
   const entry: Entry = {
     conn,
@@ -194,6 +194,11 @@ export function setNodeDisabled(deviceId: string, disabled: boolean): void {
 export function liveNode(deviceId: string): { models: NodeModel[]; slots: number | null; connectedAt: number } | null {
   const entry = byId.get(deviceId);
   return entry ? { models: entry.models, slots: entry.slots, connectedAt: entry.connectedAt } : null;
+}
+
+/** Close a device's connection, if it has one. */
+export function closeNode(deviceId: string, code: number, reason: string): void {
+  byId.get(deviceId)?.conn.close(code, reason);
 }
 
 export function isNodeOnline(deviceId: string): boolean {

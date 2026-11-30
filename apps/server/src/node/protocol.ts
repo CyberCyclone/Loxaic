@@ -21,7 +21,9 @@
 export const NODE_PROTOCOL_VERSION = 1;
 
 export const NODE_CLOSE = {
-  /** A newer connection for the same device replaced this one. */
+  /** A newer connection for the same device replaced this one. The node
+   * exits rather than retry: two copies of one machine (a copied data
+   * directory) would otherwise take the device from each other forever. */
   replaced: 4000,
   /** The session is missing, invalid, expired or banned. The node exits; a
    * retry with the same token cannot succeed. */
@@ -32,6 +34,12 @@ export const NODE_CLOSE = {
   version: 4004,
   /** Two pings went unanswered. */
   heartbeat: 4008,
+  /** The user already has as many devices as a host keeps for one person. The
+   * node exits; the reason says what to forget. */
+  limit: 4009,
+  /** The device was forgotten while this connection was being set up. The
+   * node reconnects, as a new device. */
+  forgotten: 4010,
 } as const;
 
 /** How often the host pings, and how many missed pongs close the socket. */
@@ -155,7 +163,7 @@ export type HostToNode = NodeWelcome | NodeStatusMessage | NodeCallMessage | Nod
 // ── Call parameters ──────────────────────────────────────────────────────────
 
 /** `complete`: one model request, run by the node's own `streamCompletion`.
- * Everything here is checked again on the node (node/service.ts). */
+ * Everything here is checked again on the node (node/complete.ts). */
 export interface CompleteParams {
   /** The model's bare id on the node — never a `slug::` reference. */
   model: string;
