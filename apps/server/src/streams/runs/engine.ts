@@ -45,7 +45,7 @@ import {
   selectAffordableAttachments,
 } from "../../files/storage.ts";
 import { invalidateBackendModels, modelRunInfo, resolveWindow } from "../../inference/models.ts";
-import { modelSupportsImages, resolveModelRef } from "../../inference/providers.ts";
+import { isOnOthersDevice, modelSupportsImages, resolveModelRef } from "../../inference/providers.ts";
 import {
   apportion,
   estimateTallyTokens,
@@ -2656,9 +2656,16 @@ async function checkOrAsk(
         tools: ctx.check.tools,
         thinking: ctx.check.thinking,
       };
+  if (!override && (await isOnOthersDevice(request.model, ctx.userId))) {
+    return {
+      kind: "ask",
+      rules,
+      check: { by: "classifier", outcome: "error", reason: "The safety check is not sent to someone else's device." },
+    };
+  }
   let outcome: CheckOutcome;
   try {
-    outcome = await runPermissionCheck({ ...request, signal: ctx.signal, timeoutMs: settings.permissionCheckTimeoutMs });
+    outcome = await runPermissionCheck({ ...request, userId: ctx.userId, signal: ctx.signal, timeoutMs: settings.permissionCheckTimeoutMs });
   } catch {
     // Only a stop gets here: every other failure is an outcome.
     return { kind: "refused", output: STOPPED_BEFORE_RUN };

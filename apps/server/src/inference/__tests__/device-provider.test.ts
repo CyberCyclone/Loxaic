@@ -30,7 +30,9 @@ const { nodeWsHandler } = await import("../../ws/node.ts");
 const registry = await import("../../devices/registry.ts");
 const store = await import("../../devices/store.ts");
 const { streamCompletion } = await import("../provider.ts");
-const { assertModelUsable, assertModelResolvable, modelSupportsImages } = await import("../providers.ts");
+const { assertModelUsable, assertModelResolvable, isOnOthersDevice, modelSupportsImages } = await import("../providers.ts");
+const { runPermissionCheck } = await import("../../permissions/check.ts");
+type ModelRefError = import("../providers.ts").ModelRefError;
 const { listBackendModels, getModelInfo, modelRunInfo } = await import("../models.ts");
 const { resolveMaxConcurrent } = await import("../scheduler.ts");
 const { ContextOverflowError } = await import("../context-overflow.ts");
@@ -169,9 +171,9 @@ describe("a device's model through the host", () => {
   });
 
   it("is refused to anyone it is not shared with, to the server, and to a request that names nobody", async () => {
-    await expect(assertModelUsable(ref, { userId: OTHER })).rejects.toMatchObject({ code: "device_unavailable" });
+    await expect(assertModelUsable(ref, { userId: OTHER })).rejects.toMatchObject({ code: "unknown_provider" });
     await expect(assertModelResolvable(ref, "server")).rejects.toMatchObject({ code: "device_unavailable" });
-    await expect(collect(streamCompletion(ref, msgs, { userId: OTHER }))).rejects.toMatchObject({ code: "device_unavailable" });
+    await expect(collect(streamCompletion(ref, msgs, { userId: OTHER }))).rejects.toMatchObject({ code: "unknown_provider" });
     await expect(collect(streamCompletion(ref, msgs, {}))).rejects.toMatchObject({ code: "device_unavailable" });
     expect(calls).toHaveLength(0);
     await expect(assertModelUsable(ref, { userId: OWNER })).resolves.toBeUndefined();
@@ -181,7 +183,18 @@ describe("a device's model through the host", () => {
     await store.updateDevice(deviceId, { shared: true });
     await collect(streamCompletion(ref, msgs, { userId: OTHER }));
     await store.updateDevice(deviceId, { shared: false });
-    await expect(collect(streamCompletion(ref, msgs, { userId: OTHER }))).rejects.toMatchObject({ code: "device_unavailable" });
+    await expect(collect(streamCompletion(ref, msgs, { userId: OTHER }))).rejects.toMatchObject({ code: "unknown_provider" });
+  });
+
+  it("answers someone else's private device exactly as a slug nothing holds", async () => {
+    const [slug] = ref.split("::");
+    const refusal = (r: string) => assertModelUsable(r, { userId: OTHER }).then(() => null, (e: unknown) => e as ModelRefError);
+    const missing = await refusal(`no-such-${slug}::${MODEL}`);
+    const theirs = await refusal(ref);
+    expect({ code: theirs?.code, message: theirs?.message.replace(slug, "SLUG") }).toEqual({
+      code: missing?.code,
+      message: missing?.message.replace(`no-such-${slug}`, "SLUG"),
+    });
   });
 
   it("stops everyone, its owner too, once an admin switches it off", async () => {
@@ -198,8 +211,11 @@ describe("a device's model through the host", () => {
     const started = Date.now();
     await expect(collect(streamCompletion(ref, msgs, { userId: OWNER }))).rejects.toThrow(/not connected right now/);
     expect(Date.now() - started).toBeLessThan(500);
-    expect((await listBackendModels(OWNER)).find((m) => m.id === ref)).toMatchObject({ offline: true, loaded: false });
-    expect((await listBackendModels(OTHER)).some((m) => m.id === ref)).toBe(false);
+    expect((await listBackendModels(OWNER, { includeOffline: true })).find((m) => m.id === ref)).toMatchObject({ offline: true, loaded: false });
+    expect((await listBackendModels(OTHER, { includeOffline: true })).some((m) => m.id === ref)).toBe(false);
+    // A client that does not ask for them (one that predates `offline`, and
+    // would offer them as usable) is not sent them.
+    expect((await listBackendModels(OWNER)).some((m) => m.id === ref)).toBe(false);
   });
 
   it("fails a reply in flight when the device goes away", async () => {
@@ -227,6 +243,65 @@ describe("a device's model through the host", () => {
       socket.send(JSON.stringify({ type: "result", id: call.id, ok: true, value: null }));
     };
     await expect(collect(streamCompletion(ref, msgs, { userId: OWNER }))).rejects.toThrow(/before it was finished/);
+  });
+
+  it("passes on only the progress fields it checked", async () => {
+    answer = (call, socket) => {
+      const progress = { total_tokens: 10, cached_tokens: 0, processed_tokens: 5, elapsed_ms: 3, remaining_ms: null, blob: "x".repeat(1000), nested: { a: 1 } };
+      socket.send(JSON.stringify({ type: "chunk", id: call.id, event: { type: "progress", progress } }));
+      answerHi(call, socket);
+    };
+    const events = await collect(streamCompletion(ref, msgs, { userId: OWNER }));
+    expect(events[0]).toEqual({
+      type: "progress",
+      progress: { total_tokens: 10, cached_tokens: 0, processed_tokens: 5, elapsed_ms: 3, remaining_ms: null },
+    });
+  });
+
+  it("refuses anything after a reply's done", async () => {
+    answer = (call, socket) => {
+      socket.send(JSON.stringify({ type: "chunk", id: call.id, event: { type: "done", result: doneResult } }));
+      socket.send(JSON.stringify({ type: "chunk", id: call.id, event: { type: "delta", content: "more" } }));
+      socket.send(JSON.stringify({ type: "result", id: call.id, ok: true, value: null }));
+    };
+    await expect(collect(streamCompletion(ref, msgs, { userId: OWNER }))).rejects.toThrow(/not part of a reply/);
+  });
+
+  it("treats the device stopping a reply itself as a failure, not as the person pressing Stop", async () => {
+    answer = (call, socket) => {
+      socket.send(JSON.stringify({ type: "result", id: call.id, ok: false, error: "Cancelled.", code: "aborted" }));
+    };
+    const err = await collect(streamCompletion(ref, msgs, { userId: OWNER })).then(() => null, (e: unknown) => e as Error);
+    expect(err?.name).not.toBe("AbortError");
+    expect(err?.message).toMatch(/stopped the reply on its side/);
+  });
+
+  it("says a device out of memory is the device's, not the host's pinned models", async () => {
+    answer = (call, socket) => {
+      socket.send(JSON.stringify({ type: "result", id: call.id, ok: false, error: "Pinned models leave no room.", code: "no_room" }));
+    };
+    await expect(collect(streamCompletion(ref, msgs, { userId: OWNER }))).rejects.toMatchObject({
+      code: "device_no_room",
+      message: expect.stringContaining("Owner Laptop") as unknown,
+    });
+  });
+
+  it("runs the auto-mode check on its owner's own device, and never on someone else's", async () => {
+    const outcome = await runPermissionCheck({
+      model: ref,
+      userId: OWNER,
+      messages: msgs,
+      tools: undefined,
+      thinking: {},
+      signal: new AbortController().signal,
+      timeoutMs: 5_000,
+    });
+    // It reached the device (its reply has no verdict line), not a refusal.
+    expect(outcome).toMatchObject({ allow: false, outcome: "unparseable" });
+    expect(await isOnOthersDevice(ref, OWNER)).toBe(false);
+    await store.updateDevice(deviceId, { shared: true });
+    expect(await isOnOthersDevice(ref, OTHER)).toBe(true);
+    expect(await isOnOthersDevice("host/model:Q4", OTHER)).toBe(false);
   });
 
   it("sizes the device's queue from the slots it reported, and answers model info without asking it", async () => {

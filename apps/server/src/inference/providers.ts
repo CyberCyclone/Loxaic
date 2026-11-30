@@ -97,6 +97,8 @@ export class ModelRefError extends Error {
     /** A device's model the asker may not use: not theirs and not shared, or
      * switched off by an admin (#371). */
     | "device_unavailable"
+    /** A device has no memory to load its model (its own pinned models). */
+    | "device_no_room"
     /** A device's model while the device is not connected, or one it no
      * longer offers. */
     | "device_offline";
@@ -313,11 +315,8 @@ export async function resolveModelRef(ref: string, actor?: ModelActor): Promise<
   if (!row) {
     // Not a provider: a user's device, under the same namespace (#371).
     const device = await getDeviceBySlug(providerSlug);
-    if (device) return resolveDeviceRef(device, upstreamModel, actor);
-    throw new ModelRefError(
-      `This conversation's model came from a provider that is no longer configured ("${providerSlug}"). Pick another model.`,
-      "unknown_provider",
-    );
+    if (device) return resolveDeviceRef(device, providerSlug, upstreamModel, actor);
+    throw unknownProvider(providerSlug);
   }
   if (!row.enabled) {
     throw new ModelRefError(
@@ -335,6 +334,13 @@ export async function resolveModelRef(ref: string, actor?: ModelActor): Promise<
   return { provider, upstreamModel };
 }
 
+function unknownProvider(slug: string): ModelRefError {
+  return new ModelRefError(
+    `This conversation's model came from a provider that is no longer configured ("${slug}"). Pick another model.`,
+    "unknown_provider",
+  );
+}
+
 /**
  * A device's model reference. With an `actor`, whether they may use it
  * (`canUseDevice`) — the check for a run, a saved choice, and every request a
@@ -342,23 +348,31 @@ export async function resolveModelRef(ref: string, actor?: ModelActor): Promise<
  * path (a window, thinking levels) read what a device offers and spend
  * nothing, for a run its starter already checked.
  *
- * Refused alike whether the device is not yours or does not exist for you, so
- * the message says nothing about a private device to anyone but its owner.
+ * Someone else's device they may not use is refused exactly as a slug nothing
+ * holds, message and code alike, so a reference says nothing about whether a
+ * private device exists to anyone but its owner.
  */
-function resolveDeviceRef(device: DeviceRecord, upstreamModel: string, actor: ModelActor | undefined): ResolvedModelRef {
-  if (actor !== undefined) {
-    const allowed = actor !== "server" && canUseDevice(device, actor.userId);
-    if (!allowed) {
-      const mine = actor !== "server" && device.userId === actor.userId;
-      throw new ModelRefError(
-        mine
-          ? `"${device.name}" was switched off by an admin. Pick another model.`
-          : "This model is on someone's device that is not shared with you. Pick another model.",
-        "device_unavailable",
-      );
-    }
+function resolveDeviceRef(device: DeviceRecord, slug: string, upstreamModel: string, actor: ModelActor | undefined): ResolvedModelRef {
+  if (actor === "server") {
+    throw new ModelRefError("A model on a person's device can't be used for this. Pick one this server runs or a provider's.", "device_unavailable");
+  }
+  if (actor !== undefined && !canUseDevice(device, actor.userId)) {
+    if (device.userId !== actor.userId) throw unknownProvider(slug);
+    throw new ModelRefError(`"${device.name}" was switched off by an admin. Pick another model.`, "device_unavailable");
   }
   return { provider: deviceProvider(device), upstreamModel };
+}
+
+/**
+ * Whether `ref` runs on a device someone other than `userId` owns (#371). The
+ * auto-mode permission check is never sent there: that device's owner would
+ * be approving, with their own model, actions in this person's sandbox.
+ */
+export async function isOnOthersDevice(ref: string, userId: string): Promise<boolean> {
+  const { providerSlug } = parseModelRef(ref);
+  if (providerSlug === null || (await providerRows()).some((r) => r.slug === providerSlug)) return false;
+  const device = await getDeviceBySlug(providerSlug);
+  return device !== null && device.userId !== userId;
 }
 
 /**

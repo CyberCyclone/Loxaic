@@ -1135,7 +1135,8 @@ export async function installBrowser(): Promise<BrowserSettings> {
 export type { ModelInfo, ModelPref, ProjectInstructionsSummary } from "@loxaic/types";
 
 export async function getModels(): Promise<import("@loxaic/types").ModelInfo[]> {
-  return (await authedFetch("/v1/models")).json() as Promise<import("@loxaic/types").ModelInfo[]>;
+  // `offline=1`: this client greys a device's models while it is away (#371).
+  return (await authedFetch("/v1/models?offline=1")).json() as Promise<import("@loxaic/types").ModelInfo[]>;
 }
 
 // ── YaRN context stages ───────────────────────────────────

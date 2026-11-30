@@ -42,7 +42,9 @@ function checkProgress(raw: unknown): PromptProgress | null {
   if (total === null || cached === null || processed === null || elapsed === null) return null;
   const remaining = raw.remaining_ms === null ? null : count(raw.remaining_ms);
   if (remaining === null && raw.remaining_ms !== null) return null;
-  return { ...(raw as unknown as PromptProgress), total_tokens: total, cached_tokens: cached, processed_tokens: processed, elapsed_ms: elapsed, remaining_ms: remaining };
+  // Built from the checked values alone: this reaches every viewer of the
+  // conversation, and nothing else the device sent may ride along.
+  return { total_tokens: total, cached_tokens: cached, processed_tokens: processed, elapsed_ms: elapsed, remaining_ms: remaining };
 }
 
 function checkToolCalls(raw: unknown): ToolCall[] | null {
@@ -143,8 +145,10 @@ export function completeParams(upstreamModel: string, messages: ChatMessage[], o
   };
 }
 
-/** A device's failure as the error the engine acts on. */
-export function deviceError(err: unknown, provider: ResolvedProvider): Error {
+/** A device's failure as the error the engine acts on. Only a Stop on this
+ * side is an AbortError (which the engine reads as the person stopping): a
+ * device that cancels on its own is a failure, said as one. */
+export function deviceError(err: unknown, provider: ResolvedProvider, signal?: AbortSignal): Error {
   if (err instanceof Error && err.name === "AbortError") return err;
   if (err instanceof DeviceOfflineError) return err;
   if (err instanceof NodeCallError) {
@@ -152,11 +156,14 @@ export function deviceError(err: unknown, provider: ResolvedProvider): Error {
       case "context_overflow":
         return new ContextOverflowError(err.message);
       case "no_room":
-        return new ModelRefError(err.message, "local_model_no_room");
+        // Not `local_model_no_room`: that one tells the person to have an
+        // admin unpin a host model, and this is the device's own memory.
+        return new ModelRefError(`"${provider.name}": ${err.message}`, "device_no_room");
       case "unavailable":
         return new ModelRefError(err.message, "device_offline");
       case "aborted":
-        return Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
+        if (signal?.aborted) return Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
+        return new Error(`"${provider.name}" stopped the reply on its side.`);
       case "busy":
         return new Error(`"${provider.name}" is busy answering other requests. Try again shortly.`);
       default:
@@ -178,12 +185,14 @@ export async function* deviceStream(
     const stream = streamNodeCall(provider.deviceId, "complete", completeParams(upstreamModel, messages, options), options.signal);
     for await (const raw of stream) {
       const event = checkStreamEvent(raw);
-      if (!event) throw new Error(`"${provider.name}" sent something that is not part of a reply.`);
+      // Nothing follows a reply's `done`: more text, or a second result,
+      // would be appended to or replace one already accepted.
+      if (!event || finished) throw new Error(`"${provider.name}" sent something that is not part of a reply.`);
       if (event.type === "done") finished = true;
       yield event;
     }
   } catch (err) {
-    throw deviceError(err, provider);
+    throw deviceError(err, provider, options.signal);
   }
   if (!finished) throw new Error(`"${provider.name}" ended the reply before it was finished.`);
 }

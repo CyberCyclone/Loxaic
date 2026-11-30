@@ -598,13 +598,13 @@ export function invalidateBackendModels(providerId?: string): void {
  * an empty list rather than failing the call, so one dead backend cannot take
  * the picker down for the others.
  */
-export async function listBackendModels(viewerId?: string): Promise<ModelInfo[]> {
+export async function listBackendModels(viewerId?: string, opts: { includeOffline?: boolean } = {}): Promise<ModelInfo[]> {
   const providers = await listEnabledProviders();
   const lists = await Promise.all(providers.map((p) => providerModels(p)));
   // Devices go after the host's own models and before any added provider's:
   // a machine of the person's own, or one shared with them, before anything
   // billed (#371). Without a viewer there is no one to show them to.
-  const devices = viewerId === undefined ? [] : await viewerDeviceModels(viewerId).catch(() => []);
+  const devices = viewerId === undefined ? [] : await viewerDeviceModels(viewerId, opts.includeOffline === true).catch(() => []);
   const [builtin, ...rows] = lists;
   return [...builtin, ...devices, ...rows.flat()];
 }
@@ -623,12 +623,14 @@ function deviceModels(device: DeviceRecord, viewerId: string): ModelInfo[] {
 
 /** Every device model `viewerId` may use: their own devices first, then the
  * ones shared with them. Read from memory and the cached rows; no device is
- * asked anything. Their own devices are listed while offline too, greyed, so
- * they can see what they have; someone else's only while it is connected —
- * another person's laptop that is shut is not something to choose from. */
-async function viewerDeviceModels(viewerId: string): Promise<ModelInfo[]> {
+ * asked anything. With `includeOffline`, their own devices are listed while
+ * offline too, greyed, so they can see what they have; someone else's only
+ * while it is connected — another person's laptop that is shut is not
+ * something to choose from. Without it (a client that predates `offline`,
+ * which would show those as ordinary choices), only connected ones. */
+async function viewerDeviceModels(viewerId: string, includeOffline: boolean): Promise<ModelInfo[]> {
   const records = (await listDeviceRecords()).filter(
-    (d) => canUseDevice(d, viewerId) && (d.userId === viewerId || liveNode(d.id) !== null),
+    (d) => canUseDevice(d, viewerId) && ((includeOffline && d.userId === viewerId) || liveNode(d.id) !== null),
   );
   records.sort((a, b) => Number(b.userId === viewerId) - Number(a.userId === viewerId));
   return records.flatMap((d) => deviceModels(d, viewerId));

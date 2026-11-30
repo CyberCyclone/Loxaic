@@ -6,6 +6,7 @@
 import { browser } from '@wdio/globals';
 import { byTestId, closeKeyboard, isVisible, platform, scrollTo, tap, typeInto, waitForAbsent, waitForGone, waitForTextIn, waitForVisible } from './selectors.ts';
 import { adminCreds, apiToken, type Credentials } from './auth.ts';
+import { adminApi } from './hostModels.ts';
 import path from 'node:path';
 import { BASE_URL, SANDBOX_HOST_MODE } from '../../scripts/standup.ts';
 import { rmSync } from 'node:fs';
@@ -1269,12 +1270,8 @@ export async function shareDevice(creds: Credentials, id: string, shared: boolea
 
 /** As an admin: switch a device off for everyone, or back on. */
 export async function setDeviceDisabled(id: string, adminDisabled: boolean): Promise<void> {
-  const token = await apiToken(adminCreds());
-  const res = await fetch(`${BASE_URL}/v1/admin/devices/${id}`, {
-    method: 'PATCH',
-    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ adminDisabled }),
-  });
+  // adminApi caches the admin's token: a sign-in per call hits the rate limit.
+  const res = await adminApi(`/v1/admin/devices/${id}`, { method: 'PATCH', body: JSON.stringify({ adminDisabled }) });
   if (!res.ok) throw new Error(`PATCH /v1/admin/devices/${id} failed: ${String(res.status)}`);
 }
 
