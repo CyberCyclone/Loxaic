@@ -526,11 +526,22 @@ const MOCK_QUESTIONS = {
  * server's "finish with a plan or questions" nudge (#199). */
 const MOCK_PROSE_MATCH = /\banswer in prose\b/i;
 
+/** The first model the `subagent` tool says runs on a device, or null. */
+function mockDeviceModel(tools: readonly OpenAiTool[]): string | null {
+  const tool = tools.find((t) => t.function.name === "subagent");
+  const model = (tool?.function.parameters as { properties?: { model?: { description?: string } } } | undefined)?.properties?.model;
+  const data = /Where each runs, as data: (\{.*\})$/m.exec(model?.description ?? "")?.[1];
+  if (!data) return null;
+  const where = JSON.parse(data) as Record<string, string>;
+  return Object.keys(where).find((ref) => where[ref].startsWith("on the device ")) ?? null;
+}
+
 const MOCK_TOOL_TRIGGERS: {
   match: RegExp;
   name: string;
-  /** Fixed arguments, or arguments built from the prompt. */
-  args: Record<string, unknown> | ((prompt: string) => Record<string, unknown>);
+  /** Fixed arguments, or arguments built from the prompt (and the tools
+   * offered, for an argument whose choices the tool itself lists). */
+  args: Record<string, unknown> | ((prompt: string, tools: readonly OpenAiTool[]) => Record<string, unknown>);
   /** Fires only when this holds for the tools offered, as well as `match`. */
   when?: (tools: ReadonlySet<string>) => boolean;
 }[] = [
@@ -551,12 +562,16 @@ const MOCK_TOOL_TRIGGERS: {
   // same triggers: "Use a sub-agent: write a file called notes" has the child
   // write a file, and ask first in manual mode. Before the builtins below,
   // which that task text would otherwise fire in the *parent*.
+  // "…sub-agent on a device: …" also picks the `model` the tool lists as
+  // running on a device, read from its own "Where each runs" data (#371), as
+  // a real model choosing by those labels would.
   {
     match: /\bsub-?agents?\b|\bdelegate\b/i,
     name: "subagent",
-    args: (prompt) => {
+    args: (prompt, tools) => {
       const task = prompt.includes(":") ? prompt.slice(prompt.indexOf(":") + 1).trim() : "";
-      return { description: "Mock sub-task", prompt: task || "Say hello." };
+      const onDevice = /\bsub-?agent on a device\b/i.test(prompt) ? mockDeviceModel(tools) : null;
+      return { description: "Mock sub-task", prompt: task || "Say hello.", ...(onDevice ? { model: onDevice } : {}) };
     },
   },
   // Loading a skill (skills/session.ts): "use the debug skill". Before the
@@ -805,7 +820,7 @@ async function* mockStream(
             // "questions" — which would otherwise ask the same ones again.
             if (planning && prompt.startsWith(QUESTIONS_ANSWERED_PREFIX)) return planningFinish();
             const t = MOCK_TOOL_TRIGGERS.find((x) => toolNames.has(x.name) && x.match.test(prompt) && (x.when?.(toolNames) ?? true));
-            return t ? [{ name: t.name, args: typeof t.args === "function" ? t.args(prompt) : t.args }] : planningFinish();
+            return t ? [{ name: t.name, args: typeof t.args === "function" ? t.args(prompt, options.tools ?? []) : t.args }] : planningFinish();
           })();
 
   // A prompt that takes long enough to still be running when the next one

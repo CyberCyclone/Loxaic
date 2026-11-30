@@ -303,9 +303,11 @@ export const SUBAGENT_TOOL_NAME = "subagent";
 export function subagentTool(models?: readonly string[], labels?: Readonly<Record<string, string>> | null): ToolDef {
   const choice = models && models.length > 1 ? models : null;
   // Where each model runs (#371) — the host, a person's device, a provider —
-  // so the parent can tell two copies of one model apart. Absent for a list
-  // frozen before labels existed: its description must stay as it was.
-  const where = choice && labels ? choice.filter((m) => labels[m]).map((m) => `- ${m} — ${labels[m]}`) : [];
+  // so the parent can tell two copies of one model apart. A JSON object, not
+  // prose lines: a device's name is chosen by whoever owns it, so it is shown
+  // as quoted data. Absent for a list frozen before labels existed: its
+  // description must stay as it was.
+  const where = choice && labels ? Object.fromEntries(choice.filter((m) => labels[m]).map((m) => [m, labels[m]])) : {};
   return {
     name: SUBAGENT_TOOL_NAME,
     description:
@@ -329,7 +331,7 @@ export function subagentTool(models?: readonly string[], labels?: Readonly<Recor
                 enum: [...choice],
                 description:
                   "The model to run it on. Omit to use the model you are running on." +
-                  (where.length > 0 ? `\nWhere each runs:\n${where.join("\n")}` : ""),
+                  (Object.keys(where).length > 0 ? `\nWhere each runs, as data: ${JSON.stringify(where)}` : ""),
               },
             }
           : {}),

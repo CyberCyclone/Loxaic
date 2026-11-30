@@ -2,15 +2,16 @@ import { and, db, eq, isNull } from "@loxaic/db";
 import { conversations, userPrefs } from "@loxaic/db/schema";
 import {
   DEFAULT_SUBAGENT_MODEL_MODE,
+  formatModelRef,
   isSubAgentModelMode,
+  parseModelRef,
   type SubAgentModelMode,
   type SubAgentStatus,
 } from "@loxaic/types";
-import { formatModelRef } from "@loxaic/types";
 import { selfHost } from "../../cluster.ts";
-import { canUseDevice } from "../../devices/policy.ts";
+import { canUseDevice, cleanLabel } from "../../devices/policy.ts";
 import { liveNode } from "../../devices/registry.ts";
-import { listDeviceRecords, type DeviceRecord } from "../../devices/store.ts";
+import { readDeviceRecords, type DeviceRecord } from "../../devices/store.ts";
 import { cachedProviderModels } from "../../inference/models.ts";
 import { listEnabledProviders, resolveModelRef } from "../../inference/providers.ts";
 import { listServableModels } from "../../llama/catalog.ts";
@@ -94,6 +95,13 @@ export interface SubagentOffer {
  * offered to this conversation's sub-agents. The parent's own model always
  * is (it is the default when `model` is omitted), whatever the list says.
  *
+ * Labels say where, never whose: the same frozen list is read by everyone who
+ * sends into the conversation, and a device's name is its owner's own text, so
+ * it is cleaned and quoted (packages/agent `subagentTool`) and no person's name
+ * is in it. Each sender is offered only the devices they may use now
+ * (`canUseDevice`, read past the cache): someone else's private device in a
+ * conversation they share is not theirs to see, let alone pick.
+ *
  * Null when there is nothing to choose between, which leaves the argument off
  * the tool entirely.
  */
@@ -106,21 +114,24 @@ export async function offeredSubagentModels(input: {
     where: eq(conversations.id, input.conversationId),
     columns: { subagentModels: true, subagentModelLabels: true },
   });
-  if (Array.isArray(row?.subagentModels)) return usableOffer(row.subagentModels, row.subagentModelLabels);
+  // Fresh: an unshare or an admin's switch must count now, not in a few
+  // seconds when the listing cache turns over.
+  const records = await readDeviceRecords().catch((): DeviceRecord[] => []);
+  if (Array.isArray(row?.subagentModels)) {
+    return usableOffer(row.subagentModels, row.subagentModelLabels, input.userId, records);
+  }
 
   const offer = new Map<string, string>();
   const add = (ref: string, label: string) => {
     if (offer.size < MAX_OFFERED_MODELS && !offer.has(ref)) offer.set(ref, label);
   };
   const actor = { userId: input.userId };
-  const hostLabel = `on ${(await selfHost().catch(() => null))?.name ?? "the server"}`;
-  const devicesSeen = (await listDeviceRecords().catch(() => [])).filter(
-    (d) => canUseDevice(d, input.userId) && liveNode(d.id) !== null,
-  );
+  const hostLabel = `on the server ${cleanLabel((await selfHost().catch(() => null))?.name, LABEL_NAME_MAX) ?? ""}`.trim();
+  const devicesSeen = records.filter((d) => canUseDevice(d, input.userId) && liveNode(d.id) !== null);
   // Own devices first, then shared ones.
   devicesSeen.sort((a, b) => Number(b.userId === input.userId) - Number(a.userId === input.userId));
-  const deviceLabel = (d: DeviceRecord) =>
-    d.userId === input.userId ? `on your device ${d.name}` : `on ${d.ownerName}'s device ${d.name}`;
+  const deviceLabel = (d: DeviceRecord) => `on the device ${cleanLabel(d.name, LABEL_NAME_MAX) ?? "with no name"}`;
+  const providerLabel = (name: string) => `with the provider ${cleanLabel(name, LABEL_NAME_MAX) ?? "with no name"}`;
   const providers = (await listEnabledProviders().catch(() => [])).filter((p) => p.kind === "row");
 
   /** Where a reference runs, or null when it is not one to offer now. */
@@ -135,7 +146,7 @@ export async function offeredSubagentModels(input: {
       const device = devicesSeen.find((d) => d.id === resolved.provider.deviceId);
       return device && liveNode(device.id)?.models.some((m) => m.id === resolved.upstreamModel) ? deviceLabel(device) : null;
     }
-    return `with ${resolved.provider.name}`;
+    return providerLabel(resolved.provider.name);
   };
 
   const prefs = await db.query.userPrefs.findFirst({
@@ -152,7 +163,7 @@ export async function offeredSubagentModels(input: {
   }
   for (const p of providers) {
     const ids = p.modelAllowlist ?? (cachedProviderModels(p.id) ?? []).map((m) => m.upstream_id);
-    for (const id of ids) add(formatModelRef(p.slug, id), `with ${p.name}`);
+    for (const id of ids) add(formatModelRef(p.slug, id), providerLabel(p.name));
   }
 
   const list = [...offer.keys()].sort();
@@ -169,12 +180,26 @@ export async function offeredSubagentModels(input: {
     columns: { subagentModels: true, subagentModelLabels: true },
   });
   return Array.isArray(stored?.subagentModels)
-    ? usableOffer(stored.subagentModels, stored.subagentModelLabels)
-    : usableOffer(list, labels);
+    ? usableOffer(stored.subagentModels, stored.subagentModelLabels, input.userId, records)
+    : usableOffer(list, labels, input.userId, records);
 }
 
-function usableOffer(raw: unknown[], rawLabels: unknown): SubagentOffer | null {
-  const models = raw.filter((v): v is string => typeof v === "string" && v.length > 0);
+/** How long a name in a label may be. */
+const LABEL_NAME_MAX = 64;
+
+/**
+ * The frozen offer as `userId` may see it: without any device they may not
+ * use (someone else's private one in a shared conversation, or one since
+ * unshared or switched off). Everything else is as frozen.
+ */
+function usableOffer(raw: unknown[], rawLabels: unknown, userId: string, records: readonly DeviceRecord[]): SubagentOffer | null {
+  const bySlug = new Map(records.map((d) => [d.slug, d]));
+  const models = raw.filter((v): v is string => {
+    if (typeof v !== "string" || v.length === 0) return false;
+    const { providerSlug } = parseModelRef(v);
+    const device = providerSlug === null ? undefined : bySlug.get(providerSlug);
+    return device === undefined || canUseDevice(device, userId);
+  });
   if (models.length <= 1) return null;
   const labels: Record<string, string> = {};
   if (rawLabels !== null && typeof rawLabels === "object" && !Array.isArray(rawLabels)) {

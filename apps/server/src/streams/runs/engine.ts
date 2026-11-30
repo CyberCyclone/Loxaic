@@ -2106,7 +2106,7 @@ const SUBAGENT_NOT_RUN = "This sub-agent was not started.";
  */
 async function runSubagentGroup(input: {
   calls: { index: number; call: ToolCall }[];
-  subagents: { policy: SubagentModelPolicy; offered: string[] | null; labels: Record<string, string> | null; routine: boolean };
+  subagents: { policy: SubagentModelPolicy; offered: string[] | null; routine: boolean };
   parentModel: string;
   slot: RunSlot;
   parent: SubagentParent;

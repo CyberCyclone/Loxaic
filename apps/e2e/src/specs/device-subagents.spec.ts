@@ -1,10 +1,12 @@
 /**
  * Devices as model providers (#371): a sub-agent on another machine.
  *
- * The parent runs on the host's model; its sub-agents run on the model a
- * member's own device offers (their "one model I choose" setting). The child's
- * record says it ran on the device's model. With the device gone, the child
- * cannot start — the parent is told why, and finishes without it.
+ * The parent runs on the host's model. Left to choose (the default), it is
+ * offered the device's model, labelled as running on a device, and picks it by
+ * that label; with the member's "one model I choose" set to it, every child
+ * runs there. The child's record says it ran on the device's model. With the
+ * device gone, the child cannot start — the parent is told why, and finishes
+ * without it.
  */
 import { apiToken, provisionAdmin, provisionUser, uniqueCreds } from '../helpers/auth.ts';
 import { shot } from '../helpers/screenshot.ts';
@@ -39,17 +41,31 @@ describe('sub-agents on a device’s model (#371)', () => {
     });
     const [device] = await myDevices(member);
     ref = `${device.slug}::${MODEL}`;
-    // The parent stays on the host's model; its sub-agents go to the device.
-    await patchPrefs(member, { subagentModelMode: 'fixed', subagentModel: ref });
+    await patchPrefs(member, { subagentModelMode: 'choose' });
   });
 
   after(async () => {
     await node?.stop();
   });
 
-  it("runs a sub-agent on the device's model while the parent stays on the host", async function () {
+  it("offers the parent the device's model, labelled as on a device, and runs the child there when it picks it", async function () {
     this.timeout(3 * 60_000);
     await signIn(member);
+    await goToSurface('agent');
+    await startNewAgentRun();
+    await tap('agent.mode.auto');
+    // The mock picks the model the tool's own labels say runs on a device.
+    const convId = await sendInNewRun(member, 'Use a sub-agent on a device: say which model you are');
+    const [child] = await waitForSubAgents(member, convId, 1);
+    expect(child.model).toBe(ref);
+    await waitForRunDone(member, convId, 60_000);
+    await shot('device-subagent-chosen');
+  });
+
+  it("runs a sub-agent on the device's model while the parent stays on the host", async function () {
+    this.timeout(3 * 60_000);
+    // The parent stays on the host's model; its sub-agents go to the device.
+    await patchPrefs(member, { subagentModelMode: 'fixed', subagentModel: ref });
     await goToSurface('agent');
     await startNewAgentRun();
     await tap('agent.mode.auto');
