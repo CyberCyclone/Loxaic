@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import Fastify, { type FastifyInstance } from "fastify";
 import { NODE_CALLER_HEADER, nodeCallerAuthorizer } from "../../auth/middleware";
 import { adminLocalModelRoutes } from "../../routes/admin-local-models.ts";
-import { createNodeService } from "../service.ts";
+import { createNodeService, deviceRuntimeLine, toNodeFailure } from "../service.ts";
+import { RouterUnavailableError } from "../../llama/router.ts";
 
 /**
  * The node's dispatcher over the real local-model routes and the real
@@ -39,6 +40,22 @@ describe("the node's admin routes", () => {
       headers: { [NODE_CALLER_HEADER]: secret },
     });
     expect(right.statusCode).toBe(200);
+  });
+});
+
+describe("a device whose llama.cpp is not running", () => {
+  it("tells the host why in its owner's terms, with a code, not the server's admin sentence", () => {
+    const failure = toNodeFailure(new RouterUnavailableError(), new AbortController().signal);
+    expect(failure.code).toBe("runtime_down");
+    expect(failure.message).not.toMatch(/admin|Host models/);
+  });
+
+  it("says the runtime's own recorded reason, or that it is still starting", () => {
+    expect(deviceRuntimeLine({ state: "error", reason: "This build of llama.cpp could not be run on this machine: Command failed." })).toBe(
+      "its llama.cpp isn't running (This build of llama.cpp could not be run on this machine: Command failed).",
+    );
+    expect(deviceRuntimeLine({ state: "starting", reason: null })).toBe("its llama.cpp is still starting. Try again in a moment.");
+    expect(deviceRuntimeLine({ state: "stopped", reason: null })).toBe("its llama.cpp isn't running.");
   });
 });
 

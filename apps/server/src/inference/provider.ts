@@ -8,7 +8,7 @@ import { redactSecrets } from "./provider-secrets.ts";
 import { ModelRefError, resolveModelRef, type ResolvedProvider } from "./providers.ts";
 import { deviceStream } from "./device-provider.ts";
 import { routerModelName } from "../llama/preset.ts";
-import { lostDeviceFor, modelLoadFailureReason, routerEndpoint, routerUnavailableReason } from "../llama/router.ts";
+import { lostDeviceFor, modelLoadFailureReason, routerEndpoint, RouterUnavailableError } from "../llama/router.ts";
 import { listServableModels } from "../llama/catalog.ts";
 import { afterDiscard, discardFailed, discardLostModel, ensureRoom, trackRequest } from "../llama/room.ts";
 import { describeLoadFailure, isLoadFailure } from "../llama/load-failure.ts";
@@ -272,7 +272,7 @@ export async function* streamCompletion(
   // No router right now (not installed yet, still starting, turned off): say
   // so, rather than letting the request fail as "connection refused" against
   // an address nobody configured.
-  if (provider.isDefault && !routerEndpoint()) throw new Error(routerUnavailableReason());
+  if (provider.isDefault && !routerEndpoint()) throw new RouterUnavailableError();
   // The built-in backend is the router, which knows a model by its router name
   // rather than its id (see routerModelName). An added provider gets the id it
   // listed, untouched.

@@ -164,6 +164,8 @@ export function deviceError(err: unknown, provider: ResolvedProvider, signal?: A
       case "aborted":
         if (signal?.aborted) return Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
         return new Error(`"${provider.name}" stopped the reply on its side.`);
+      case "runtime_down":
+        return new Error(`"${provider.name}" can't run models right now: ${err.message} Restart it from Settings › Devices › Manage models.`);
       case "busy":
         return new Error(`"${provider.name}" is busy answering other requests. Try again shortly.`);
       default:

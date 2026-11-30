@@ -276,6 +276,16 @@ describe("a device's model through the host", () => {
     expect(err?.message).toMatch(/stopped the reply on its side/);
   });
 
+  it("says a device whose llama.cpp is down is the device's to fix, naming it", async () => {
+    answer = (call, socket) => {
+      socket.send(JSON.stringify({ type: "result", id: call.id, ok: false, error: "its llama.cpp isn't running (it would not start).", code: "runtime_down" }));
+    };
+    const err = await collect(streamCompletion(ref, msgs, { userId: OWNER })).then(() => null, (e: unknown) => e as Error);
+    expect(err?.message).toBe(
+      "\"Owner Laptop\" can't run models right now: its llama.cpp isn't running (it would not start). Restart it from Settings › Devices › Manage models.",
+    );
+  });
+
   it("says a device out of memory is the device's, not the host's pinned models", async () => {
     answer = (call, socket) => {
       socket.send(JSON.stringify({ type: "result", id: call.id, ok: false, error: "Pinned models leave no room.", code: "no_room" }));

@@ -113,7 +113,9 @@ export type NodeErrorCode =
   /** The call was cancelled. */
   | "aborted"
   /** The node refused the call's shape or its target. */
-  | "refused";
+  | "refused"
+  /** The device's own llama.cpp is not running; the message says why. */
+  | "runtime_down";
 
 export type NodeResultMessage =
   | { type: "result"; id: string; ok: true; value?: unknown }
