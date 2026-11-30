@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { DeviceView } from '@loxaic/api-client';
-import { ago, deviceStatus, orderDevices, sharingLine } from './devices';
+import { ago, deviceStatus, nodeStatusLine, orderDevices, sharingLine } from './devices';
+import type { DeviceNodeState } from './endpoint';
 
 const NOW = Date.parse('2026-11-29T12:00:00Z');
 
@@ -65,5 +66,46 @@ describe('orderDevices', () => {
       device({ id: 'c', name: 'Beta', online: true }),
     ];
     expect(orderDevices(list).map((d) => d.id)).toEqual(['c', 'a', 'b']);
+  });
+});
+
+describe('nodeStatusLine', () => {
+  const node = (over: Partial<DeviceNodeState> = {}): DeviceNodeState => ({
+    state: 'online',
+    reason: null,
+    disabled: false,
+    available: true,
+    enabled: true,
+    ...over,
+  });
+
+  it('says it is off before anything about its state', () => {
+    expect(nodeStatusLine(node({ enabled: false, state: 'offline', reason: 'off' }))).toMatch(/^Off\./);
+  });
+
+  it("puts an admin's switch above a connection", () => {
+    expect(nodeStatusLine(node({ disabled: true }))).toMatch(/Switched off by an admin/);
+    expect(nodeStatusLine(node({ disabled: true, state: 'connecting' }))).toMatch(/Switched off by an admin/);
+  });
+
+  it("never lets a switch the node last heard hide that the server has since refused it", () => {
+    expect(nodeStatusLine(node({ disabled: true, state: 'unauthorized' }))).toMatch(/Sign out and in again/);
+    expect(nodeStatusLine(node({ disabled: true, state: 'refused', reason: 'Another copy of this device connected.' }))).toBe(
+      'Another copy of this device connected.',
+    );
+    expect(nodeStatusLine(node({ disabled: true, state: 'offline', reason: 'not signed in' }))).toBe('Starts once you are signed in.');
+  });
+
+  it('reads each state', () => {
+    expect(nodeStatusLine(node())).toBe('Connected. Its models are in your model picker.');
+    expect(nodeStatusLine(node({ state: 'starting' }))).toBe('Starting…');
+    expect(nodeStatusLine(node({ state: 'connecting', reason: 'exited with code 1; restarting in 2s' }))).toBe(
+      'Reconnecting (exited with code 1; restarting in 2s)…',
+    );
+    expect(nodeStatusLine(node({ state: 'refused', reason: 'Update Loxaic on this device to share its models.' }))).toBe(
+      'Update Loxaic on this device to share its models.',
+    );
+    expect(nodeStatusLine(node({ state: 'unauthorized' }))).toMatch(/Sign out and in again/);
+    expect(nodeStatusLine(node({ state: 'offline', reason: 'not signed in' }))).toBe('Starts once you are signed in.');
   });
 });

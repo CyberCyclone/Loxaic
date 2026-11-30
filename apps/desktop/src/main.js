@@ -40,6 +40,7 @@ async function runGui() {
   const { startStack } = await import("./supervisor/index.js");
   const { defaultDataDir, resolveRuntimePaths, tsnetProxyPath } = await import("./supervisor/paths.js");
   const { startExecutor } = await import("./supervisor/executor.js");
+  const { nodeAvailable, nodeWanted, startNode } = await import("./supervisor/node.js");
   const { startTsnet } = await import("./supervisor/tsnet.js");
   const { addRoot, loadOrCreateExecutorId, loadRoots, removeRoot, rootsPath } = await import("./supervisor/executor-store.js");
   const { readSecrets, updateSecrets } = await import("./supervisor/secrets.js");
@@ -597,6 +598,7 @@ async function runGui() {
     mainWindow?.webContents.send("loxaic:stackState", stackState());
     // The executor follows the API URL, so any stack change is its cue.
     void syncExecutor();
+    void syncNode();
   }
 
   // ── Local executor ──────────────────────────────────────
@@ -712,6 +714,117 @@ async function runGui() {
     return executorSync;
   }
 
+  // ── Device node (#371) ──────────────────────────────────
+  // This machine's own models, offered to the host it is a client of. Runs
+  // only in client mode, with "Run models on this device" on, while signed in
+  // and with a host to reach. It owns this install's embedded Postgres while
+  // it runs, so applyConfig stops it before any stack starts.
+  let node = null;
+  let nodeSpawnedFor = null;
+  let nodeState = { state: "offline", reason: "off", disabled: false };
+  let nodeSync = Promise.resolve();
+  // A mode switch, detach or quit under way: syncNode starts nothing until it
+  // is over (it owns the embedded Postgres they are about to hand on).
+  let nodeSuspended = false;
+  // Syncs queued or running, so a quit waits for a node still starting.
+  let nodeSyncsPending = 0;
+
+  function nodeEntry() {
+    return path.join(resolveRuntimePaths().serverDir, "dist/node.js");
+  }
+
+  function nodeStateView() {
+    const config = loadConfig(dataDir());
+    return {
+      ...nodeState,
+      // Only a client, and only of the host it is set up for: a launch
+      // pointed elsewhere offers no switch that would snap back.
+      available: nodeAvailable({ instanceMode, config, apiBaseUrl, apiClient }),
+      enabled: config?.mode === "client" && config.client?.runModels === true,
+    };
+  }
+
+  function pushNodeState() {
+    mainWindow?.webContents.send("loxaic:nodeState", nodeStateView());
+  }
+
+  async function stopNode() {
+    if (!node) return;
+    const previous = node;
+    node = null;
+    nodeSpawnedFor = null;
+    await previous.stop().catch(() => undefined);
+  }
+
+  /** Stop the node and start none until `resumeNode`: in the chain, so a
+   * sync queued meanwhile cannot start one on a database being handed on. */
+  function suspendNode() {
+    nodeSuspended = true;
+    nodeSync = nodeSync.then(stopNode);
+    return nodeSync;
+  }
+
+  function resumeNode() {
+    nodeSuspended = false;
+    return syncNode();
+  }
+
+  /** Bring the node in line with the config, the session and the API URL.
+   * Serialised, like syncExecutor, so no two can run at once. */
+  function syncNode() {
+    nodeSyncsPending++;
+    nodeSync = nodeSync.then(async () => {
+      const config = loadConfig(dataDir());
+      const verdict = nodeWanted({ suspended: nodeSuspended, instanceMode, config, apiBaseUrl, apiClient, sessionToken });
+      const wanted = verdict.wanted;
+      if (
+        node &&
+        wanted &&
+        nodeSpawnedFor &&
+        nodeSpawnedFor.token === sessionToken &&
+        nodeSpawnedFor.apiBaseUrl === apiBaseUrl
+      ) {
+        return;
+      }
+      await stopNode();
+      if (!wanted) {
+        nodeState = { state: "offline", reason: verdict.reason, disabled: false };
+        pushNodeState();
+        return;
+      }
+      const entry = nodeEntry();
+      if (!existsSync(entry)) {
+        nodeState = { state: "unavailable", reason: `no node payload at ${entry}`, disabled: false };
+        pushNodeState();
+        return;
+      }
+      const identity = executorIdentity();
+      nodeSpawnedFor = { token: sessionToken, apiBaseUrl };
+      node = await startNode({
+        dataDir: dataDir(),
+        entry,
+        cwd: resolveRuntimePaths().serverDir,
+        migrationsDir: resolveRuntimePaths().migrationsDir,
+        apiBaseUrl,
+        instanceId: identity.executorId,
+        name: identity.name,
+        token: sessionToken,
+        log: (line) => { console.log(`[loxaic] ${line}`); },
+        onState: (state) => {
+          nodeState = state;
+          pushNodeState();
+        },
+      });
+    }).catch((err) => {
+      console.log(`[loxaic] [node] sync failed: ${err?.message ?? String(err)}`);
+      nodeState = { state: "offline", reason: "could not start this device's models", disabled: false };
+      pushNodeState();
+    }).finally(() => {
+      nodeSyncsPending--;
+    });
+    return nodeSync;
+  }
+
   /**
    * Tears the current stack down and brings up whatever `config` asks for,
    * then tells the renderer where to point.
@@ -722,6 +835,11 @@ async function runGui() {
    * restart — `endpoint.ts` re-resolves on the event.
    */
   async function applyConfig(config) {
+    // First: the node holds this install's embedded Postgres, which a Solo or
+    // Host stack is about to start on the same data directory. Suspended in
+    // the chain, so a node that was starting is stopped too and none starts
+    // until the new mode is up (resumed below, success or not).
+    await suspendNode();
     const previous = stack;
     stack = null;
     apiBaseUrl = null;
@@ -751,9 +869,12 @@ async function runGui() {
       // on onboarding with no reason attached and the "install Docker"
       // message lost.
       startupError = err instanceof Error ? err.message : String(err);
+      nodeSuspended = false;
       pushStackState();
       throw err;
     }
+    // The new mode is up: the node may follow it (pushStackState syncs it).
+    nodeSuspended = false;
     pushStackState();
     return stackState();
   }
@@ -902,6 +1023,8 @@ async function runGui() {
     // onboarding. Deliberately does NOT delete the data directory — a Host
     // that detaches keeps its own database.
     ipcMain.handle("loxaic:detach", async () => {
+      // Leaving the host ends this machine's offer to it.
+      await suspendNode();
       const previous = stack;
       stack = null;
       apiBaseUrl = null;
@@ -915,6 +1038,8 @@ async function runGui() {
       // keeping a stale id would let this machine claim a host row in a
       // cluster it has left.
       rmSync(configPath(dataDir()), { force: true });
+      // With no config, nothing is wanted; this only lifts the suspension.
+      void resumeNode();
       pushStackState();
       return stackState();
     });
@@ -925,7 +1050,23 @@ async function runGui() {
     ipcMain.handle("loxaic:executor.setSession", async (_event, token) => {
       sessionToken = typeof token === "string" && token.trim() ? token.trim() : null;
       await syncExecutor();
+      // The node follows the same session: a sign-out stops it (#371).
+      void syncNode();
       return executorStateView();
+    });
+
+    ipcMain.handle("loxaic:node.getState", () => nodeStateView());
+
+    // A boolean, and only for a client: nothing here takes a path or a URL.
+    ipcMain.handle("loxaic:node.setEnabled", async (_event, enabled) => {
+      const config = loadConfig(dataDir());
+      if (config?.mode !== "client") return nodeStateView();
+      const next = { ...config, client: { ...config.client } };
+      if (enabled === true) next.client.runModels = true;
+      else delete next.client.runModels;
+      saveConfig(dataDir(), next);
+      await syncNode();
+      return nodeStateView();
     });
 
     ipcMain.handle("loxaic:executor.getState", () => executorStateView());
@@ -1127,6 +1268,9 @@ async function runGui() {
   function shutdownChildren() {
     const stops = [];
     if (executor) stops.push(executor.stop().catch(() => undefined));
+    // The node stops its router and then its own embedded Postgres; one
+    // still starting is waited for and stopped too, and none starts after.
+    stops.push(suspendNode());
     if (stack) stops.push(stack.stop());
     stops.push(stopTsnet());
     return Promise.all(stops);
@@ -1138,7 +1282,7 @@ async function runGui() {
     // itself. Both must be allowed to proceed: preventing this one is how an
     // update gets installed into a process that then refuses to exit.
     if (quitting) return;
-    if (!stack && !executor && !tsnet) return;
+    if (!stack && !executor && !tsnet && !node && nodeSyncsPending === 0) return;
     event.preventDefault();
     quitting = true;
     shutdownChildren().finally(() => { app.exit(0); });

@@ -12,10 +12,11 @@ import { MainHeader } from '@/components/shell/MainHeader';
 import { useShell } from '@/components/shell/AppShell';
 import { WarningConfirmModal } from '@/components/sandbox/WarningConfirmModal';
 import { useDevices } from '@/hooks/useDevices';
+import { useDeviceNode } from '@/hooks/useDeviceNode';
 import { useSession } from '@/lib/session';
 import { useServerReachable } from '@/lib/connection';
 import { TRUNCATE_TEXT } from '@/lib/truncate';
-import { deviceStatus, orderDevices, SHARE_WARNING, sharingLine } from '@/lib/devices';
+import { deviceStatus, nodeStatusLine, orderDevices, SHARE_WARNING, sharingLine } from '@/lib/devices';
 import type { DeviceView } from '@loxaic/api-client';
 
 /**
@@ -32,7 +33,38 @@ export default function DevicesScreen() {
   const reachable = useServerReachable();
   const { mine, all, loading, loadError, adminLoadError, busy, refresh, share, forget, adminSet } = useDevices(token, isAdmin);
   const [confirmShare, setConfirmShare] = useState<DeviceView | null>(null);
+  // On the desktop, connected to a server as a client: this machine can run
+  // models of its own and offer them here.
+  const { node, setEnabled } = useDeviceNode();
   const now = Date.now();
+
+  // Above the list and whatever happened to it: switching this machine's own
+  // node off is a local action, which a server that is down must not hide.
+  const thisDevice = node?.available ? (
+    <Box className="px-4 pt-4">
+      <VStack space="sm" className="rounded-lg border border-border bg-card p-3">
+        <Text size="sm" className="font-medium text-foreground">
+          This device
+        </Text>
+        <HStack space="sm" className="items-center">
+          <Switch
+            testID="devices.thisDevice.runModels"
+            value={node.enabled}
+            onValueChange={(on) => { void setEnabled(on); }}
+          />
+          <Text size="sm" className="min-w-0 flex-1 shrink text-foreground">
+            Run models on this device
+          </Text>
+        </HStack>
+        <Text testID="devices.thisDevice.status" size="2xs" className="text-muted-foreground">
+          {nodeStatusLine(node)}
+        </Text>
+        <Text size="2xs" className="text-muted-foreground">
+          Its models are yours to use. Offer them to everyone below once it has connected.
+        </Text>
+      </VStack>
+    </Box>
+  ) : null;
 
   const body = () => {
     if (loading && !mine) {
@@ -193,6 +225,7 @@ export default function DevicesScreen() {
     <VStack className="h-full flex-1">
       <MainHeader title="Devices" onOpenMenu={shell.overlaySidebar ? shell.openSidebar : undefined} />
       <ScrollView testID="devices.scroll" className="flex-1">
+        {thisDevice}
         {body()}
       </ScrollView>
       <WarningConfirmModal

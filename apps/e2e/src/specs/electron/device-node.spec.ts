@@ -1,0 +1,103 @@
+/**
+ * Electron-only: this desktop as a device node (#371).
+ *
+ * The packaged app, connected to this run's server as a client, turns on "Run
+ * models on this device" from Settings › Devices. Its supervisor starts the
+ * node — the packaged dist/node.js on the install's own embedded Postgres —
+ * which connects to the server under the signed-in person's session, and the
+ * server lists the device as theirs and connected. Signing out stops it, and
+ * the server sees the device leave.
+ *
+ * Not in self-contained mode: there the app hosts its own stack, and a node
+ * is only ever a client's.
+ */
+import { browser } from '@wdio/globals';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { SELF_CONTAINED, appDataDir } from '../../../scripts/electron-env.ts';
+import { BASE_URL } from '../../../scripts/standup.ts';
+import { provisionUser, uniqueCreds } from '../../helpers/auth.ts';
+import { shot } from '../../helpers/screenshot.ts';
+import { isSwitchOn, tap, waitForFreshText } from '../../helpers/selectors.ts';
+import { myDevices, openDevices, signIn, signOut } from '../../helpers/app.ts';
+
+interface NodeState {
+  state: string;
+  reason: string | null;
+  enabled: boolean;
+  available: boolean;
+}
+
+async function nodeState(): Promise<NodeState | null> {
+  return browser.execute(async () => {
+    const bridge = (window as unknown as { loxaic?: { node?: { getState: () => Promise<NodeState> } } }).loxaic;
+    return (await bridge?.node?.getState()) ?? null;
+  });
+}
+
+async function waitForNode(check: (s: NodeState) => boolean, timeoutMs = 90_000): Promise<NodeState> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const current = await nodeState();
+    if (current && check(current)) return current;
+    if (Date.now() > deadline) throw new Error(`[e2e] the node never reached the expected state; last: ${JSON.stringify(current)}`);
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+
+const configFile = path.join(appDataDir, 'config.json');
+
+describe('electron: this desktop runs models for its host (#371)', () => {
+  const creds = uniqueCreds();
+  let previousConfig: string | null = null;
+
+  before(async function () {
+    if (SELF_CONTAINED) this.skip();
+    this.timeout(60_000);
+    // The app was pointed here by EXPO_PUBLIC_API_URL, so it is a client of
+    // this run's server; the stored config is what "Run models on this
+    // device" is saved in.
+    previousConfig = existsSync(configFile) ? readFileSync(configFile, 'utf8') : null;
+    writeFileSync(configFile, JSON.stringify({ version: 1, mode: 'client', instanceId: randomUUID(), client: { hostUrl: BASE_URL } }));
+    await provisionUser(creds);
+    await signIn(creds);
+  });
+
+  after(async () => {
+    if (SELF_CONTAINED) return;
+    await browser.execute(async () => {
+      const bridge = (window as unknown as { loxaic?: { node?: { setEnabled: (on: boolean) => Promise<unknown> } } }).loxaic;
+      await bridge?.node?.setEnabled(false);
+    });
+    if (previousConfig === null) rmSync(configFile, { force: true });
+    else writeFileSync(configFile, previousConfig);
+  });
+
+  it('starts the node from Settings › Devices, and the server lists the device as connected', async function () {
+    this.timeout(3 * 60_000);
+    await openDevices();
+    await waitForFreshText('devices.thisDevice.status', 'Off.');
+    expect(await isSwitchOn('devices.thisDevice.runModels')).toBe(false);
+    await tap('devices.thisDevice.runModels');
+
+    await waitForNode((s) => s.state === 'online');
+    await waitForFreshText('devices.thisDevice.status', 'Connected.');
+    const devices = await myDevices(creds);
+    expect(devices).toHaveLength(1);
+    expect(devices[0].online).toBe(true);
+    // And the screen lists it below, as the server does.
+    await waitForFreshText(`devices.row.${devices[0].id}.status`, 'Connected');
+    await shot('device-node-connected');
+  });
+
+  it('stops the node on sign-out, and the server sees the device leave', async function () {
+    this.timeout(2 * 60_000);
+    await signOut();
+    await waitForNode((s) => s.state !== 'online' && s.state !== 'starting' && s.state !== 'connecting', 30_000);
+    await browser.waitUntil(async () => !(await myDevices(creds)).some((d) => d.online), {
+      timeout: 30_000,
+      timeoutMsg: 'the server still lists the device as connected after sign-out',
+    });
+  });
+});

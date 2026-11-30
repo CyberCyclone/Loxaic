@@ -138,6 +138,18 @@ export interface ExecutorState {
   roots: string[];
 }
 
+/** This desktop as a device node (#371), as the main process reports it. */
+export interface DeviceNodeState {
+  state: 'starting' | 'online' | 'connecting' | 'offline' | 'unauthorized' | 'refused' | 'unavailable';
+  reason: string | null;
+  /** An admin switched this device off on the host, as the node last heard. */
+  disabled: boolean;
+  /** Whether this install is a client: only a client can run models for its host. */
+  available: boolean;
+  /** Whether "Run models on this device" is on. */
+  enabled: boolean;
+}
+
 /**
  * The desktop updater as the main process reports it.
  *
@@ -171,6 +183,12 @@ export interface LoxaicBridge {
    * renderer served by Metro can meet an older desktop build. */
   power?: {
     onChange: (cb: (state: 'sleep' | 'wake') => void) => () => void;
+  };
+  /** Absent on a desktop build from before devices could run models. */
+  node?: {
+    getState: () => Promise<DeviceNodeState>;
+    setEnabled: (enabled: boolean) => Promise<DeviceNodeState>;
+    onState: (cb: (state: DeviceNodeState) => void) => () => void;
   };
   executor: {
     setSession: (token: string | null) => Promise<ExecutorState>;
