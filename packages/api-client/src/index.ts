@@ -908,178 +908,201 @@ const json = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-export async function getLocalModels(): Promise<LocalModelsView> {
-  return adminFetch("/v1/admin/local-models");
+/**
+ * Which machine's local models a call manages: the host's own (an admin's
+ * screen), or one of the caller's devices (#371), whose requests the host
+ * forwards to the device for its owner only.
+ */
+export type LocalModelsTarget = { kind: "host" } | { kind: "device"; id: string };
+
+export const HOST_LOCAL_MODELS: LocalModelsTarget = { kind: "host" };
+
+export function localModelsBase(target: LocalModelsTarget): string {
+  return target.kind === "device" ? `/v1/devices/${encodeURIComponent(target.id)}/local-models` : "/v1/admin/local-models";
 }
 
-export async function restartLocalRuntime(): Promise<LocalModelsView> {
-  return adminFetch("/v1/admin/local-models/runtime/restart", { method: "POST" });
+/** Every local-model call, aimed at one machine. */
+export function localModelsApi(target: LocalModelsTarget = HOST_LOCAL_MODELS) {
+  const base = localModelsBase(target);
+  async function getLocalModels(): Promise<LocalModelsView> {
+    return adminFetch(base);
+  }
+
+  async function restartLocalRuntime(): Promise<LocalModelsView> {
+    return adminFetch(`${base}/runtime/restart`, { method: "POST" });
+  }
+
+  async function getRuntimeVersions(query: { page?: number; q?: string } = {}): Promise<RuntimeVersionsView> {
+    const params = new URLSearchParams();
+    if (query.page) params.set("page", String(query.page));
+    if (query.q) params.set("q", query.q);
+    const qs = params.toString();
+    return adminFetch(`${base}/runtime/versions${qs ? `?${qs}` : ""}`);
+  }
+
+  async function downloadRuntimeVersion(tag: string): Promise<LocalModelsView> {
+    return adminFetch(`${base}/runtime/versions/download`, { method: "POST", ...json({ tag }) });
+  }
+
+  async function deleteRuntimeVersion(tag: string): Promise<LocalModelsView> {
+    return adminFetch(`${base}/runtime/versions?tag=${encodeURIComponent(tag)}`, { method: "DELETE" });
+  }
+
+  async function addCustomRuntime(build: {
+    name: string;
+    url: string;
+    sha256?: string | null;
+    backend: CustomRuntimeBackend;
+    cpuAcknowledged?: boolean;
+  }): Promise<LocalModelsView> {
+    return adminFetch(`${base}/runtime/custom`, { method: "POST", ...json(build) });
+  }
+
+  async function retryCustomRuntime(id: string): Promise<LocalModelsView> {
+    return adminFetch(`${base}/runtime/custom/${encodeURIComponent(id)}/download`, { method: "POST" });
+  }
+
+  async function deleteCustomRuntime(id: string): Promise<LocalModelsView> {
+    return adminFetch(`${base}/runtime/custom/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  /** Switch to a downloaded version. Restarts the runtime. */
+  async function selectRuntimeVersion(selection: RuntimeSelection): Promise<LocalModelsView> {
+    return adminFetch(`${base}/runtime/select`, { method: "POST", ...json(selection) });
+  }
+
+  /** Back to the version this Loxaic was tested with. Restarts the runtime. */
+  async function revertRuntimeVersion(): Promise<LocalModelsView> {
+    return adminFetch(`${base}/runtime/revert`, { method: "POST" });
+  }
+
+  async function updateLocalModelsSettings(patch: {
+    backend?: LlamaBackend;
+    cpuAcknowledged?: boolean;
+    devices?: string[] | null;
+    modelsMax?: number;
+    hfToken?: string | null;
+    /** Options for every model, replaced whole; [] clears them. Restarts the
+     * runtime. */
+    extraOptions?: ExtraOption[];
+  }): Promise<LocalModelsView> {
+    return adminFetch(`${base}/settings`, { method: "PATCH", ...json(patch) });
+  }
+
+  /** What the running llama.cpp says it takes (`--help`), or why that is not
+   * known. */
+  async function getLlamaOptions(): Promise<{ options: LlamaOptionInfo[] | null; unavailable: string | null }> {
+    return adminFetch(`${base}/runtime/options`);
+  }
+
+  async function searchHfModels(query: {
+    q?: string;
+    author?: string;
+    sort?: HfSort;
+    vision?: boolean;
+  }): Promise<{ results: HfSearchResult[] }> {
+    const params = new URLSearchParams();
+    if (query.q) params.set("q", query.q);
+    if (query.author) params.set("author", query.author);
+    if (query.sort) params.set("sort", query.sort);
+    if (query.vision) params.set("vision", "1");
+    return adminFetch(`${base}/hf/search?${params.toString()}`);
+  }
+
+  /** A repository's MTP heads alone, at its current revision — what the
+   * settings sheet needs, without the model card the details route fetches. */
+  async function getHfMtpHeads(repo: string): Promise<{ revision: string; mtpHeads: HfMtpHead[] }> {
+    return adminFetch(`${base}/hf/mtp-heads?repo=${encodeURIComponent(repo)}`);
+  }
+
+  async function getHfRepoDetails(repo: string): Promise<HfRepoDetails> {
+    return adminFetch(`${base}/hf/details?repo=${encodeURIComponent(repo)}`);
+  }
+
+  async function downloadLocalModel(input: {
+    repo: string;
+    quant: string;
+    mmproj?: string | null;
+    /** A separate MTP head to download after the model. */
+    mtpHead?: string | null;
+    force?: boolean;
+  }): Promise<LocalModel> {
+    return adminFetch(`${base}/downloads`, { method: "POST", ...json(input) });
+  }
+
+  async function pauseLocalModel(id: string): Promise<LocalModel> {
+    return adminFetch(`${base}/pause`, { method: "POST", ...json({ id }) });
+  }
+
+  async function resumeLocalModel(id: string): Promise<LocalModel> {
+    return adminFetch(`${base}/resume`, { method: "POST", ...json({ id }) });
+  }
+
+  async function cancelLocalModel(id: string): Promise<void> {
+    await adminFetch(`${base}/cancel`, { method: "POST", ...json({ id }) });
+  }
+
+  async function updateLocalModel(
+    id: string,
+    patch: {
+      enabled?: boolean;
+      pinned?: boolean;
+      displayName?: string;
+      loadSettings?: LoadSettings;
+      /** null clears them. */
+      contextStages?: ContextStagesConfig | null;
+      /** Replaced whole; null or [] clears them. */
+      extraOptions?: ExtraOption[] | null;
+    },
+  ): Promise<LocalModel> {
+    return adminFetch(`${base}/model`, { method: "PATCH", ...json({ id, ...patch }) });
+  }
+
+  /** `stages` is each draft stage priced the way it would load. */
+  async function estimateLocalModel(
+    id: string,
+    loadSettings: LoadSettings,
+    contextStages?: ContextStagesConfig | null,
+  ): Promise<{ fit: FitEstimate; stages?: FitEstimate[] }> {
+    return adminFetch(`${base}/estimate`, {
+      method: "POST",
+      ...json({ id, loadSettings, ...(contextStages ? { contextStages } : {}) }),
+    });
+  }
+
+  /** Download a separate MTP head for a model in the list. */
+  async function downloadMtpHead(id: string, path: string): Promise<LocalModel> {
+    return adminFetch(`${base}/model/mtp-head`, { method: "POST", ...json({ id, path }) });
+  }
+
+  /** Remove a model's separate MTP head, stopping its download; MTP goes off
+   * unless the model carries its own head. */
+  async function removeMtpHead(id: string): Promise<LocalModel> {
+    return adminFetch(`${base}/model/mtp-head?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  /** Load a host model now. Answers at once with the model loading; a refusal
+   * (pinned models leave no room) is an error with the reason. */
+  async function loadLocalModel(id: string): Promise<LocalModel> {
+    return adminFetch(`${base}/model/load`, { method: "POST", ...json({ id }) });
+  }
+
+  /** Unload a host model now. Refused while it is kept loaded, loading, or
+   * answering someone. */
+  async function unloadLocalModel(id: string): Promise<LocalModel> {
+    return adminFetch(`${base}/model/unload`, { method: "POST", ...json({ id }) });
+  }
+
+  async function deleteLocalModel(id: string): Promise<void> {
+    await adminFetch(`${base}/model?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+  return { getLocalModels, restartLocalRuntime, getRuntimeVersions, downloadRuntimeVersion, deleteRuntimeVersion, addCustomRuntime, retryCustomRuntime, deleteCustomRuntime, selectRuntimeVersion, revertRuntimeVersion, updateLocalModelsSettings, getLlamaOptions, searchHfModels, getHfMtpHeads, getHfRepoDetails, downloadLocalModel, pauseLocalModel, resumeLocalModel, cancelLocalModel, updateLocalModel, estimateLocalModel, downloadMtpHead, removeMtpHead, loadLocalModel, unloadLocalModel, deleteLocalModel };
 }
 
-export async function getRuntimeVersions(query: { page?: number; q?: string } = {}): Promise<RuntimeVersionsView> {
-  const params = new URLSearchParams();
-  if (query.page) params.set("page", String(query.page));
-  if (query.q) params.set("q", query.q);
-  const qs = params.toString();
-  return adminFetch(`/v1/admin/local-models/runtime/versions${qs ? `?${qs}` : ""}`);
-}
+export type LocalModelsApi = ReturnType<typeof localModelsApi>;
 
-export async function downloadRuntimeVersion(tag: string): Promise<LocalModelsView> {
-  return adminFetch("/v1/admin/local-models/runtime/versions/download", { method: "POST", ...json({ tag }) });
-}
-
-export async function deleteRuntimeVersion(tag: string): Promise<LocalModelsView> {
-  return adminFetch(`/v1/admin/local-models/runtime/versions?tag=${encodeURIComponent(tag)}`, { method: "DELETE" });
-}
-
-export async function addCustomRuntime(build: {
-  name: string;
-  url: string;
-  sha256?: string | null;
-  backend: CustomRuntimeBackend;
-  cpuAcknowledged?: boolean;
-}): Promise<LocalModelsView> {
-  return adminFetch("/v1/admin/local-models/runtime/custom", { method: "POST", ...json(build) });
-}
-
-export async function retryCustomRuntime(id: string): Promise<LocalModelsView> {
-  return adminFetch(`/v1/admin/local-models/runtime/custom/${encodeURIComponent(id)}/download`, { method: "POST" });
-}
-
-export async function deleteCustomRuntime(id: string): Promise<LocalModelsView> {
-  return adminFetch(`/v1/admin/local-models/runtime/custom/${encodeURIComponent(id)}`, { method: "DELETE" });
-}
-
-/** Switch to a downloaded version. Restarts the runtime. */
-export async function selectRuntimeVersion(selection: RuntimeSelection): Promise<LocalModelsView> {
-  return adminFetch("/v1/admin/local-models/runtime/select", { method: "POST", ...json(selection) });
-}
-
-/** Back to the version this Loxaic was tested with. Restarts the runtime. */
-export async function revertRuntimeVersion(): Promise<LocalModelsView> {
-  return adminFetch("/v1/admin/local-models/runtime/revert", { method: "POST" });
-}
-
-export async function updateLocalModelsSettings(patch: {
-  backend?: LlamaBackend;
-  cpuAcknowledged?: boolean;
-  devices?: string[] | null;
-  modelsMax?: number;
-  hfToken?: string | null;
-  /** Options for every model, replaced whole; [] clears them. Restarts the
-   * runtime. */
-  extraOptions?: ExtraOption[];
-}): Promise<LocalModelsView> {
-  return adminFetch("/v1/admin/local-models/settings", { method: "PATCH", ...json(patch) });
-}
-
-/** What the running llama.cpp says it takes (`--help`), or why that is not
- * known. */
-export async function getLlamaOptions(): Promise<{ options: LlamaOptionInfo[] | null; unavailable: string | null }> {
-  return adminFetch("/v1/admin/local-models/runtime/options");
-}
-
-export async function searchHfModels(query: {
-  q?: string;
-  author?: string;
-  sort?: HfSort;
-  vision?: boolean;
-}): Promise<{ results: HfSearchResult[] }> {
-  const params = new URLSearchParams();
-  if (query.q) params.set("q", query.q);
-  if (query.author) params.set("author", query.author);
-  if (query.sort) params.set("sort", query.sort);
-  if (query.vision) params.set("vision", "1");
-  return adminFetch(`/v1/admin/local-models/hf/search?${params.toString()}`);
-}
-
-/** A repository's MTP heads alone, at its current revision — what the
- * settings sheet needs, without the model card the details route fetches. */
-export async function getHfMtpHeads(repo: string): Promise<{ revision: string; mtpHeads: HfMtpHead[] }> {
-  return adminFetch(`/v1/admin/local-models/hf/mtp-heads?repo=${encodeURIComponent(repo)}`);
-}
-
-export async function getHfRepoDetails(repo: string): Promise<HfRepoDetails> {
-  return adminFetch(`/v1/admin/local-models/hf/details?repo=${encodeURIComponent(repo)}`);
-}
-
-export async function downloadLocalModel(input: {
-  repo: string;
-  quant: string;
-  mmproj?: string | null;
-  /** A separate MTP head to download after the model. */
-  mtpHead?: string | null;
-  force?: boolean;
-}): Promise<LocalModel> {
-  return adminFetch("/v1/admin/local-models/downloads", { method: "POST", ...json(input) });
-}
-
-export async function pauseLocalModel(id: string): Promise<LocalModel> {
-  return adminFetch("/v1/admin/local-models/pause", { method: "POST", ...json({ id }) });
-}
-
-export async function resumeLocalModel(id: string): Promise<LocalModel> {
-  return adminFetch("/v1/admin/local-models/resume", { method: "POST", ...json({ id }) });
-}
-
-export async function cancelLocalModel(id: string): Promise<void> {
-  await adminFetch("/v1/admin/local-models/cancel", { method: "POST", ...json({ id }) });
-}
-
-export async function updateLocalModel(
-  id: string,
-  patch: {
-    enabled?: boolean;
-    pinned?: boolean;
-    displayName?: string;
-    loadSettings?: LoadSettings;
-    /** null clears them. */
-    contextStages?: ContextStagesConfig | null;
-    /** Replaced whole; null or [] clears them. */
-    extraOptions?: ExtraOption[] | null;
-  },
-): Promise<LocalModel> {
-  return adminFetch("/v1/admin/local-models/model", { method: "PATCH", ...json({ id, ...patch }) });
-}
-
-/** `stages` is each draft stage priced the way it would load. */
-export async function estimateLocalModel(
-  id: string,
-  loadSettings: LoadSettings,
-  contextStages?: ContextStagesConfig | null,
-): Promise<{ fit: FitEstimate; stages?: FitEstimate[] }> {
-  return adminFetch("/v1/admin/local-models/estimate", {
-    method: "POST",
-    ...json({ id, loadSettings, ...(contextStages ? { contextStages } : {}) }),
-  });
-}
-
-/** Download a separate MTP head for a model in the list. */
-export async function downloadMtpHead(id: string, path: string): Promise<LocalModel> {
-  return adminFetch("/v1/admin/local-models/model/mtp-head", { method: "POST", ...json({ id, path }) });
-}
-
-/** Remove a model's separate MTP head, stopping its download; MTP goes off
- * unless the model carries its own head. */
-export async function removeMtpHead(id: string): Promise<LocalModel> {
-  return adminFetch(`/v1/admin/local-models/model/mtp-head?id=${encodeURIComponent(id)}`, { method: "DELETE" });
-}
-
-/** Load a host model now. Answers at once with the model loading; a refusal
- * (pinned models leave no room) is an error with the reason. */
-export async function loadLocalModel(id: string): Promise<LocalModel> {
-  return adminFetch("/v1/admin/local-models/model/load", { method: "POST", ...json({ id }) });
-}
-
-/** Unload a host model now. Refused while it is kept loaded, loading, or
- * answering someone. */
-export async function unloadLocalModel(id: string): Promise<LocalModel> {
-  return adminFetch("/v1/admin/local-models/model/unload", { method: "POST", ...json({ id }) });
-}
-
-export async function deleteLocalModel(id: string): Promise<void> {
-  await adminFetch(`/v1/admin/local-models/model?id=${encodeURIComponent(id)}`, { method: "DELETE" });
-}
+const hostLocalModels = localModelsApi();
+export const { getLocalModels, restartLocalRuntime, getRuntimeVersions, downloadRuntimeVersion, deleteRuntimeVersion, addCustomRuntime, retryCustomRuntime, deleteCustomRuntime, selectRuntimeVersion, revertRuntimeVersion, updateLocalModelsSettings, getLlamaOptions, searchHfModels, getHfMtpHeads, getHfRepoDetails, downloadLocalModel, pauseLocalModel, resumeLocalModel, cancelLocalModel, updateLocalModel, estimateLocalModel, downloadMtpHead, removeMtpHead, loadLocalModel, unloadLocalModel, deleteLocalModel } = hostLocalModels;
 
 export async function getSandboxSettings(): Promise<SandboxSettings> {
   return adminFetch("/v1/admin/settings/sandbox");

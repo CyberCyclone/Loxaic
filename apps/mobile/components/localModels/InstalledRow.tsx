@@ -14,9 +14,13 @@ import { etaSeconds, formatBytes, formatEta, LOAD_STATE_TEXT, modelLoadState, pr
 import { mtpBadge } from '@/lib/mtp';
 import { useServerReachable } from '@/lib/connection';
 import { TRUNCATE_TEXT } from '@/lib/truncate';
+import { enableFirstNote, pickerStatusText, type PickerAudience } from '@/lib/localModelsTarget';
 
 interface InstalledRowProps {
   model: LocalModel;
+  /** Whose picker an enabled model is in: everyone's on the host or a shared
+   * device, its owner's alone on a device they keep to themselves (#371). */
+  audience: PickerAudience;
   onToggle: (enabled: boolean) => void;
   onPin: (pinned: boolean) => void;
   onLoad: () => void;
@@ -43,7 +47,7 @@ const STATUS_TEXT: Record<LocalModel['status'], string> = {
  * every user's picker; pinning keeps it loaded so it answers without a wait,
  * and stops it being unloaded to make room for another model.
  */
-export function InstalledRow({ model, onToggle, onPin, onLoad, onUnload, onPause, onResume, onCancel, onDelete, onSettings }: InstalledRowProps) {
+export function InstalledRow({ model, audience, onToggle, onPin, onLoad, onUnload, onPause, onResume, onCancel, onDelete, onSettings }: InstalledRowProps) {
   const inProgress = model.status !== 'ready';
   const pct = progressPercent(model);
   // Two samples of the byte count, a poll apart, are what the ETA is made of.
@@ -99,7 +103,7 @@ export function InstalledRow({ model, onToggle, onPin, onLoad, onUnload, onPause
         )}
         {!inProgress && (
           <Text testID={`localModels.status.${model.id}`} size="2xs" className="rounded-full bg-muted px-2 py-0.5 text-muted-foreground">
-            {model.enabled ? 'In everyone’s picker' : 'Not offered to users'}
+            {pickerStatusText(audience, model.enabled)}
           </Text>
         )}
         {!inProgress && model.enabled && (
@@ -149,7 +153,7 @@ export function InstalledRow({ model, onToggle, onPin, onLoad, onUnload, onPause
             <Text size="2xs" className="text-muted-foreground">
               {model.enabled
                 ? 'Answers without waiting for a load, and is never unloaded to make room for another model.'
-                : 'Enable it for everyone first.'}
+                : enableFirstNote(audience)}
             </Text>
           </VStack>
         </HStack>

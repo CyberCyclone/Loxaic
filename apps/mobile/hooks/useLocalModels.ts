@@ -1,35 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  cancelLocalModel,
-  deleteLocalModel,
-  downloadLocalModel,
-  downloadMtpHead,
-  getLocalModels,
-  loadLocalModel,
-  pauseLocalModel,
-  restartLocalRuntime,
-  addCustomRuntime,
-  deleteCustomRuntime,
-  deleteRuntimeVersion,
-  downloadRuntimeVersion,
-  retryCustomRuntime,
-  revertRuntimeVersion,
-  selectRuntimeVersion,
-  type RuntimeSelection,
-  removeMtpHead,
-  resumeLocalModel,
-  unloadLocalModel,
-  updateLocalModel,
-  updateLocalModelsSettings,
-  type ContextStagesConfig,
-  type ExtraOption,
-  type LoadSettings,
-  type LocalModel,
-  type LocalModelsView,
-} from '@loxaic/api-client';
+import { type RuntimeSelection, type ContextStagesConfig, type ExtraOption, type LoadSettings, type LocalModel, type LocalModelsView } from '@loxaic/api-client';
 import { pollIntervalMs } from '@/lib/localModels';
 import { describeRequestError } from '@/lib/connection';
 import { useToastHelper } from './useToastHelper';
+import { useLocalModelsApi } from '@/components/localModels/LocalModelsTarget';
+import type { LocalModelsApi } from '@loxaic/api-client';
 
 /**
  * The Host models screen's one copy of the server's state.
@@ -43,6 +18,7 @@ import { useToastHelper } from './useToastHelper';
  * never calls routes that would 403 them.
  */
 export function useLocalModels(token: string | null) {
+  const api = useLocalModelsApi();
   const [view, setView] = useState<LocalModelsView | null>(null);
   // What the switches showed before an optimistic change, read from here
   // rather than out of a setState updater, which React may not have run yet.
@@ -58,7 +34,7 @@ export function useLocalModels(token: string | null) {
     if (!token) return;
     const mine = ++seq.current;
     try {
-      const next = await getLocalModels();
+      const next = await api.getLocalModels();
       if (mine !== seq.current) return;
       setView(next);
       setError(null);
@@ -66,7 +42,7 @@ export function useLocalModels(token: string | null) {
       if (mine !== seq.current) return;
       setError(err instanceof Error ? err.message : 'Could not load host models');
     }
-  }, [token]);
+  }, [api, token]);
 
   const accept = useCallback((next: LocalModelsView) => {
     seq.current++;
@@ -118,9 +94,9 @@ export function useLocalModels(token: string | null) {
     setView((v) =>
       v ? { ...v, runtime: { ...v.runtime, restart: { phase: 'stopping', cause: 'requested', startedAt: new Date().toISOString() } } } : v,
     );
-    const next = await act(() => restartLocalRuntime());
+    const next = await act(() => api.restartLocalRuntime());
     if (next) accept(next);
-  }, [act, accept]);
+  }, [api, act, accept]);
 
   // ── Which llama.cpp runs ────────────────────────────────
 
@@ -141,71 +117,71 @@ export function useLocalModels(token: string | null) {
     [act, accept],
   );
 
-  const downloadVersion = useCallback((tag: string) => applied(() => downloadRuntimeVersion(tag)), [applied]);
-  const deleteVersion = useCallback((tag: string) => applied(() => deleteRuntimeVersion(tag), `llama.cpp ${tag} removed`), [applied]);
+  const downloadVersion = useCallback((tag: string) => applied(() => api.downloadRuntimeVersion(tag)), [api, applied]);
+  const deleteVersion = useCallback((tag: string) => applied(() => api.deleteRuntimeVersion(tag), `llama.cpp ${tag} removed`), [api, applied]);
   const addCustom = useCallback(
-    (build: Parameters<typeof addCustomRuntime>[0]) => applied(() => addCustomRuntime(build), 'Build added. Downloading…'),
-    [applied],
+    (build: Parameters<LocalModelsApi['addCustomRuntime']>[0]) => applied(() => api.addCustomRuntime(build), 'Build added. Downloading…'),
+    [api, applied],
   );
-  const retryCustom = useCallback((id: string) => applied(() => retryCustomRuntime(id)), [applied]);
-  const deleteCustom = useCallback((id: string) => applied(() => deleteCustomRuntime(id), 'Build removed'), [applied]);
+  const retryCustom = useCallback((id: string) => applied(() => api.retryCustomRuntime(id)), [api, applied]);
+  const deleteCustom = useCallback((id: string) => applied(() => api.deleteCustomRuntime(id), 'Build removed'), [api, applied]);
   const selectVersion = useCallback(
     async (selection: RuntimeSelection) => {
       const before = viewRef.current?.runtime.restart ?? null;
       restartingNow();
-      const ok = await applied(() => selectRuntimeVersion(selection));
+      const ok = await applied(() => api.selectRuntimeVersion(selection));
       // Refused: nothing is restarting, and the card must not go on saying so.
       if (!ok) setView((v) => (v ? { ...v, runtime: { ...v.runtime, restart: before } } : v));
       return ok;
     },
-    [applied, restartingNow],
+    [api, applied, restartingNow],
   );
   const revertVersion = useCallback(async () => {
     const before = viewRef.current?.runtime.restart ?? null;
     restartingNow();
-    const ok = await applied(() => revertRuntimeVersion());
+    const ok = await applied(() => api.revertRuntimeVersion());
     if (!ok) setView((v) => (v ? { ...v, runtime: { ...v.runtime, restart: before } } : v));
     return ok;
-  }, [applied, restartingNow]);
+  }, [api, applied, restartingNow]);
 
   const load = useCallback(
     async (id: string) => {
       optimistic(id, { runtimeStatus: 'loading', loadError: null });
-      await act(() => loadLocalModel(id));
+      await act(() => api.loadLocalModel(id));
     },
-    [act, optimistic],
+    [api, act, optimistic],
   );
 
   const unload = useCallback(
     async (id: string) => {
       const before = viewRef.current?.models.find((m) => m.id === id)?.runtimeStatus ?? null;
       optimistic(id, { runtimeStatus: 'unloaded' });
-      const result = await act(() => unloadLocalModel(id));
+      const result = await act(() => api.unloadLocalModel(id));
       if (result === null) optimistic(id, { runtimeStatus: before });
     },
-    [act, optimistic],
+    [api, act, optimistic],
   );
 
   const updateSettings = useCallback(
-    async (patch: Parameters<typeof updateLocalModelsSettings>[0], onRefused?: (err: unknown) => void) => {
-      const next = await act(() => updateLocalModelsSettings(patch), undefined, onRefused);
+    async (patch: Parameters<LocalModelsApi['updateLocalModelsSettings']>[0], onRefused?: (err: unknown) => void) => {
+      const next = await act(() => api.updateLocalModelsSettings(patch), undefined, onRefused);
       if (next) accept(next);
       return next !== null;
     },
-    [act, accept],
+    [api, act, accept],
   );
 
   const download = useCallback(
-    (input: Parameters<typeof downloadLocalModel>[0]) => act(() => downloadLocalModel(input), 'Download started'),
-    [act],
+    (input: Parameters<LocalModelsApi['downloadLocalModel']>[0]) => act(() => api.downloadLocalModel(input), 'Download started'),
+    [api, act],
   );
 
-  const pause = useCallback((id: string) => act(() => pauseLocalModel(id)), [act]);
-  const resume = useCallback((id: string) => act(() => resumeLocalModel(id)), [act]);
-  const cancel = useCallback((id: string) => act(() => cancelLocalModel(id), 'Download cancelled'), [act]);
-  const remove = useCallback((id: string) => act(() => deleteLocalModel(id), 'Model deleted'), [act]);
-  const downloadHead = useCallback((id: string, path: string) => act(() => downloadMtpHead(id, path), 'MTP head download started'), [act]);
-  const removeHead = useCallback((id: string) => act(() => removeMtpHead(id), 'MTP head removed'), [act]);
+  const pause = useCallback((id: string) => act(() => api.pauseLocalModel(id)), [api, act]);
+  const resume = useCallback((id: string) => act(() => api.resumeLocalModel(id)), [api, act]);
+  const cancel = useCallback((id: string) => act(() => api.cancelLocalModel(id), 'Download cancelled'), [api, act]);
+  const remove = useCallback((id: string) => act(() => api.deleteLocalModel(id), 'Model deleted'), [api, act]);
+  const downloadHead = useCallback((id: string, path: string) => act(() => api.downloadMtpHead(id, path), 'MTP head download started'), [api, act]);
+  const removeHead = useCallback((id: string) => act(() => api.removeMtpHead(id), 'MTP head removed'), [api, act]);
 
   const update = useCallback(
     async (
@@ -246,7 +222,7 @@ export function useLocalModels(token: string | null) {
             : v,
         );
       }
-      const result = await act(() => updateLocalModel(id, patch), undefined, onRefused);
+      const result = await act(() => api.updateLocalModel(id, patch), undefined, onRefused);
       // Saving a loaded model's settings reloads it; say so, since the sheet
       // closes and the row only shows "Loading…".
       if (result?.reloading) showToast(`Saved. Reloading ${result.displayName} with the new settings.`);
@@ -259,7 +235,7 @@ export function useLocalModels(token: string | null) {
       }
       return result;
     },
-    [act, showToast],
+    [api, act, showToast],
   );
 
   return {

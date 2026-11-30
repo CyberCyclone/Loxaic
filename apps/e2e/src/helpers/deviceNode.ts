@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { BASE_URL } from '../../scripts/standup.ts';
+import { BASE_URL, mockHf } from '../../scripts/standup.ts';
 
 const SERVER_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../server');
 const TSX = path.join(SERVER_DIR, 'node_modules/.bin/tsx');
@@ -39,9 +39,15 @@ function nodeDb(args: string[]): void {
   execFileSync(TSX, ['test-fixtures/node-db.ts', ...args], { cwd: SERVER_DIR, env: { ...process.env, DATABASE_URL }, stdio: 'pipe' });
 }
 
-/** Start a node signed in with `token`, offering `models` (bare ids). Resolves
- * once the host has welcomed it. */
-export async function startDeviceNode(opts: { token: string; name: string; models: string[] }): Promise<DeviceNode> {
+/**
+ * Start a node signed in with `token`, offering `models` (bare ids). Resolves
+ * once the host has welcomed it.
+ *
+ * `managed` runs the node's own llama.cpp as the host lane does: the fake
+ * router on a fake 24 GB GPU, with this run's mock HuggingFace — so models can
+ * be downloaded onto it through the host (device-model-admin.spec.ts).
+ */
+export async function startDeviceNode(opts: { token: string; name: string; models: string[]; managed?: boolean }): Promise<DeviceNode> {
   const suffix = `${String(Date.now())}_${Math.random().toString(36).slice(2, 8)}`;
   const dbName = `loxaic_e2e_node_${suffix}`;
   const instanceId = `e2e-node-${suffix}`;
@@ -64,8 +70,16 @@ export async function startDeviceNode(opts: { token: string; name: string; model
       LOXAIC_INSTANCE_ID: instanceId,
       LOXAIC_NODE_NAME: opts.name,
       MOCK_INFERENCE: 'true',
-      LLAMA_MODE: 'off',
       LLAMA_DIR: llamaDir,
+      ...(opts.managed
+        ? {
+            LLAMA_MODE: 'managed',
+            LOXAIC_LLAMA_SERVER_BIN: path.join(SERVER_DIR, 'test-fixtures/fake-llama-server.mjs'),
+            LOXAIC_FAKE_HARDWARE: 'gpu',
+            LOXAIC_FAKE_DEVICES: 'FAKE0: E2E Fake GPU (24576 MiB, 24000 MiB free)',
+            HF_ENDPOINT: mockHf().url,
+          }
+        : { LLAMA_MODE: 'off' }),
       BETTER_AUTH_SECRET: 'e2e-node-secret-not-for-production-0123456789',
       NODE_MODELS_POLL_MS: '500',
     },

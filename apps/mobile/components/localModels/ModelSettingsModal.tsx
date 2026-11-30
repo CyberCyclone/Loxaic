@@ -1,15 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import {
-  estimateLocalModel,
-  getHfMtpHeads,
-  type ContextStagesConfig,
-  type ExtraOption,
-  type FitEstimate,
-  type HfMtpHead,
-  type LoadSettingSpec,
-  type LoadSettings,
-  type LocalModel,
-} from '@loxaic/api-client';
+import { type ContextStagesConfig, type ExtraOption, type FitEstimate, type HfMtpHead, type LoadSettingSpec, type LoadSettings, type LocalModel } from '@loxaic/api-client';
 import {
   Modal,
   ModalBackdrop,
@@ -54,6 +44,7 @@ import {
 import { useServerReachable } from '@/lib/connection';
 import { DisconnectedNote } from '@/components/shell/DisconnectedNote';
 import { TRUNCATE_TEXT } from '@/lib/truncate';
+import { useLocalModelsApi, useTargetOffers } from '@/components/localModels/LocalModelsTarget';
 
 interface ModelSettingsModalProps {
   model: LocalModel | null;
@@ -72,7 +63,8 @@ interface ModelSettingsModalProps {
     patch: {
       loadSettings: LoadSettings;
       displayName: string;
-      contextStages: ContextStagesConfig | null;
+      /** Absent for a device, which takes no context stages (#371). */
+      contextStages?: ContextStagesConfig | null;
       /** Absent when the server predates extra options. */
       extraOptions?: ExtraOption[];
     },
@@ -96,6 +88,8 @@ const ESTIMATE_DEBOUNCE_MS = 400;
  * still fit with what has been chosen.
  */
 export function ModelSettingsModal({ model, live, specs, hostMemory, onClose, onSave, onDownloadHead, onRemoveHead, runtimeVersion = null }: ModelSettingsModalProps) {
+  const api = useLocalModelsApi();
+  const offers = useTargetOffers();
   const [draft, setDraftState] = useState<LoadSettings>({});
   const [text, setText] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -132,11 +126,11 @@ export function ModelSettingsModal({ model, live, specs, hostMemory, onClose, on
     if (!model || !needsHeads) return;
     let cancelled = false;
     setHeadsAnswer(null);
-    getHfMtpHeads(model.repo)
+    api.getHfMtpHeads(model.repo)
       .then((d) => { if (!cancelled) setHeadsAnswer({ id: model.id, heads: d.mtpHeads }); })
       .catch(() => { if (!cancelled) setHeadsAnswer({ id: model.id, heads: 'error' }); });
     return () => { cancelled = true; };
-  }, [model, needsHeads, headsAsk]);
+  }, [api, model, needsHeads, headsAsk]);
 
   useEffect(() => {
     if (!model) return;
@@ -156,7 +150,9 @@ export function ModelSettingsModal({ model, live, specs, hostMemory, onClose, on
   // What the stage editor is judged against.
   const standard = model ? standardCtx(draft, model.meta) : null;
   const stageProblems = model ? stageErrors(stagesDraft, standard, model.meta) : [];
-  const stagesInvalid = stagesDraft.enabled && stageProblems.some((p) => p !== null);
+  // A device's stages (set on the device itself) are neither shown nor sent
+  // from here, so they must not block or price a save either (#371).
+  const stagesInvalid = offers.contextStages && stagesDraft.enabled && stageProblems.some((p) => p !== null);
 
   // The live estimate: debounced, and only the newest answer lands.
   useEffect(() => {
@@ -165,8 +161,8 @@ export function ModelSettingsModal({ model, live, specs, hostMemory, onClose, on
     const timer = setTimeout(() => {
       // The draft stages are priced too, but only once they are sound: an
       // estimate of a stage smaller than standard would be refused.
-      const staged = stagesDraft.enabled && !stagesInvalid && stagesDraft.stages.length > 0 ? configFromDraft(stagesDraft) : null;
-      estimateLocalModel(model.id, draft, staged)
+      const staged = offers.contextStages && stagesDraft.enabled && !stagesInvalid && stagesDraft.stages.length > 0 ? configFromDraft(stagesDraft) : null;
+      api.estimateLocalModel(model.id, draft, staged)
         .then((r) => {
           if (mine !== estimateSeq.current) return;
           setFit(r.fit);
@@ -217,8 +213,9 @@ export function ModelSettingsModal({ model, live, specs, hostMemory, onClose, on
     choose(spec.key, parsed.value);
   };
 
-  // A server from before extra options sends none, and is sent none.
-  const extraSupported = model.extraOptions !== undefined;
+  // A server from before extra options sends none, and is sent none. A device
+  // takes no extra options, nor context stages, from the host (#371).
+  const extraSupported = offers.extraOptions && model.extraOptions !== undefined;
   const extraProblems = withServerProblem(rowProblems(extraRows, llamaOptions.options, model.extraOptions ?? []), extraRows, extraRefusal);
   const extraToSave = rowsToSave(extraRows);
   // New rows need the build's list to be checked against; clearing does not.
@@ -235,7 +232,7 @@ export function ModelSettingsModal({ model, live, specs, hostMemory, onClose, on
         {
           loadSettings: draft,
           displayName: name.trim() || model.displayName,
-          contextStages: configFromDraft(stagesDraft),
+          ...(offers.contextStages ? { contextStages: configFromDraft(stagesDraft) } : {}),
           ...(extraSupported ? { extraOptions: extraToSave } : {}),
         },
         (err) => {
@@ -367,7 +364,7 @@ export function ModelSettingsModal({ model, live, specs, hostMemory, onClose, on
                       {mtpWarning}
                     </Text>
                   )}
-                  {group === 'context' && (
+                  {group === 'context' && offers.contextStages && (
                     <ContextStagesEditor
                       draft={stagesDraft}
                       onChange={setStagesDraft}

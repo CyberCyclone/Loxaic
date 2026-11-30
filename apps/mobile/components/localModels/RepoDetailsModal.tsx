@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Download, Eye, Heart, Lock } from 'lucide-react-native';
-import { getHfRepoDetails, type HfQuant, type HfRepoDetails } from '@loxaic/api-client';
+import { type HfQuant, type HfRepoDetails } from '@loxaic/api-client';
 import {
   Modal,
   ModalBackdrop,
@@ -24,6 +24,7 @@ import { defaultMtpHead, headName } from '@/lib/mtp';
 import { useServerReachable } from '@/lib/connection';
 import { DisconnectedNote } from '@/components/shell/DisconnectedNote';
 import { TRUNCATE_TEXT } from '@/lib/truncate';
+import { useLocalModelsApi } from '@/components/localModels/LocalModelsTarget';
 
 interface RepoDetailsModalProps {
   repo: string | null;
@@ -42,6 +43,7 @@ interface RepoDetailsModalProps {
  * fetched.
  */
 export function RepoDetailsModal({ repo, onClose, onDownload }: RepoDetailsModalProps) {
+  const api = useLocalModelsApi();
   const [details, setDetails] = useState<HfRepoDetails | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [withVision, setWithVision] = useState(true);
@@ -60,7 +62,7 @@ export function RepoDetailsModal({ repo, onClose, onDownload }: RepoDetailsModal
     setDetails(null);
     setError(null);
     if (!repo) return;
-    getHfRepoDetails(repo)
+    api.getHfRepoDetails(repo)
       .then((d) => {
         if (mine !== request.current) return;
         setDetails(d);
@@ -71,7 +73,7 @@ export function RepoDetailsModal({ repo, onClose, onDownload }: RepoDetailsModal
         if (mine !== request.current) return;
         setError(err instanceof Error ? err.message : 'Could not load this model');
       });
-  }, [repo]);
+  }, [api, repo]);
 
   const mmproj = details?.files.mmproj.find((m) => /f16/i.test(m.path)) ?? details?.files.mmproj[0] ?? null;
   const mtpHead = defaultMtpHead(details?.files.mtpHeads);

@@ -63,6 +63,16 @@ export function canUseDevice(device: DeviceAccess, userId: string): boolean {
 }
 
 /**
+ * Whether `userId` may manage a device's own models — download, delete, load,
+ * change its settings — through the host. Its owner only, and an admin is no
+ * exception: switching a device off is theirs, the files on someone's machine
+ * are not.
+ */
+export function canManageDevice(device: Pick<DeviceAccess, "userId">, userId: string): boolean {
+  return device.userId === userId;
+}
+
+/**
  * What another user must never be shown from a device: control characters
  * (C0 and C1), format characters (bidi overrides and isolates, zero-widths)
  * the line and paragraph separators, and lone surrogates (\p{Cs} under `u`),

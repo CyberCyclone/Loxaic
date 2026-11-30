@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { FlatList } from 'react-native';
 import { Download, Eye, Heart, Lock, Search } from 'lucide-react-native';
-import { searchHfModels, type HfSearchResult, type HfSort } from '@loxaic/api-client';
+import { type HfSearchResult, type HfSort } from '@loxaic/api-client';
 import { Box } from '@/components/ui/box';
 import { HStack } from '@/components/ui/hstack';
 import { VStack } from '@/components/ui/vstack';
@@ -14,6 +14,7 @@ import { PresetChips } from '@/components/settings/PresetChips';
 import { FitBadge } from './FitBadge';
 import { formatCount, formatParams } from '@/lib/localModels';
 import { TRUNCATE_TEXT } from '@/lib/truncate';
+import { useLocalModelsApi } from '@/components/localModels/LocalModelsTarget';
 
 const SEARCH_DEBOUNCE_MS = 300;
 
@@ -31,6 +32,7 @@ const SORTS: { value: HfSort; label: string }[] = [
  * details: the description, every quant with its own fit label, and Download.
  */
 export function DiscoverPanel({ onOpen }: { onOpen: (repo: string) => void }) {
+  const api = useLocalModelsApi();
   const [query, setQuery] = useState('');
   const [publisher, setPublisher] = useState('');
   const [sort, setSort] = useState<HfSort>('downloads');
@@ -47,7 +49,7 @@ export function DiscoverPanel({ onOpen }: { onOpen: (repo: string) => void }) {
     const mine = ++request.current;
     setLoading(true);
     try {
-      const { results: found } = await searchHfModels({ q, author, sort: s, vision: v });
+      const { results: found } = await api.searchHfModels({ q, author, sort: s, vision: v });
       if (mine !== request.current) return;
       setResults(found);
       setError(null);
@@ -57,7 +59,7 @@ export function DiscoverPanel({ onOpen }: { onOpen: (repo: string) => void }) {
     } finally {
       if (mine === request.current) setLoading(false);
     }
-  }, []);
+  }, [api]);
 
   useEffect(() => {
     const timer = setTimeout(() => { void run(query, publisher, sort, vision); }, SEARCH_DEBOUNCE_MS);
