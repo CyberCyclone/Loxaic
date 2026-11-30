@@ -143,7 +143,7 @@ export async function freeDiskBytes(): Promise<number | null> {
   }
 }
 
-export async function queueDownload(input: QueueInput, userId: string): Promise<LocalModelRow> {
+export async function queueDownload(input: QueueInput, userId: string | null): Promise<LocalModelRow> {
   if (!isRepoId(input.repo)) throw new DownloadError("That is not a HuggingFace repository name");
   if (typeof input.quant !== "string" || !input.quant) throw new DownloadError("Pick a quant to download");
   const repo = input.repo;

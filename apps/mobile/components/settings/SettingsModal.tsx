@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRouter, type Href } from 'expo-router';
-import { BookOpen, Boxes, Container, Gauge, GitBranch, HardDrive, Hourglass, Layers, MapPin, Plug, ScrollText, Server, ShieldCheck, SlidersHorizontal, UserRound } from 'lucide-react-native';
+import { BookOpen, Boxes, Container, Gauge, GitBranch, HardDrive, Hourglass, Layers, MapPin, MonitorSmartphone, Plug, ScrollText, Server, ShieldCheck, SlidersHorizontal, UserRound } from 'lucide-react-native';
 import {
   Modal,
   ModalBackdrop,
@@ -401,6 +401,16 @@ export function SettingsModal({
               title="Location"
               subtitle="Whether the assistant may ask where you are"
               onPress={() => { openScreen('/location'); }}
+            />
+
+            {/* Everyone's own desktops that run models (#371); an admin also
+                sees everyone's there. */}
+            <SettingsNavRow
+              testID="settings.nav.devices"
+              icon={MonitorSmartphone}
+              title="Devices"
+              subtitle="Your desktops that run models, and who can use them"
+              onPress={() => { openScreen('/devices'); }}
             />
 
             <SettingsNavRow

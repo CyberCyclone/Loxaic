@@ -12,7 +12,18 @@ export default defineConfig({
   // A third, `reset-password`, is the password-reset CLI (src/cli/): it shares
   // src/auth/password-reset.ts with the admin route and needs only
   // DATABASE_URL, so like the executor it never imports the server entry.
-  entry: { index: "src/index.ts", executor: "src/executor/main.ts", "reset-password": "src/cli/reset-password.ts" },
+  //
+  // A fourth, `node`, is a device node (#371): a desktop in client mode that
+  // runs models of its own and offers them to its host. It reuses the llama/
+  // module and the database, but never the server entry, its routes (other
+  // than the local-model admin ones) or its sockets — node/__tests__/
+  // isolation.test.ts enforces that.
+  entry: {
+    index: "src/index.ts",
+    executor: "src/executor/main.ts",
+    "reset-password": "src/cli/reset-password.ts",
+    node: "src/node/main.ts",
+  },
   format: ["esm"],
   clean: true,
   // The oldest Node that runs this output: the Docker image's node:22

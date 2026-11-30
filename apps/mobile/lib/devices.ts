@@ -1,0 +1,52 @@
+import type { DeviceView } from '@loxaic/api-client';
+
+/**
+ * Devices as model providers (#371): what the Devices screen says about each
+ * of a person's desktops that run models, and about everyone's for an admin.
+ * Pure, so every sentence is pinned by a test.
+ */
+
+/** "3 minutes ago", coarse on purpose: last-seen is a hint, not a log. */
+export function ago(iso: string | null, now: number): string | null {
+  if (!iso) return null;
+  const then = Date.parse(iso);
+  if (Number.isNaN(then)) return null;
+  const s = Math.max(0, Math.round((now - then) / 1000));
+  if (s < 60) return 'just now';
+  const m = Math.round(s / 60);
+  if (m < 60) return `${String(m)} minute${m === 1 ? '' : 's'} ago`;
+  const h = Math.round(m / 60);
+  if (h < 48) return `${String(h)} hour${h === 1 ? '' : 's'} ago`;
+  const d = Math.round(h / 24);
+  return `${String(d)} days ago`;
+}
+
+function models(n: number): string {
+  return n === 1 ? '1 model' : `${String(n)} models`;
+}
+
+/** One line under a device's name. */
+export function deviceStatus(d: DeviceView, now: number): string {
+  if (d.admin_disabled) return 'Switched off by an admin. Its models are not offered to anyone.';
+  if (d.online) return `Connected · ${models(d.model_count)}`;
+  const seen = ago(d.last_seen_at, now);
+  return seen ? `Not connected · last seen ${seen}` : 'Not connected';
+}
+
+/** Who can use its models, as its owner reads it. */
+export function sharingLine(d: DeviceView): string {
+  if (d.admin_disabled) return 'Nobody can use its models until an admin turns it back on.';
+  return d.shared ? 'Everyone on this server can use its models.' : 'Only you can use its models.';
+}
+
+/** Connected first, then by name: the ones that can do something on top. */
+export function orderDevices(list: DeviceView[]): DeviceView[] {
+  return [...list].sort((a, b) => {
+    if (a.online !== b.online) return a.online ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+/** What the confirmation says before a device's models are offered to everyone. */
+export const SHARE_WARNING =
+  'Everyone signed in to this server will be able to pick this device’s models. Their prompts, and whatever they attach, will be processed on this machine while it is connected. You can stop sharing at any time.';

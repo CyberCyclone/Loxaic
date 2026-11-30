@@ -2520,6 +2520,45 @@ export async function getExecutors(): Promise<ExecutorView[]> {
   return res.json() as Promise<ExecutorView[]>;
 }
 
+// ── Devices as model providers (#371) ────────────────────────
+export type { DeviceView } from "@loxaic/types";
+
+/** The caller's own devices: desktops that run models and offer them here. */
+export async function getDevices(): Promise<DeviceView[]> {
+  const res = await authedFetch("/v1/devices");
+  return res.json() as Promise<DeviceView[]>;
+}
+
+/** Offer one of your devices' models to everyone on this server, or stop. */
+export async function setDeviceShared(id: string, shared: boolean): Promise<DeviceView> {
+  const res = await authedFetch(`/v1/devices/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ shared }),
+  });
+  return res.json() as Promise<DeviceView>;
+}
+
+/** Forget a device that is not connected. */
+export async function forgetDevice(id: string): Promise<void> {
+  await authedFetch(`/v1/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+/** Admin: every device connected to this server, whoever owns it. */
+export async function getAdminDevices(): Promise<DeviceView[]> {
+  return adminFetch("/v1/admin/devices");
+}
+
+/** Admin: switch a device off for everyone, or stop it being shared. An admin
+ * can never start sharing someone's device. */
+export async function updateAdminDevice(id: string, patch: { adminDisabled?: boolean; shared?: false }): Promise<DeviceView> {
+  return adminFetch(`/v1/admin/devices/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+}
+
 // ── Git actions on an agent conversation's GitHub workspace ────
 export interface GitStatus {
   /** Whether the agent has run a tool in this repo yet — false means nothing
@@ -2923,7 +2962,7 @@ export type {
   ToolPermission,
 } from "@loxaic/types";
 import { DEVICE_CAP_LOCATION, deviceLocalTime, type DeviceAnswer } from "@loxaic/types";
-import type { FavouriteQuestion, MySkills, PaletteSkill, PromptCacheView, RunReview, RunReviewDetail, ServerMessage, SkillInput, SubAgentLive, UserSkill } from "@loxaic/types";
+import type { DeviceView, FavouriteQuestion, MySkills, PaletteSkill, PromptCacheView, RunReview, RunReviewDetail, ServerMessage, SkillInput, SubAgentLive, UserSkill } from "@loxaic/types";
 export {
   commandQuery, parseCommand, isValidSkillName, SKILL_NAME_MAX,
   MAX_ATTACHMENTS, ATTACHMENT_MIMES, MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_BYTES,

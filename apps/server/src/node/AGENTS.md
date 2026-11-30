@@ -1,0 +1,21 @@
+# apps/server/src/node
+
+A device node (#371): `main.ts` is a tsup entry (`dist/node.js`) that a desktop in client mode runs to offer its own llama.cpp models to its host over `/ws/node`. `protocol.ts` is shared with the host side (`devices/registry.ts`, `ws/node.ts`). Rules here cover the trust boundary.
+
+## The node does not trust the host
+
+- Every `complete` call goes through `checkCompleteParams` (`complete.ts`): bare ids only (never `slug::` or `"default"`), images as `data:image/` URLs only, thinking fields limited to `THINKING_KEYS`, and no `conversationId` or `slotId` (no saved KV caches on device models).
+- Every `admin` call goes through `checkAdminRequest` (`admin-allowlist.ts`): exact `METHOD path` matches and a per-route list of body keys. Never allow custom runtimes, `extraOptions`, `hfToken` or `contextStages` over the tunnel; add a route only if nothing in it becomes a process argument, a binary, a credential, or a path.
+- The node sets `LLAMA_CUSTOM_RUNTIMES=off` for itself; keep it.
+- Admin routes run on a Fastify instance that never listens, behind `nodeCallerAuthorizer` with a secret minted per process. The one listener is `/health` on loopback.
+
+## Process
+
+- The session token arrives on stdin, first line only; never env, argv, logs or disk.
+- Exit on close 4001 (session) or 4004 (version); reconnect with backoff otherwise.
+- Never `registerHost` or start the server's reapers: a node is not a member of the host's cluster.
+- `__tests__/isolation.test.ts`: the graph must not reach the server entry, `ws/`, `devices/` or any route but `admin-local-models.ts`.
+
+## Protocol
+
+- Bump `NODE_PROTOCOL_VERSION` for any change an older peer would misread, `StreamEvent` (inference/provider.ts) included: its events cross the socket as they are.
