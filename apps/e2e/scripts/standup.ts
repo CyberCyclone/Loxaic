@@ -572,6 +572,10 @@ async function ensureServer(): Promise<void> {
       // A load that takes a moment, as a real one does, so a context-stage
       // switch can be watched reloading (context-stages.spec.ts).
       LOXAIC_FAKE_LOAD_MS: '4000',
+      // A device node (#371) missing two pings is dropped: every 2 s here
+      // rather than 15, so a frozen node fails its reply within seconds
+      // (device-models.spec.ts).
+      NODE_PING_MS: '2000',
       // A run told to answer may think this much before it has written a word
       // (24,000 characters in production, apps/server/src/streams/runs/
       // progress-review.ts). Small, so progress-review.spec.ts sees a run that

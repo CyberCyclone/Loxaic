@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getModels, type ModelInfo } from '@loxaic/api-client';
 import { DEFAULT_PROVIDER_ID, displayModelRef } from '@loxaic/types';
+import { chipLabel } from '@/lib/modelMachine';
+import { useInstanceState } from './useInstanceState';
 
 export interface ModelWindow {
   /** The window actually in force — the only valid meter denominator. */
@@ -80,6 +82,13 @@ export function useModels(token: string | null) {
     [models],
   );
   const isKnown = useCallback((id: string) => models.some((m) => m.id === id), [models]);
+  /** The composer's chip: the name, plus the machine it runs on whenever more
+   * than one machine could be meant (#371). */
+  const thisInstanceId = useInstanceState()?.instanceId ?? null;
+  const getChipLabel = useCallback(
+    (id: string) => chipLabel(models.find((m) => m.id === id), displayModelRef(id), models, thisInstanceId),
+    [models, thisInstanceId],
+  );
 
-  return { models, loading, error, refresh, loadedModel, defaultModel, getName, getWindow, isKnown };
+  return { models, loading, error, refresh, loadedModel, defaultModel, getName, getChipLabel, getWindow, isKnown };
 }

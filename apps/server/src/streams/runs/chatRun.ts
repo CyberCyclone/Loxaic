@@ -126,7 +126,7 @@ export async function startChatRun(input: {
   // rather than a presentation detail in the picker. After the lookups above
   // so it judges the model actually about to be used, and still before the
   // insert below, so a refusal leaves nothing behind.
-  await assertModelUsable(model);
+  await assertModelUsable(model, { userId });
 
   if (!convId) {
     const [conv] = await db
@@ -238,7 +238,7 @@ export async function retryChatRun(input: {
   if (grant.kind !== "chat" && grant.kind !== "routine") throw new NotFoundError();
   const routine = grant.kind === "routine";
   const model = routine ? ((await routineModelFor(convId)) ?? input.model) : input.model;
-  await assertModelUsable(model);
+  await assertModelUsable(model, { userId });
 
   const claim: RunHandle = {
     streamId: uuid(),

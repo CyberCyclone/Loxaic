@@ -358,7 +358,7 @@ export async function startCompactRun(input: {
   // backend must not leave a `streaming` summary in the transcript. Automatic
   // compaction inherits the turn's model, so this only fires when the provider
   // went away between that turn and this one.
-  await assertModelUsable(model);
+  await assertModelUsable(model, { userId });
 
   if (getRunByConversation(convId)) {
     throw new Error("A response is already in progress for this conversation");
@@ -572,6 +572,8 @@ interface GeneratedSummary {
  */
 async function generateSummary(input: {
   convId: string;
+  /** Whose compaction it is: a device's model is re-checked per request. */
+  userId: string;
   summaryMsgId: string;
   model: string;
   signal: AbortSignal;
@@ -646,6 +648,7 @@ async function generateSummary(input: {
         // A request that reuses the conversation's prefix gets back a cache
         // saved across a reload, as the conversation's next turn would.
         ...(request.reusesPrefix ? { conversationId: convId } : {}),
+        userId: input.userId,
       }),
     )) {
       if (event.type === "cache") {
@@ -933,6 +936,7 @@ async function runCompactGeneration(ctx: {
 
     const generated = await generateSummary({
       convId,
+      userId: ctx.userId,
       summaryMsgId: ctx.summaryMsgId,
       model,
       signal: abort.signal,
@@ -1085,6 +1089,7 @@ export async function compactWithinRun(input: {
   try {
     const generated = await generateSummary({
       convId,
+      userId: input.userId,
       summaryMsgId,
       model,
       signal,

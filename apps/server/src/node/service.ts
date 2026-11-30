@@ -8,6 +8,7 @@ import { NODE_CALLER_HEADER } from "../auth/middleware";
 import { ContextOverflowError } from "../inference/context-overflow.ts";
 import { streamCompletion } from "../inference/provider.ts";
 import { ModelRefError } from "../inference/providers.ts";
+import { RouterUnavailableError, runtimeView } from "../llama/router.ts";
 import { checkAdminRequest } from "./admin-allowlist.ts";
 import { checkCompleteParams, NodeRefusal } from "./complete.ts";
 import type { AdminResult, NodeErrorCode, NodeMethod } from "./protocol.ts";
@@ -21,6 +22,18 @@ export class NodeCallFailure extends Error {
   }
 }
 
+/**
+ * Why this device's llama.cpp is not running, for its owner on another machine.
+ * Not the server's own sentence, which sends "an admin" to "Settings > Host
+ * models" — on a device the owner is the one to act, on the device's own
+ * Manage models screen, and the runtime's recorded reason is what they need.
+ */
+export function deviceRuntimeLine(view: { state: string; reason: string | null }): string {
+  if (view.state === "installing" || view.state === "starting") return "its llama.cpp is still starting. Try again in a moment.";
+  const reason = view.reason?.trim();
+  return reason ? `its llama.cpp isn't running (${reason.replace(/[.\s]+$/, "")}).` : "its llama.cpp isn't running.";
+}
+
 /** A node failure as it crosses to the host: the message, and a code where the
  * host acts on it rather than only showing it. */
 export function toNodeFailure(err: unknown, signal: AbortSignal): NodeCallFailure {
@@ -28,6 +41,7 @@ export function toNodeFailure(err: unknown, signal: AbortSignal): NodeCallFailur
   if (signal.aborted || (err instanceof Error && err.name === "AbortError")) return new NodeCallFailure("Cancelled.", "aborted");
   if (err instanceof NodeRefusal) return new NodeCallFailure(err.message, err.code);
   if (err instanceof ContextOverflowError) return new NodeCallFailure(err.message, "context_overflow");
+  if (err instanceof RouterUnavailableError) return new NodeCallFailure(deviceRuntimeLine(runtimeView()), "runtime_down");
   if (err instanceof ModelRefError) {
     const code: NodeErrorCode =
       err.code === "local_model_no_room" ? "no_room" : err.code === "local_model_unavailable" || err.code === "no_local_model" ? "unavailable" : "refused";

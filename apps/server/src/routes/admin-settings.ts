@@ -44,7 +44,8 @@ export function adminSettingsRoutes(app: FastifyInstance) {
     const checkModel = (request.body as { permissionCheckModel?: unknown } | null)?.permissionCheckModel;
     if (typeof checkModel === "string" && checkModel.trim() !== "") {
       try {
-        await assertModelResolvable(checkModel.trim());
+        // The server's own setting: never a person's device (#371).
+        await assertModelResolvable(checkModel.trim(), "server");
       } catch (err) {
         if (err instanceof ModelRefError) return reply.code(400).send({ error: err.message });
         throw err;

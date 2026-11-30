@@ -90,6 +90,9 @@ export type CheckOutcome =
 
 export async function runPermissionCheck(input: {
   model: string;
+  /** Whose run it is: a model on a device is only served for someone who may
+   * use it, checked on every request (#371). */
+  userId: string;
   messages: ChatMessage[];
   tools: OpenAiTool[] | undefined;
   thinking: Record<string, unknown>;
@@ -120,6 +123,7 @@ export async function runPermissionCheck(input: {
       thinking: input.thinking,
       maxTokens: thinkingOn ? 4096 : 256,
       signal: controller.signal,
+      userId: input.userId,
     })) {
       if (event.type === "delta") text += event.content;
       else if (event.type === "done") {

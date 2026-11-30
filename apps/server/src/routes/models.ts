@@ -13,9 +13,13 @@ export function modelRoutes(app: FastifyInstance) {
    * Every client already sends a bearer here (`getModels` goes through
    * `authedFetch`), so nothing in the wild loses access.
    */
-  app.get("/v1/models", async (request, reply) => {
-    await authenticate(request, reply);
-    return listBackendModels();
+  app.get<{ Querystring: { offline?: string } }>("/v1/models", async (request, reply) => {
+    const userId = await authenticate(request, reply);
+    // Per person: a device's models are its owner's, and shared ones
+    // everyone's (#371). `offline=1` is a client that greys a model marked
+    // `offline`; one that predates it would offer those as usable, so it is
+    // sent only connected devices' models.
+    return listBackendModels(userId, { includeOffline: request.query.offline === "1" });
   });
 
   app.get("/v1/model-registry", async (request, reply) => {

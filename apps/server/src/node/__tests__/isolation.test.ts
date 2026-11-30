@@ -13,9 +13,12 @@ import { fileURLToPath } from "node:url";
  *
  * What must never be bundled is anything that would *serve*: the server entry
  * (which boots every reaper and listens on every route), the server's sockets,
- * the host side of the device registry, and any route but the local-model
- * ones. A node that reached one of those would be one registration away from
- * exposing it.
+ * and any route but the local-model ones. A node that reached one of those
+ * would be one registration away from exposing it. Of the host's device
+ * modules, only the three the inference path imports may be reached, and
+ * they are inert in a node: nothing connects to the registry, and `complete`
+ * refuses every `slug::` reference. Anything else under `devices/` is the
+ * host's side and must stay out.
  *
  * Checked statically over the source, like the executor's walk; `import type`
  * edges are erased at build time and are not counted.
@@ -25,12 +28,13 @@ const srcRoot = path.resolve(here, "../..");
 
 const within = (dir: string) => (target: string) => target.startsWith(path.join(srcRoot, dir) + path.sep);
 const ALLOWED_ROUTE = path.join(srcRoot, "routes/admin-local-models.ts");
+const ALLOWED_DEVICES = new Set(["registry.ts", "store.ts", "policy.ts"].map((f) => path.join(srcRoot, "devices", f)));
 
 const FORBIDDEN: { match: (target: string) => boolean; why: string }[] = [
   { match: (t) => t === path.join(srcRoot, "index.ts"), why: "the server entry" },
   { match: within("ws"), why: "the server's sockets" },
-  { match: within("devices"), why: "the host's device registry" },
   { match: (t) => within("routes")(t) && t !== ALLOWED_ROUTE, why: "a route other than local models" },
+  { match: (t) => within("devices")(t) && !ALLOWED_DEVICES.has(t), why: "the host's side of devices" },
 ];
 
 const IMPORT_RE = /^\s*import\s+(?!type\s)(?:[^'"]*?\s+from\s+)?["']([^"']+)["']/gm;
@@ -80,7 +84,7 @@ function walk(entry: string): { visited: Set<string>; offences: string[] } {
 }
 
 describe("a device node's module graph", () => {
-  it("never reaches the server entry, its sockets, the host's device registry or another route", () => {
+  it("never reaches the server entry, its sockets, or another route", () => {
     const { visited, offences } = walk(path.join(srcRoot, "node/main.ts"));
     // Sanity: the walk really went where a node goes.
     expect([...visited].some((f) => f.endsWith("llama/router.ts"))).toBe(true);

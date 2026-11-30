@@ -642,6 +642,7 @@ const REVIEW_MAX_TOKENS = 4_000;
  * `result` is the finished request, for its usage record. Never throws.
  */
 export async function reviewRun(input: {
+  userId?: string;
   model: string;
   messages: ChatMessage[];
   thinking: Record<string, unknown>;
@@ -666,6 +667,7 @@ export async function reviewRun(input: {
         signal,
         thinking: input.thinking,
         maxTokens: REVIEW_MAX_TOKENS,
+        ...(input.userId !== undefined ? { userId: input.userId } : {}),
         ...(constrained ? { jsonSchema: VERDICT_SCHEMA } : {}),
       })) {
         if (event.type === "delta") text += event.content;
@@ -818,6 +820,9 @@ export class ProgressReviewer {
 
   constructor(
     private readonly opts: {
+      /** Whose run is reviewed: a review on a device's model is that
+       * person's use of it (#371). */
+      userId?: string;
       prefs: ReviewPrefs;
       /** Its parent waits on it: any verdict but `progressing` ends it. */
       subagent: boolean;
@@ -1124,7 +1129,7 @@ export class ProgressReviewer {
 
   private async review(messages: ChatMessage[], start: ReviewStart): Promise<ReviewDecision> {
     const signal = AbortSignal.any([this.opts.runSignal, this.cancel.signal]);
-    const { read, result } = await reviewRun({ model: this.opts.model, messages, thinking: this.opts.thinking, signal });
+    const { read, result } = await reviewRun({ userId: this.opts.userId, model: this.opts.model, messages, thinking: this.opts.thinking, signal });
     // Real tokens whatever became of the run meanwhile.
     if (result) this.opts.onUsage?.(result);
     const verdict = read?.verdict ?? null;

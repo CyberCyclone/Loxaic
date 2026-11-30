@@ -401,6 +401,16 @@ export function routerEndpoint(): RouterEndpoint | null {
   return { apiBase: `${root}/v1`, nativeRoot: root, apiKey: st.apiKey };
 }
 
+/** A request to the built-in provider while no router is running. Typed, so a
+ * device node (#371) can tell its host *why* rather than pass on a sentence
+ * written for this server's own admin. */
+export class RouterUnavailableError extends Error {
+  constructor() {
+    super(routerUnavailableReason());
+    this.name = "RouterUnavailableError";
+  }
+}
+
 /** The sentence a request to the built-in provider fails with when there is no
  * router — instead of "connection refused" to an address nobody configured. */
 export function routerUnavailableReason(): string {
@@ -419,7 +429,7 @@ export function routerUnavailableReason(): string {
 
 async function routerFetch(pathname: string, init: RequestInit = {}, timeoutMs = 5000): Promise<Response> {
   const ep = routerEndpoint();
-  if (!ep) throw new Error(routerUnavailableReason());
+  if (!ep) throw new RouterUnavailableError();
   const controller = new AbortController();
   const timer = setTimeout(() => { controller.abort(); }, timeoutMs);
   // A caller's own signal (a Stop) ends the request too, as the timeout does.

@@ -6,6 +6,7 @@
 import { browser } from '@wdio/globals';
 import { byTestId, closeKeyboard, isVisible, platform, scrollTo, tap, typeInto, waitForAbsent, waitForGone, waitForTextIn, waitForVisible } from './selectors.ts';
 import { adminCreds, apiToken, type Credentials } from './auth.ts';
+import { adminApi } from './hostModels.ts';
 import path from 'node:path';
 import { BASE_URL, SANDBOX_HOST_MODE } from '../../scripts/standup.ts';
 import { rmSync } from 'node:fs';
@@ -1249,11 +1250,29 @@ export async function openDevices(): Promise<void> {
 }
 
 /** The caller's own devices, as the server lists them. */
-export async function myDevices(creds: Credentials): Promise<{ id: string; name: string; online: boolean; shared: boolean; admin_disabled: boolean }[]> {
+export async function myDevices(creds: Credentials): Promise<{ id: string; name: string; slug: string; online: boolean; shared: boolean; admin_disabled: boolean }[]> {
   const token = await apiToken(creds);
   const res = await fetch(`${BASE_URL}/v1/devices`, { headers: { authorization: `Bearer ${token}` } });
   if (!res.ok) throw new Error(`GET /v1/devices failed: ${String(res.status)}`);
-  return (await res.json()) as { id: string; name: string; online: boolean; shared: boolean; admin_disabled: boolean }[];
+  return (await res.json()) as { id: string; name: string; slug: string; online: boolean; shared: boolean; admin_disabled: boolean }[];
+}
+
+/** As the owner: offer a device's models to everyone, or stop. */
+export async function shareDevice(creds: Credentials, id: string, shared: boolean): Promise<void> {
+  const token = await apiToken(creds);
+  const res = await fetch(`${BASE_URL}/v1/devices/${id}`, {
+    method: 'PATCH',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ shared }),
+  });
+  if (!res.ok) throw new Error(`PATCH /v1/devices/${id} failed: ${String(res.status)}`);
+}
+
+/** As an admin: switch a device off for everyone, or back on. */
+export async function setDeviceDisabled(id: string, adminDisabled: boolean): Promise<void> {
+  // adminApi caches the admin's token: a sign-in per call hits the rate limit.
+  const res = await adminApi(`/v1/admin/devices/${id}`, { method: 'PATCH', body: JSON.stringify({ adminDisabled }) });
+  if (!res.ok) throw new Error(`PATCH /v1/admin/devices/${id} failed: ${String(res.status)}`);
 }
 
 export interface MyAllocation {

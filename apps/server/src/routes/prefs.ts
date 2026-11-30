@@ -311,7 +311,7 @@ export function prefsRoutes(app: FastifyInstance) {
           return { error: "subagentModel must be a model reference, or null" };
         }
         try {
-          await assertModelResolvable(body.subagentModel);
+          await assertModelResolvable(body.subagentModel, { userId });
         } catch (err) {
           reply.code(400);
           return { error: (err as Error).message };
@@ -354,7 +354,7 @@ export function prefsRoutes(app: FastifyInstance) {
       // sub-agent call, with nothing pointing back here.
       if (mode === "fixed" && model && patch.subagentModel === undefined) {
         try {
-          await assertModelResolvable(model);
+          await assertModelResolvable(model, { userId });
         } catch (err) {
           reply.code(400);
           return { error: (err as Error).message };

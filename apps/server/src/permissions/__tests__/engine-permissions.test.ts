@@ -35,6 +35,17 @@ vi.mock("../isolation.ts", async (importOriginal) => {
   };
 });
 
+// Where a case says so, the run's model is on someone else's device (#371).
+const othersDevice = vi.hoisted(() => ({ forced: false }));
+vi.mock("../../inference/providers.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../inference/providers.ts")>();
+  return {
+    ...actual,
+    isOnOthersDevice: (ref: string, userId: string) =>
+      othersDevice.forced ? Promise.resolve(true) : actual.isOnOthersDevice(ref, userId),
+  };
+});
+
 const { initStreamBroker, getStreamBroker } = await import("../../streams/index.ts");
 const { getRun, getRunByConversation } = await import("../../streams/registry.ts");
 const { startAgentRun } = await import("../../streams/runs/agentRun.ts");
@@ -78,6 +89,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   isolation.forced = false;
+  othersDevice.forced = false;
   process.env.SANDBOX_MODE = "host";
   process.env.SANDBOX_HOST_ROOT = path.join(dir, "sandboxes");
   requests.length = 0;
@@ -261,6 +273,9 @@ describe("the permission check (auto mode outside isolation)", () => {
     expect(tail.map((m) => m.role)).toEqual(["assistant", "tool", "user"]);
     expect(tail[1].content).toBe(PERMISSION_CHECK_PLACEHOLDER);
     expect(check.options.toolChoice).toBe("none");
+    // Whose run it is goes with it: a model on a device is served only for
+    // someone who may use it (#371).
+    expect(check.options.userId).toBe(ownerId);
     expect(check.options.tools).toEqual(run.options.tools);
     expect(check.options.thinking).toEqual(run.options.thinking);
     // And the next real request shares everything up to the tool call.
@@ -276,6 +291,18 @@ describe("the permission check (auto mode outside isolation)", () => {
       check: { by: "classifier", outcome: "ask", reason: "The mock was told to ask about this one." },
     });
     expect(t.results.at(-1)?.ok).toBe(false);
+  }, 30_000);
+
+  it("never sends the check to someone else's device: it asks the person instead", async () => {
+    othersDevice.forced = true;
+    const t = await turn(await newConversation(), "auto", bash("touch on-their-device.txt"));
+    expect(t.request).toMatchObject({
+      check: { by: "classifier", outcome: "error", reason: "The safety check is not sent to someone else's device." },
+    });
+    expect(requests.some((r) => {
+      const last = r.messages.at(-1);
+      return typeof last?.content === "string" && last.content.startsWith(PERMISSION_CHECK_MARKER);
+    })).toBe(false);
   }, 30_000);
 
   it("asks when the check gives no verdict", async () => {

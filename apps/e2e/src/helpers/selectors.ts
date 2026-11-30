@@ -533,3 +533,18 @@ export async function waitForFreshText(id: string, text: string, timeout = 30_00
     { timeout, interval: 300, timeoutMsg: `expected "${text}" in [${id}] within ${String(timeout)}ms` },
   );
 }
+
+/**
+ * `waitForFreshText`, ignoring case: for text styled `uppercase` (the model
+ * picker's group headers), which `getText()` returns as rendered.
+ */
+export async function waitForFreshTextCaseless(id: string, text: string, timeout = 30_000): Promise<void> {
+  const want = text.toLowerCase();
+  await browser.waitUntil(
+    async () => {
+      const el = $(testIdSelector(id));
+      return (await el.isExisting()) && (await el.getText()).toLowerCase().includes(want);
+    },
+    { timeout, interval: 300, timeoutMsg: `expected "${text}" (any case) in [${id}] within ${String(timeout)}ms` },
+  );
+}

@@ -2,7 +2,7 @@ import Fastify from "fastify";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
 import websocket from "@fastify/websocket";
-import { MAX_UPLOAD_BYTES } from "@loxaic/types";
+import { deviceProviderId, MAX_UPLOAD_BYTES } from "@loxaic/types";
 import fastifyStatic from "@fastify/static";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -26,6 +26,8 @@ import { executorWsHandler } from "./ws/executor.ts";
 import { executorRoutes } from "./routes/executors.ts";
 import { deviceRoutes } from "./routes/devices.ts";
 import { nodeWsHandler } from "./ws/node.ts";
+import { onDeviceNodeChange } from "./devices/registry.ts";
+import { kickScheduler } from "./inference/scheduler.ts";
 import { startRoutineScheduler, stopRoutineScheduler } from "./routines/scheduler";
 import { startSandboxReaper, sweepOrphanSandboxes } from "./agent/sandbox-manager";
 import { closeDb } from "@loxaic/db";
@@ -221,6 +223,11 @@ sandboxTerminalWs(app);
 agentWsHandler(app);
 executorWsHandler(app);
 nodeWsHandler(app);
+// A device that connects (or reconnects) may have runs waiting in its queue,
+// sized by how many it serves at once (#371).
+onDeviceNodeChange((deviceId, online) => {
+  if (online) kickScheduler(deviceProviderId(deviceId));
+});
 
 // ── Web app (Expo static export, same origin as the API) ──
 // Build with: pnpm --filter @loxaic/mobile export:web
