@@ -173,6 +173,56 @@ describe("the electron-builder config", () => {
     }
   });
 
+  describe("the Windows installer's own steps", () => {
+    // These read the script: compiling and running it needs NSIS, which only
+    // packaging downloads. They hold the parts whose loss would show up first
+    // on a user's machine, partway through an upgrade.
+    const macro = (name) => {
+      const script = readFileSync(path.resolve(desktopDir, configFor(undefined).nsis.include), "utf8");
+      const lines = script.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
+      const start = lines.findIndex((line) => line.split(" ").slice(0, 2).join(" ") === `!macro ${name}`);
+      expect(start, name).toBeGreaterThanOrEqual(0);
+      return lines.slice(start + 1, lines.indexOf("!macroend", start));
+    };
+
+    it("are included in both variants", () => {
+      for (const variant of ["production", "beta"]) {
+        const { include } = configFor(variant).nsis;
+        expect(include).toBe("build/installer.nsh");
+        expect(existsSync(path.join(desktopDir, include))).toBe(true);
+      }
+    });
+
+    it("close the app first, and never remove files from the uninstaller", () => {
+      // Defining customCheckAppRunning replaces electron-builder's own check,
+      // so ours has to run it. The uninstaller runs this macro as well.
+      expect(macro("customCheckAppRunning")).toEqual([
+        "!insertmacro IS_POWERSHELL_AVAILABLE",
+        "!insertmacro _CHECK_APP_RUNNING",
+        "!ifndef BUILD_UNINSTALLER",
+        "!insertmacro removeOldResources",
+        "!endif",
+      ]);
+    });
+
+    it("rename the old files before deleting any, and only where the app is installed", () => {
+      const lines = macro("removeOldResources");
+      expect(lines[0]).toBe('${if} ${FileExists} "$INSTDIR\\${UNINSTALL_FILENAME}"');
+      const rename = lines.indexOf('Rename "$INSTDIR\\resources" "$INSTDIR\\r"');
+      expect(rename).toBeGreaterThan(0);
+      expect(lines.indexOf("!insertmacro deleteRenamedResources renamed")).toBeGreaterThan(rename);
+      // Nothing here deletes resources/ under its own name, which could stop halfway.
+      expect(lines.filter((line) => /^(RMDir|Delete)\b/.test(line))).toEqual([]);
+    });
+
+    it("can delete paths past Windows' 260 characters", () => {
+      // Without the prefix such a path stops the deletion on every run, after
+      // the old version has already been taken apart.
+      const deletes = macro("deleteRenamedResources").filter((line) => line.startsWith("RMDir"));
+      expect(deletes).toEqual(['RMDir /r "$INSTDIR\\r"', 'RMDir /r "\\\\?\\$INSTDIR\\r"']);
+    });
+  });
+
   it("gives every platform Loxaic's icon, big enough for each to scale down from", () => {
     const config = configFor("beta");
     for (const platform of ["mac", "win", "linux"]) expect(config[platform].icon).toBe(ICON);

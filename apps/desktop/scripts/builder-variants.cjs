@@ -166,7 +166,9 @@ function configFor(rawVariant) {
       },
     },
     win: { target: "nsis", icon: ICON },
-    nsis: { oneClick: true },
+    // Named, not left to auto-detection, which skips a missing file without a
+    // word. Without it an upgrade can get stuck: see the file's own comment.
+    nsis: { oneClick: true, include: "build/installer.nsh" },
     linux: {
       target: ["AppImage", "deb"],
       icon: ICON,
