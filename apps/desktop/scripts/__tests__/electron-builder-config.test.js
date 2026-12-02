@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { createRequire } from "node:module";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,6 +22,68 @@ const { configFor, missingResources, checkPackagedApp, postgresBinariesPackage, 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const plist = (icon) =>
   `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n  <key>CFBundleIconFile</key>\n  <string>${icon}</string>\n</dict>\n</plist>\n`;
+
+// electron-builder's Arch enum, with the name of each: 1 is x64, 3 is arm64.
+const [HOST_ARCH, OTHER_ARCH] = process.arch === "arm64" ? [[3, "arm64"], [1, "x64"]] : [[1, "x64"], [3, "arm64"]];
+
+describe("the packaged server's dependencies", () => {
+  /** A packaged app that passes every check, for the checks below to break. */
+  async function packed(platform, [arch, archName]) {
+    const outDir = mkdtempSync(path.join(os.tmpdir(), "loxaic-packed-"));
+    const resourcesDir = path.join(outDir, "resources");
+    const write = (rel, text = "") => {
+      mkdirSync(path.dirname(path.join(resourcesDir, rel)), { recursive: true });
+      writeFileSync(path.join(resourcesDir, rel), text);
+    };
+    const { PAYLOAD_REQUIRED } = await import("../server-payload.mjs");
+    for (const required of PAYLOAD_REQUIRED) write(`server/${required}`, required === "package.json" ? "{}" : "");
+    for (const executable of postgresExecutables(platform, archName)) write(`app/node_modules/${executable}`);
+    const packager = { getResourcesDir: () => resourcesDir, appInfo: { productFilename: "Loxaic Beta" } };
+    return { outDir, resourcesDir, write, context: { appOutDir: outDir, arch, electronPlatformName: platform, packager } };
+  }
+
+  it("fail packaging on any platform when one cannot be found", async () => {
+    for (const platform of ["linux", "win32"]) {
+      const { outDir, write, context } = await packed(platform, OTHER_ARCH);
+      try {
+        await expect(checkPackagedApp(context)).resolves.toBeUndefined();
+        write("server/package.json", JSON.stringify({ dependencies: { avvio: "9" } }));
+        await expect(checkPackagedApp(context)).rejects.toThrow(/cannot find dependencies it needs: the server -> avvio/);
+      } finally {
+        rmSync(outDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("may not rely on links in a Windows app, whose installer cannot keep them", async () => {
+    for (const platform of ["linux", "win32"]) {
+      const { outDir, resourcesDir, context } = await packed(platform, OTHER_ARCH);
+      try {
+        symlinkSync(path.join(resourcesDir, "server/dist"), path.join(resourcesDir, "server/node_modules/linked"), "junction");
+        const checked = expect(checkPackagedApp(context));
+        if (platform === "win32") await checked.rejects.toThrow(/holds links.*linked \(1 in all\)/);
+        else await checked.resolves.toBeUndefined();
+      } finally {
+        rmSync(outDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it.runIf(process.platform === "win32")("must load under the packaged Windows app itself", async () => {
+    const { outDir, write, context } = await packed("win32", HOST_ARCH);
+    try {
+      // Node stands in for the app, which is run as Node.
+      copyFileSync(process.execPath, path.join(outDir, "Loxaic Beta.exe"));
+      write("server/package.json", JSON.stringify({ type: "module" }));
+      write("server/dist/node.js", `console.error("no session token on stdin"); process.exit(2);`);
+      await expect(checkPackagedApp(context)).resolves.toBeUndefined();
+      write("server/dist/node.js", `import "not-installed";`);
+      await expect(checkPackagedApp(context)).rejects.toThrow(/cannot load its server: exit code 1[\s\S]*not-installed/);
+    } finally {
+      rmSync(outDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
 
 describe("the electron-builder config", () => {
   it("packages the stable app by default", () => {
@@ -154,7 +216,7 @@ describe("the electron-builder config", () => {
     const { PAYLOAD_REQUIRED } = await import("../server-payload.mjs");
     const make = (rel) => {
       mkdirSync(path.dirname(path.join(resourcesDir, rel)), { recursive: true });
-      writeFileSync(path.join(resourcesDir, rel), "");
+      writeFileSync(path.join(resourcesDir, rel), rel.endsWith("package.json") ? "{}" : "");
     };
     try {
       for (const required of PAYLOAD_REQUIRED.filter((r) => !r.startsWith("node_modules/"))) make(`server/${required}`);
@@ -189,7 +251,7 @@ describe("the electron-builder config", () => {
     const context = { appOutDir: "/unused", electronPlatformName: "darwin", arch: 3, packager: { getResourcesDir: () => resourcesDir } };
     const make = (rel) => {
       mkdirSync(path.dirname(path.join(resourcesDir, rel)), { recursive: true });
-      writeFileSync(path.join(resourcesDir, rel), "");
+      writeFileSync(path.join(resourcesDir, rel), rel.endsWith("package.json") ? "{}" : "");
     };
     try {
       const { PAYLOAD_REQUIRED } = await import("../server-payload.mjs");
@@ -220,7 +282,7 @@ describe("the electron-builder config", () => {
     const resourcesDir = path.join(contentsDir, "Resources");
     const make = (rel) => {
       mkdirSync(path.dirname(path.join(resourcesDir, rel)), { recursive: true });
-      writeFileSync(path.join(resourcesDir, rel), "");
+      writeFileSync(path.join(resourcesDir, rel), rel.endsWith("package.json") ? "{}" : "");
     };
     try {
       const { PAYLOAD_REQUIRED } = await import("../server-payload.mjs");
@@ -243,14 +305,15 @@ describe("the electron-builder config", () => {
     const resourcesDir = path.join(outDir, "resources");
     const make = (rel) => {
       mkdirSync(path.dirname(path.join(resourcesDir, rel)), { recursive: true });
-      writeFileSync(path.join(resourcesDir, rel), "");
+      writeFileSync(path.join(resourcesDir, rel), rel.endsWith("package.json") ? "{}" : "");
     };
     try {
       const { PAYLOAD_REQUIRED } = await import("../server-payload.mjs");
       for (const required of PAYLOAD_REQUIRED) make(`server/${required}`);
-      for (const executable of [...postgresExecutables("linux", "x64"), ...postgresExecutables("win32", "x64")]) make(`app/node_modules/${executable}`);
-      // electron-builder's Arch enum: 1 is x64.
-      const context = { appOutDir: outDir, arch: 1, packager: { getResourcesDir: () => resourcesDir } };
+      // An arch this machine is not, so no packaged app is run.
+      const [arch, archName] = OTHER_ARCH;
+      for (const executable of [...postgresExecutables("linux", archName), ...postgresExecutables("win32", archName)]) make(`app/node_modules/${executable}`);
+      const context = { appOutDir: outDir, arch, packager: { getResourcesDir: () => resourcesDir } };
       await expect(checkPackagedApp({ ...context, electronPlatformName: "linux" })).resolves.toBeUndefined();
       await expect(checkPackagedApp({ ...context, electronPlatformName: "win32" })).resolves.toBeUndefined();
     } finally {

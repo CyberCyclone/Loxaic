@@ -1,8 +1,9 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, beforeEach, describe, it, expect } from "vitest";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { PAYLOAD_KEEP, PAYLOAD_REQUIRED, missingFromPayload, pruneToPayload } from "../server-payload.mjs";
+import { PAYLOAD_KEEP, PAYLOAD_REQUIRED, linksIn, missingFromPayload, pruneToPayload, serverLoadProblem, unreachableDependencies } from "../server-payload.mjs";
 
 /**
  * `pnpm deploy` copies every file in apps/server that npm would not ignore, and a checkout that
@@ -67,6 +68,91 @@ describe("pruneToPayload", () => {
       rmSync(dir, { recursive: true, force: true });
       rmSync(outside, { recursive: true, force: true });
     }
+  });
+});
+
+describe("the payload's dependencies", () => {
+  let dir;
+  beforeEach(() => { dir = mkdtempSync(path.join(os.tmpdir(), "payload-")); });
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+
+  const pkg = (at, contents = {}) => {
+    mkdirSync(path.join(dir, at), { recursive: true });
+    writeFileSync(path.join(dir, at, "package.json"), JSON.stringify(contents));
+  };
+
+  it("are found beside a package, inside it, or above it, and an optional one may be absent", () => {
+    pkg("", { dependencies: { a: "1", "@s/b": "1" } });
+    pkg("node_modules/a", { dependencies: { "@s/b": "1", c: "2", mac: "1" }, optionalDependencies: { mac: "1" } });
+    pkg("node_modules/a/node_modules/c", { dependencies: { "@s/b": "1" } });
+    pkg("node_modules/@s/b", { dependencies: { a: "1" } });
+    expect(unreachableDependencies(dir)).toEqual([]);
+  });
+
+  it("are named when Node would not find them, a copy inside another package included", () => {
+    pkg("", { dependencies: { a: "1", gone: "1" } });
+    pkg("node_modules/a", { dependencies: { c: "1" } });
+    pkg("node_modules/b/node_modules/c");
+    pkg("node_modules/b");
+    expect(unreachableDependencies(dir)).toEqual(["the server -> gone", `${path.join("node_modules", "a")} -> c`]);
+  });
+
+  it("are not found through pnpm's links, which a Windows installer does not keep", () => {
+    // pnpm's layout, as it shipped: it works until the links become copies.
+    const stored = (id, name) => path.join(dir, "node_modules/.pnpm", id, "node_modules", name);
+    pkg("", { dependencies: { a: "1" } });
+    pkg("node_modules/.pnpm/a@1/node_modules/a", { dependencies: { b: "1" } });
+    pkg("node_modules/.pnpm/b@1/node_modules/b");
+    symlinkSync(stored("b@1", "b"), stored("a@1", "b"), "junction");
+    symlinkSync(stored("a@1", "a"), path.join(dir, "node_modules/a"), "junction");
+    expect(unreachableDependencies(dir)).toEqual(["the server -> a", `${path.relative(dir, stored("a@1", "a"))} -> b`]);
+    expect(linksIn(dir).sort()).toEqual([path.relative(dir, stored("a@1", "b")), path.join("node_modules", "a")].sort());
+  });
+
+  it("are looked for no higher than the payload, however its path is written", () => {
+    pkg("");
+    pkg("node_modules/a", { dependencies: { gone: "1" } });
+    // Comparing paths as written, this never reached its stopping point. A
+    // process of its own, so a loop fails here instead of hanging the suite.
+    const script = `import(process.argv[1]).then((m) => console.log(JSON.stringify(m.unreachableDependencies(process.argv[2]))))`;
+    const module = new URL("../server-payload.mjs", import.meta.url).href;
+    const written = [path.dirname(dir), ".", path.basename(dir)].join(path.sep);
+    const result = spawnSync(process.execPath, ["-e", script, module, written], { encoding: "utf8", timeout: 10_000 });
+    expect(result.error).toBeUndefined();
+    expect(JSON.parse(result.stdout)).toEqual([`${path.join("node_modules", "a")} -> gone`]);
+  }, 15_000);
+});
+
+describe("serverLoadProblem", () => {
+  let dir;
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(os.tmpdir(), "payload-"));
+    mkdirSync(path.join(dir, "dist"));
+    writeFileSync(path.join(dir, "package.json"), JSON.stringify({ type: "module" }));
+  });
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+  const problem = (source) => {
+    writeFileSync(path.join(dir, "dist/node.js"), source);
+    return serverLoadProblem(process.execPath, dir);
+  };
+
+  it("is null when the node loads and stops for want of a token", () => {
+    expect(problem(`console.error("[node] no session token on stdin"); process.exit(2);`)).toBeNull();
+  });
+
+  it("says which package could not be found", () => {
+    expect(problem(`import "not-installed"; console.error("no session token on stdin"); process.exit(2);`)).toMatch(
+      /^exit code 1\n[\s\S]*Cannot find package 'not-installed'/,
+    );
+  });
+
+  it("does not take another reason to stop for having loaded", () => {
+    expect(problem(`console.error("LOXAIC_API_URL is not set"); process.exit(2);`)).toMatch(/^exit code 2\nLOXAIC_API_URL is not set/);
+    expect(problem(`console.error("no session token on stdin");`)).toMatch(/^exit code 0/);
+  });
+
+  it("says so when the app cannot be started", () => {
+    expect(serverLoadProblem(path.join(dir, "absent.exe"), dir)).toMatch(/ENOENT/);
   });
 });
 
