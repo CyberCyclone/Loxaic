@@ -6,6 +6,7 @@ import { describeFetchError } from "./fetch-error.js";
 import { forwardPowerEvents } from "./power.js";
 import { launchSplashPageUrl, SPLASH_BACKGROUND } from "./launch-splash.js";
 import { windowIconOptions } from "./window-icon.js";
+import { nameWindow } from "./window-title.js";
 import { DEV_SERVER_WAIT_MS, devUrls, isMetroStatus, loadDevRenderer, serverWaitingPageUrl, waitUntil } from "./dev-launch.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -467,6 +468,7 @@ async function runGui() {
           titleBarStyle: "hiddenInset",
           webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
         });
+        nameWindow(startupSplash, appVariant().productName);
         // Caught: closing the splash while it loads rejects this, and an
         // unhandled rejection is an uncaught exception in the main process.
         void startupSplash.loadURL(serverWaitingPageUrl(devServerUrl, DEV_SERVER_WAIT_MS / 1000)).catch(() => undefined);
@@ -1089,7 +1091,7 @@ async function runGui() {
         chosen = preset;
       } else {
         const result = await dialog.showOpenDialog(mainWindow ?? undefined, {
-          title: "Choose a folder for Loxaic to work in",
+          title: `Choose a folder for ${appVariant().productName} to work in`,
           properties: ["openDirectory", "createDirectory"],
         });
         if (result.canceled || result.filePaths.length === 0) return { canceled: true };
@@ -1179,6 +1181,7 @@ async function runGui() {
     // and the dev-server waiting window must not sit beside this one all the
     // while, still saying it waits for a server that has answered.
     const win = mainWindow;
+    nameWindow(win, appVariant().productName);
     win.on("closed", () => { if (mainWindow === win) mainWindow = null; });
     if (startupSplash) {
       if (!startupSplash.isDestroyed()) startupSplash.destroy();
@@ -1219,6 +1222,7 @@ async function runGui() {
         backgroundColor: SPLASH_BACKGROUND,
         webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
       });
+      nameWindow(startupSplash, appVariant().productName);
       void startupSplash.loadURL(launchSplashPageUrl()).catch(() => undefined);
     }
     try {
