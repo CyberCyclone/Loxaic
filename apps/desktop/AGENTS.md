@@ -15,6 +15,7 @@ The Electron app and its supervisor (`src/supervisor/`), which runs an embedded 
 - **IPC channels are fixed names and none takes a path, URL or command from the renderer.** `loxaic:pickDirectory` takes no argument, `loxaic:executor.removeRoot` only narrows the list, and `openAuthUrl` opens only the link the sidecar printed.
 - Wrap pushed listeners in `preload.cjs` so the renderer never receives Electron's `IpcRendererEvent` (its `sender` reaches back into the main process).
 - `power.js` forwards `powerMonitor` events as `loxaic:power`; a wake counts only while the window is showing.
+- Name every `BrowserWindow` with `nameWindow(win, appVariant().productName)` (`window-title.js`): otherwise Electron shows the page's `<title>`, which is "Loxaic" in every build, Loxaic Beta's included.
 
 ## Dev launch
 
