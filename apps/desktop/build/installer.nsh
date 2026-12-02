@@ -47,8 +47,11 @@ Var pid
     !insertmacro endInstalledProcesses
     # What an interrupted run left behind.
     ${if} ${FileExists} "${OLD_RESOURCES}\*.*"
+      !insertmacro oldResourcesIsLink $R1
       ${if} ${FileExists} "$INSTDIR\resources\*.*"
-        # The installed version is whole, so this is a stale copy.
+      ${orIf} $R1 == 1
+        # The installed version is whole, so this is a stale copy. This app
+        # never makes a link there, so a link is never its files either.
         StrCpy $R1 0
         deleteStale:
           IntOp $R1 $R1 + 1
@@ -102,10 +105,10 @@ Var pid
   ${endIf}
 !macroend
 
-# Ends every process whose program file is under $INSTDIR, except this one.
-# Without PowerShell, electron-builder's check ends only the app's own
-# executable, by name. If the app was force-closed, what it started (the
-# embedded Postgres, the server, tsnet-proxy) is still running from
+# Ends every process whose program file is under $INSTDIR or OLD_RESOURCES,
+# except this one. Without PowerShell, electron-builder's check ends only the
+# app's own executable, by name. If the app was force-closed, what it started
+# (the embedded Postgres, the server, tsnet-proxy) is still running from
 # resources/. A name alone is never enough here, since other software runs
 # its own postgres.exe, so the path is compared; Win32 calls through the
 # System plugin need neither PowerShell nor wmic, which Windows 11 is removing.
@@ -122,10 +125,41 @@ Var pid
   Push $9
   Push $R0
   Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
   System::Call 'kernel32::GetCurrentProcessId()i.r9'
   # The separator keeps "Loxaic Beta" out of "Loxaic".
-  StrCpy $8 "$INSTDIR\"
-  StrLen $7 $8
+  !insertmacro finalPath "$INSTDIR" $7
+  StrCpy $7 "$7\"
+  # Only the folder OLD_RESOURCES is in is resolved, and its own name kept as
+  # it is: a link there is not this app's, and following it would end what
+  # runs wherever it points.
+  StrCpy $R2 "${OLD_RESOURCES}"
+  StrLen $R3 $R2
+  ${do}
+    IntOp $R3 $R3 - 1
+    StrCpy $R4 $R2 1 $R3
+    ${if} $R4 == "\"
+    ${orIf} $R3 <= 0
+      ${exitDo}
+    ${endIf}
+  ${loop}
+  IntOp $R3 $R3 + 1
+  StrCpy $8 $R2 $R3
+  StrCpy $R2 $R2 "" $R3
+  !insertmacro finalPath $8 $8
+  StrCpy $R3 $8 1 -1
+  ${if} $R3 != "\"
+    StrCpy $8 "$8\"
+  ${endIf}
+  StrCpy $8 "$8$R2\"
+  # Resolving a program's path opens its file, which can block for the
+  # network's timeout. A program on a network or removable drive can be
+  # another name for the install folder only when that is not on a local disk.
+  !insertmacro isLocalDisk "$INSTDIR" $R6
   StrCpy $6 0
   endProcesses_pass:
     IntOp $6 $6 + 1
@@ -162,8 +196,20 @@ Var pid
       ${endIf}
       System::Call 'kernel32::QueryFullProcessImageNameW(p r4, i 0, w .R0, *i ${NSIS_MAX_STRLEN})i.R1'
       ${if} $R1 != 0
-        StrCpy $R1 $R0 $7
-        ${if} $R1 == $8
+        StrCpy $R1 0
+        !insertmacro isUnder $R0 "$INSTDIR\"
+        !insertmacro isUnder $R0 "${OLD_RESOURCES}\"
+        ${if} $R1 == 0
+          !insertmacro isLocalDisk $R0 $R2
+          ${if} $R2 == 1
+          ${orIf} $R6 == 0
+            # Started through another name for the same folder.
+            !insertmacro finalPath $R0 $R2
+            !insertmacro isUnder $R2 $7
+            !insertmacro isUnder $R2 $8
+          ${endIf}
+        ${endIf}
+        ${if} $R1 == 1
           DetailPrint "Closing $R0"
           System::Call 'kernel32::TerminateProcess(p r4, i 1)i.R1'
           ${if} $R1 != 0
@@ -182,6 +228,11 @@ Var pid
       Goto endProcesses_pass
     ${endIf}
   endProcesses_done:
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
   Pop $R1
   Pop $R0
   Pop $9
@@ -194,6 +245,73 @@ Var pid
   Pop $2
   Pop $1
   Pop $0
+!macroend
+
+# Sets OUT to the form of PATH that every other name for it resolves to: long
+# names, with any 8.3 name, subst or mapped drive, junction or symbolic link
+# followed. OUT is PATH unchanged where that cannot be read. Uses $R3 to $R5.
+!macro finalPath PATH OUT
+  StrCpy ${OUT} "${PATH}"
+  # Passed in a register, so no character in the path is read as call syntax.
+  StrCpy $R5 "${PATH}"
+  # Any sharing, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS (for a folder),
+  # and no access asked for, so a running program's file opens too.
+  System::Call 'kernel32::CreateFileW(w R5, i 0, i 7, p 0, i 3, i 0x02000000, p 0)p.R4'
+  ${if} $R4 != -1
+  ${andIf} $R4 != 0
+    System::Call 'kernel32::GetFinalPathNameByHandleW(p R4, w .R5, i ${NSIS_MAX_STRLEN}, i 0)i.R3'
+    ${if} $R3 > 0
+    ${andIf} $R3 < ${NSIS_MAX_STRLEN}
+      StrCpy ${OUT} $R5
+    ${endIf}
+    System::Call 'kernel32::CloseHandle(p R4)'
+  ${endIf}
+!macroend
+
+# Sets $R1 to 1 when PATH starts with PREFIX, ignoring case. Uses $R3 and $R4.
+!macro isUnder PATH PREFIX
+  StrLen $R3 "${PREFIX}"
+  StrCpy $R4 "${PATH}" $R3
+  ${if} $R4 == "${PREFIX}"
+    StrCpy $R1 1
+  ${endIf}
+!macroend
+
+# Sets OUT to 1 when PATH is on a fixed disk or RAM disk (which a subst drive
+# reports for the disk it maps), and to 0 for a network folder, a network,
+# removable or optical drive, or anything unreadable. Uses $R3 and $R4.
+!macro isLocalDisk PATH OUT
+  StrCpy ${OUT} 0
+  StrCpy $R3 "${PATH}" 1 1
+  ${if} $R3 == ":"
+    StrCpy $R3 "${PATH}" 2
+    StrCpy $R3 "$R3\"
+    System::Call 'kernel32::GetDriveTypeW(w R3)i.R4'
+    # DRIVE_FIXED, DRIVE_RAMDISK
+    ${if} $R4 == 3
+    ${orIf} $R4 == 6
+      StrCpy ${OUT} 1
+    ${endIf}
+  ${endIf}
+!macroend
+
+# Sets OUT to 1 when OLD_RESOURCES is a junction or symbolic link, else 0.
+# RMDir /r deletes what a junction points to, not the junction.
+!macro oldResourcesIsLink OUT
+  # Passed on the stack, so no character in the path is read as call syntax.
+  Push "${OLD_RESOURCES}"
+  System::Call 'kernel32::GetFileAttributesW(w s)i.s'
+  Pop ${OUT}
+  # INVALID_FILE_ATTRIBUTES: nothing there.
+  ${if} ${OUT} == -1
+    StrCpy ${OUT} 0
+  ${else}
+    # FILE_ATTRIBUTE_REPARSE_POINT
+    IntOp ${OUT} ${OUT} & 0x400
+    ${if} ${OUT} != 0
+      StrCpy ${OUT} 1
+    ${endIf}
+  ${endIf}
 !macroend
 
 # Replaces electron-builder's handling of the old uninstaller's result
@@ -249,14 +367,21 @@ Var pid
 
 # One attempt. ID keeps the labels unique: the macro is used more than once.
 !macro tryDeleteOldResources ID
-  RMDir /r "${OLD_RESOURCES}"
-  ${if} ${FileExists} "${OLD_RESOURCES}\*.*"
+  Push $R2
+  Push $R3
+  Push $R4
+  !insertmacro oldResourcesIsLink $R2
+  ${if} $R2 == 1
+    # Without /r, RMDir removes the link and nothing it points to.
+    RMDir "${OLD_RESOURCES}"
+  ${else}
+    RMDir /r "${OLD_RESOURCES}"
+  ${endIf}
+  ${if} $R2 == 0
+  ${andIf} ${FileExists} "${OLD_RESOURCES}\*.*"
     # RMDir cannot delete a path of 260 characters or more without the \\?\
     # prefix. A network folder (\\server\share) takes \\?\UNC\server\share,
     # which NSIS's RMDir refuses and rd accepts.
-    Push $R2
-    Push $R3
-    Push $R4
     StrCpy $R2 "${OLD_RESOURCES}"
     StrCpy $R3 $R2 2
     ${if} $R3 == "\\"
@@ -278,8 +403,8 @@ Var pid
     ${else}
       RMDir /r "\\?\$R2"
     ${endIf}
-    Pop $R4
-    Pop $R3
-    Pop $R2
   ${endIf}
+  Pop $R4
+  Pop $R3
+  Pop $R2
 !macroend
