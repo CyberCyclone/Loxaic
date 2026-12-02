@@ -71,15 +71,35 @@ Var pid
       ${if} ${FileExists} "$INSTDIR\r\*.*"
         # RMDir cannot delete a path of 260 characters or more without this
         # prefix. Stopping there would leave no working version, and running
-        # the installer again would stop at the same file.
-        RMDir /r "\\?\$INSTDIR\r"
+        # the installer again would stop at the same file. A network folder
+        # (\\server\share) is written \\?\UNC\server\share, which NSIS's RMDir
+        # refuses and rd accepts.
+        Push $R2
+        Push $R3
+        StrCpy $R2 "$INSTDIR\r"
+        StrCpy $R3 $R2 2
+        ${if} $R3 == "\\"
+          StrCpy $R2 $R2 "" 2
+          StrCpy $R2 "\\?\UNC\$R2"
+          nsExec::Exec '"$SYSDIR\cmd.exe" /d /c rd /s /q "$R2"'
+          Pop $R3
+        ${else}
+          StrCpy $R2 "\\?\$R2"
+          RMDir /r "$R2"
+        ${endIf}
+        Pop $R3
+        Pop $R2
       ${endIf}
       ${if} ${FileExists} "$INSTDIR\r\*.*"
         ${if} $R1 < 5
           Sleep 1000
           Goto deleteResources_${ID}
         ${endIf}
-        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Some of the old version's files could not be deleted from $INSTDIR\r.$\r$\n$\r$\nClose anything using them, then click Retry. If you cancel, ${PRODUCT_NAME} will not work until you run this installer again. Your data is not affected." /SD IDCANCEL IDRETRY deleteResources_${ID}
+        DetailPrint "Could not delete $INSTDIR\r; ${PRODUCT_NAME} will not start until the installer is run again."
+        # No /SD: by now the old version is already taken apart, so even a
+        # silent update (electron-updater runs one) must say why the app will
+        # not start, rather than quit unseen.
+        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Some of the old version's files could not be deleted from $INSTDIR\r.$\r$\n$\r$\nClose anything using them, then click Retry. If you cancel, ${PRODUCT_NAME} will not work until you run this installer again. Your data is not affected." IDRETRY deleteResources_${ID}
         SetErrorLevel 2
         Quit
       ${endIf}

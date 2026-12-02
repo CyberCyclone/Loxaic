@@ -218,8 +218,37 @@ describe("the electron-builder config", () => {
     it("can delete paths past Windows' 260 characters", () => {
       // Without the prefix such a path stops the deletion on every run, after
       // the old version has already been taken apart.
-      const deletes = macro("deleteRenamedResources").filter((line) => line.startsWith("RMDir"));
-      expect(deletes).toEqual(['RMDir /r "$INSTDIR\\r"', 'RMDir /r "\\\\?\\$INSTDIR\\r"']);
+      const lines = macro("deleteRenamedResources");
+      // A network folder has its own prefixed form, which only rd removes.
+      expect(lines.filter((line) => line.startsWith("RMDir"))[0]).toBe('RMDir /r "$INSTDIR\\r"');
+      const start = lines.indexOf('StrCpy $R2 "$INSTDIR\\r"');
+      expect(lines.slice(start - 2, start + 13)).toEqual([
+        "Push $R2",
+        "Push $R3",
+        'StrCpy $R2 "$INSTDIR\\r"',
+        "StrCpy $R3 $R2 2",
+        '${if} $R3 == "\\\\"',
+        'StrCpy $R2 $R2 "" 2',
+        'StrCpy $R2 "\\\\?\\UNC\\$R2"',
+        `nsExec::Exec '"$SYSDIR\\cmd.exe" /d /c rd /s /q "$R2"'`,
+        "Pop $R3",
+        "${else}",
+        'StrCpy $R2 "\\\\?\\$R2"',
+        'RMDir /r "$R2"',
+        "${endIf}",
+        "Pop $R3",
+        "Pop $R2",
+      ]);
+    });
+
+    it("say why the app will not start once its files are gone, even in a silent update", () => {
+      // Before the rename nothing has changed, so a silent run may give up
+      // quietly; after it, the app is broken until the installer runs again.
+      const box = (lines) => lines.filter((line) => line.startsWith("MessageBox"));
+      expect(box(macro("removeOldResources"))).toEqual([expect.stringContaining("/SD IDCANCEL IDRETRY renameResources")]);
+      const after = box(macro("deleteRenamedResources"));
+      expect(after).toHaveLength(1);
+      expect(after[0]).not.toContain("/SD");
     });
   });
 
