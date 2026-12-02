@@ -184,6 +184,10 @@ describe("the electron-builder config", () => {
       expect(start, name).toBeGreaterThanOrEqual(0);
       return lines.slice(start + 1, lines.indexOf("!macroend", start));
     };
+    const define = (name) => {
+      const script = readFileSync(path.resolve(desktopDir, configFor(undefined).nsis.include), "utf8");
+      return new RegExp(`^!define ${name} (.*)$`, "m").exec(script)?.[1]?.trim();
+    };
 
     it("are included in both variants", () => {
       for (const variant of ["production", "beta"]) {
@@ -193,62 +197,81 @@ describe("the electron-builder config", () => {
       }
     });
 
-    it("close the app first, and never remove files from the uninstaller", () => {
+    it("close the app first, and never move files from the uninstaller", () => {
       // Defining customCheckAppRunning replaces electron-builder's own check,
       // so ours has to run it. The uninstaller runs this macro as well.
       expect(macro("customCheckAppRunning")).toEqual([
         "!insertmacro IS_POWERSHELL_AVAILABLE",
         "!insertmacro _CHECK_APP_RUNNING",
         "!ifndef BUILD_UNINSTALLER",
-        "!insertmacro removeOldResources",
+        "!insertmacro moveOldResources",
         "!endif",
       ]);
     });
 
-    it("rename the old files before deleting any, and only where the app is installed", () => {
-      const lines = macro("removeOldResources");
+    it("move the old files beside the install folder, and delete none of them before the old uninstaller runs", () => {
+      // Beside $INSTDIR: the old uninstaller does not touch it, and it is on
+      // the same volume, so the move is one rename.
+      expect(define("OLD_RESOURCES")).toBe('"$INSTDIR.old"');
+      const lines = macro("moveOldResources");
       expect(lines[0]).toBe('${if} ${FileExists} "$INSTDIR\\${UNINSTALL_FILENAME}"');
-      const rename = lines.indexOf('Rename "$INSTDIR\\resources" "$INSTDIR\\r"');
-      expect(rename).toBeGreaterThan(0);
-      expect(lines.indexOf("!insertmacro deleteRenamedResources renamed")).toBeGreaterThan(rename);
-      // Nothing here deletes resources/ under its own name, which could stop halfway.
+      expect(lines).toContain('Rename "$INSTDIR\\resources" "${OLD_RESOURCES}"');
       expect(lines.filter((line) => /^(RMDir|Delete)\b/.test(line))).toEqual([]);
+      // The one delete here is of a stale copy, and only while resources/ is whole.
+      const stale = lines.indexOf("!insertmacro tryDeleteOldResources stale");
+      expect(lines.slice(stale - 5, stale)).toEqual([
+        '${if} ${FileExists} "${OLD_RESOURCES}\\*.*"',
+        '${if} ${FileExists} "$INSTDIR\\resources\\*.*"',
+        "StrCpy $R1 0",
+        "deleteStale:",
+        "IntOp $R1 $R1 + 1",
+      ]);
+      // Otherwise the leftover is the installed version's own, and goes back.
+      expect(lines.indexOf('Rename "${OLD_RESOURCES}" "$INSTDIR\\resources"')).toBeGreaterThan(stale);
     });
 
-    it("can delete paths past Windows' 260 characters", () => {
-      // Without the prefix such a path stops the deletion on every run, after
-      // the old version has already been taken apart.
-      const lines = macro("deleteRenamedResources");
-      // A network folder has its own prefixed form, which only rd removes.
-      expect(lines.filter((line) => line.startsWith("RMDir"))[0]).toBe('RMDir /r "$INSTDIR\\r"');
-      const start = lines.indexOf('StrCpy $R2 "$INSTDIR\\r"');
-      expect(lines.slice(start - 2, start + 13)).toEqual([
-        "Push $R2",
-        "Push $R3",
-        'StrCpy $R2 "$INSTDIR\\r"',
-        "StrCpy $R3 $R2 2",
-        '${if} $R3 == "\\\\"',
-        'StrCpy $R2 $R2 "" 2',
-        'StrCpy $R2 "\\\\?\\UNC\\$R2"',
-        `nsExec::Exec '"$SYSDIR\\cmd.exe" /d /c rd /s /q "$R2"'`,
-        "Pop $R3",
-        "${else}",
-        'StrCpy $R2 "\\\\?\\$R2"',
-        'RMDir /r "$R2"',
-        "${endIf}",
-        "Pop $R3",
-        "Pop $R2",
+    it("put the old files back when the old uninstaller fails, and delete them when it succeeds", () => {
+      const lines = macro("customUnInstallCheck");
+      const failed = lines.indexOf("${elseif} $R0 != 0");
+      const succeeded = lines.indexOf("${else}", failed);
+      expect(failed).toBeGreaterThan(0);
+      const restore = lines.indexOf('Rename "${OLD_RESOURCES}" "$INSTDIR\\resources"');
+      expect(restore).toBeGreaterThan(failed);
+      expect(restore).toBeLessThan(succeeded);
+      // What electron-builder's own handling does, which this replaces.
+      expect(lines.slice(succeeded - 4, succeeded)).toEqual([
+        'MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"',
+        "DetailPrint `Uninstall was not successful. Uninstaller error code: $R0.`",
+        "SetErrorLevel 2",
+        "Quit",
+      ]);
+      expect(lines[0]).toBe("${if} ${Errors}");
+      expect(lines.slice(succeeded + 1)).toEqual(["!insertmacro deleteOldResourcesQuietly uninstalled", "${endIf}"]);
+      expect(lines.slice(1, failed)).toEqual([
+        "DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`",
+        "!insertmacro deleteOldResourcesQuietly launchFailed",
       ]);
     });
 
-    it("say why the app will not start once its files are gone, even in a silent update", () => {
-      // Before the rename nothing has changed, so a silent run may give up
-      // quietly; after it, the app is broken until the installer runs again.
-      const box = (lines) => lines.filter((line) => line.startsWith("MessageBox"));
-      expect(box(macro("removeOldResources"))).toEqual([expect.stringContaining("/SD IDCANCEL IDRETRY renameResources")]);
-      const after = box(macro("deleteRenamedResources"));
-      expect(after).toHaveLength(1);
-      expect(after[0]).not.toContain("/SD");
+    it("can delete paths past Windows' 260 characters, on a network folder too", () => {
+      const lines = macro("tryDeleteOldResources");
+      expect(lines[0]).toBe('RMDir /r "${OLD_RESOURCES}"');
+      expect(lines).toContain('RMDir /r "\\\\?\\$R2"');
+      // A network folder's prefixed form, which only rd removes, and never a
+      // path with a % in it, which cmd would expand into another folder.
+      const rd = lines.indexOf(`nsExec::Exec '"$SYSDIR\\cmd.exe" /d /c rd /s /q "\\\\?\\UNC\\$R2"'`);
+      expect(rd).toBeGreaterThan(0);
+      expect(lines.slice(rd - 2, rd)).toEqual(['${if} $R3 == ""', 'StrCpy $R2 $R2 "" 2']);
+      expect(lines).toContain('${andIf} $R3 != "%"');
+    });
+
+    it("say nothing has changed while that is so, and always say when the old version cannot start", () => {
+      const boxes = (name) => macro(name).filter((line) => line.startsWith("MessageBox"));
+      // Before the move a silent install (/S) may give up quietly.
+      for (const box of boxes("moveOldResources")) expect(box).toContain("/SD IDCANCEL");
+      expect(boxes("moveOldResources").filter((box) => box.includes("Nothing has been changed"))).toHaveLength(2);
+      // Once the old version is missing its files, not even /S may hide that.
+      for (const box of boxes("customUnInstallCheck")) expect(box).not.toContain("/SD");
     });
   });
 

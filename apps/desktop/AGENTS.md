@@ -33,7 +33,7 @@ The Electron app and its supervisor (`src/supervisor/`), which runs an embedded 
 ## Packaging (`scripts/`)
 
 - `build-server.mjs` must ship everything the server needs at runtime: `node_modules/yaml`, and every file `sandbox.Dockerfile` `COPY`s (e.g. `sandbox/extract.py`). Its required-file list is the check.
-- A Windows upgrade runs the uninstaller of the version already installed: fix an upgrade in the new installer (`build/installer.nsh`), never only in the uninstaller. No test runs that script: after changing it, compile it and run its cleanup on throwaway folders, with a locked file and a path over 260 characters.
+- A Windows upgrade runs the uninstaller of the version already installed: fix an upgrade in the new installer (`build/installer.nsh`), never only in the uninstaller. No test runs that script: after changing it, compile it and run its cleanup on throwaway folders, with a locked file, a path over 260 characters and an old uninstaller that fails.
 - After an embedded-postgres bump, run `collectNative` over every platform's tarball; Windows carries the most libraries and no local test sees it.
 
 ## Versions and variants
