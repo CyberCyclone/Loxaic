@@ -308,30 +308,72 @@ describe("the electron-builder config", () => {
       // Other software runs its own postgres.exe, and neither PowerShell nor
       // wmic can be relied on.
       expect(lines.filter((line) => /tasklist|taskkill|wmic|powershell|nsProcess|\/IM\b/i.test(line))).toEqual([]);
-      // The separator keeps a sibling folder ("Loxaic Beta") out.
-      expect(lines).toContain('StrCpy $8 "$INSTDIR\\"');
-      expect(lines).toContain("StrLen $7 $8");
+      // Both folders a process can run from, each with the separator that
+      // keeps a sibling ("Loxaic Beta") out, in the form other names resolve to.
+      const prefixes = lines.indexOf('!insertmacro finalPath "$INSTDIR" $7');
+      expect(lines.slice(prefixes, prefixes + 4)).toEqual([
+        '!insertmacro finalPath "$INSTDIR" $7',
+        'StrCpy $7 "$7\\"',
+        '!insertmacro finalPath "${OLD_RESOURCES}" $8',
+        'StrCpy $8 "$8\\"',
+      ]);
       const query = lines.findIndex((line) => line.includes("kernel32::QueryFullProcessImageNameW("));
       const terminate = lines.findIndex((line) => line.includes("kernel32::TerminateProcess("));
-      expect(query).toBeGreaterThan(0);
+      expect(query).toBeGreaterThan(prefixes);
+      // The path as reported first, then its final form against theirs.
       expect(lines.slice(query + 1, terminate)).toEqual([
         "${if} $R1 != 0",
-        "StrCpy $R1 $R0 $7",
-        "${if} $R1 == $8",
+        "StrCpy $R1 0",
+        '!insertmacro isUnder $R0 "$INSTDIR\\"',
+        '!insertmacro isUnder $R0 "${OLD_RESOURCES}\\"',
+        "${if} $R1 == 0",
+        "!insertmacro finalPath $R0 $R2",
+        "!insertmacro isUnder $R2 $7",
+        "!insertmacro isUnder $R2 $8",
+        "${endIf}",
+        "${if} $R1 == 1",
         'DetailPrint "Closing $R0"',
       ]);
       // Never the installer itself, and its files are free once it returns.
       expect(lines).toContain("System::Call 'kernel32::GetCurrentProcessId()i.r9'");
       expect(lines.slice(lines.indexOf("${while} $3 < $2")).slice(0, 8)).toContain("${if} $4 == $9");
       expect(lines[terminate + 2]).toBe("System::Call 'kernel32::WaitForSingleObject(p r4, i 5000)i'");
-      // It saves every register it uses, so the steps after it are unaffected.
+      // It saves every register it and the macros it uses touch, so the steps
+      // after it are unaffected.
       const pushed = lines.filter((line) => line.startsWith("Push ")).map((line) => line.slice(5));
       const restores = lines.slice(lines.indexOf("endProcesses_done:") + 1);
       const popped = restores.filter((line) => line.startsWith("Pop ")).map((line) => line.slice(4));
       expect(popped).toHaveLength(restores.length);
       expect(popped).toEqual([...pushed].reverse());
-      const used = new Set(lines.join("\n").match(/\$R?\d\b/g));
-      expect(new Set(pushed)).toEqual(used);
+      const used = [lines, macro("finalPath"), macro("isUnder")].flat().join("\n").match(/\$R?\d\b/g);
+      expect(new Set(pushed)).toEqual(new Set(used));
+    });
+
+    it("resolve every other name for a path before comparing it", () => {
+      // An 8.3 name, a junction, or a junction in $INSTDIR itself: the text
+      // differs, the file is the same.
+      const lines = macro("finalPath");
+      expect(lines[0]).toBe('StrCpy ${OUT} "${PATH}"');
+      // Opened with no access and any sharing, so a running program's file
+      // opens; FILE_FLAG_BACKUP_SEMANTICS, so a folder does too.
+      expect(lines).toContain("System::Call 'kernel32::CreateFileW(w R5, i 0, i 7, p 0, i 3, i 0x02000000, p 0)p.R4'");
+      const final = lines.indexOf("System::Call 'kernel32::GetFinalPathNameByHandleW(p R4, w .R5, i ${NSIS_MAX_STRLEN}, i 0)i.R3'");
+      expect(final).toBeGreaterThan(0);
+      // Only a whole result replaces the path; otherwise it stays as given.
+      expect(lines.slice(final + 1, final + 5)).toEqual([
+        "${if} $R3 > 0",
+        "${andIf} $R3 < ${NSIS_MAX_STRLEN}",
+        "StrCpy ${OUT} $R5",
+        "${endIf}",
+      ]);
+      expect(lines).toContain("System::Call 'kernel32::CloseHandle(p R4)'");
+      expect(macro("isUnder")).toEqual([
+        'StrLen $R3 "${PREFIX}"',
+        'StrCpy $R4 "${PATH}" $R3',
+        '${if} $R4 == "${PREFIX}"',
+        "StrCpy $R1 1",
+        "${endIf}",
+      ]);
     });
 
     it("put the old files back when the old uninstaller fails, and delete them when it succeeds", () => {

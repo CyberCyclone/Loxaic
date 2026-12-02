@@ -42,8 +42,8 @@ Var pid
 !macro moveOldResources
   # Only a folder this app was installed in.
   ${if} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
-    # Anything still running from here holds files open, and the rename and
-    # the deletes below would fail on every Retry.
+    # Anything still running from here holds files open, and every rename and
+    # delete below would fail on each Retry.
     !insertmacro endInstalledProcesses
     # What an interrupted run left behind.
     ${if} ${FileExists} "${OLD_RESOURCES}\*.*"
@@ -102,10 +102,10 @@ Var pid
   ${endIf}
 !macroend
 
-# Ends every process whose program file is under $INSTDIR, except this one.
-# Without PowerShell, electron-builder's check ends only the app's own
-# executable, by name. If the app was force-closed, what it started (the
-# embedded Postgres, the server, tsnet-proxy) is still running from
+# Ends every process whose program file is under $INSTDIR or OLD_RESOURCES,
+# except this one. Without PowerShell, electron-builder's check ends only the
+# app's own executable, by name. If the app was force-closed, what it started
+# (the embedded Postgres, the server, tsnet-proxy) is still running from
 # resources/. A name alone is never enough here, since other software runs
 # its own postgres.exe, so the path is compared; Win32 calls through the
 # System plugin need neither PowerShell nor wmic, which Windows 11 is removing.
@@ -122,10 +122,16 @@ Var pid
   Push $9
   Push $R0
   Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
   System::Call 'kernel32::GetCurrentProcessId()i.r9'
   # The separator keeps "Loxaic Beta" out of "Loxaic".
-  StrCpy $8 "$INSTDIR\"
-  StrLen $7 $8
+  !insertmacro finalPath "$INSTDIR" $7
+  StrCpy $7 "$7\"
+  !insertmacro finalPath "${OLD_RESOURCES}" $8
+  StrCpy $8 "$8\"
   StrCpy $6 0
   endProcesses_pass:
     IntOp $6 $6 + 1
@@ -162,8 +168,16 @@ Var pid
       ${endIf}
       System::Call 'kernel32::QueryFullProcessImageNameW(p r4, i 0, w .R0, *i ${NSIS_MAX_STRLEN})i.R1'
       ${if} $R1 != 0
-        StrCpy $R1 $R0 $7
-        ${if} $R1 == $8
+        StrCpy $R1 0
+        !insertmacro isUnder $R0 "$INSTDIR\"
+        !insertmacro isUnder $R0 "${OLD_RESOURCES}\"
+        ${if} $R1 == 0
+          # Started through another name for the same folder.
+          !insertmacro finalPath $R0 $R2
+          !insertmacro isUnder $R2 $7
+          !insertmacro isUnder $R2 $8
+        ${endIf}
+        ${if} $R1 == 1
           DetailPrint "Closing $R0"
           System::Call 'kernel32::TerminateProcess(p r4, i 1)i.R1'
           ${if} $R1 != 0
@@ -182,6 +196,10 @@ Var pid
       Goto endProcesses_pass
     ${endIf}
   endProcesses_done:
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
   Pop $R1
   Pop $R0
   Pop $9
@@ -194,6 +212,36 @@ Var pid
   Pop $2
   Pop $1
   Pop $0
+!macroend
+
+# Sets OUT to the form of PATH that every other name for it resolves to: long
+# names, with any 8.3 name, subst or mapped drive, junction or symbolic link
+# followed. OUT is PATH unchanged where that cannot be read. Uses $R3 to $R5.
+!macro finalPath PATH OUT
+  StrCpy ${OUT} "${PATH}"
+  # Passed in a register, so no character in the path is read as call syntax.
+  StrCpy $R5 "${PATH}"
+  # Any sharing, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS (for a folder),
+  # and no access asked for, so a running program's file opens too.
+  System::Call 'kernel32::CreateFileW(w R5, i 0, i 7, p 0, i 3, i 0x02000000, p 0)p.R4'
+  ${if} $R4 != -1
+  ${andIf} $R4 != 0
+    System::Call 'kernel32::GetFinalPathNameByHandleW(p R4, w .R5, i ${NSIS_MAX_STRLEN}, i 0)i.R3'
+    ${if} $R3 > 0
+    ${andIf} $R3 < ${NSIS_MAX_STRLEN}
+      StrCpy ${OUT} $R5
+    ${endIf}
+    System::Call 'kernel32::CloseHandle(p R4)'
+  ${endIf}
+!macroend
+
+# Sets $R1 to 1 when PATH starts with PREFIX, ignoring case. Uses $R3 and $R4.
+!macro isUnder PATH PREFIX
+  StrLen $R3 "${PREFIX}"
+  StrCpy $R4 "${PATH}" $R3
+  ${if} $R4 == "${PREFIX}"
+    StrCpy $R1 1
+  ${endIf}
 !macroend
 
 # Replaces electron-builder's handling of the old uninstaller's result
