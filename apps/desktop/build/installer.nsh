@@ -42,6 +42,9 @@ Var pid
 !macro moveOldResources
   # Only a folder this app was installed in.
   ${if} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
+    # Anything still running from here holds files open, and the rename and
+    # the deletes below would fail on every Retry.
+    !insertmacro endInstalledProcesses
     # What an interrupted run left behind.
     ${if} ${FileExists} "${OLD_RESOURCES}\*.*"
       ${if} ${FileExists} "$INSTDIR\resources\*.*"
@@ -97,6 +100,100 @@ Var pid
     ${endIf}
     ClearErrors
   ${endIf}
+!macroend
+
+# Ends every process whose program file is under $INSTDIR, except this one.
+# Without PowerShell, electron-builder's check ends only the app's own
+# executable, by name. If the app was force-closed, what it started (the
+# embedded Postgres, the server, tsnet-proxy) is still running from
+# resources/. A name alone is never enough here, since other software runs
+# its own postgres.exe, so the path is compared; Win32 calls through the
+# System plugin need neither PowerShell nor wmic, which Windows 11 is removing.
+!macro endInstalledProcesses
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  Push $8
+  Push $9
+  Push $R0
+  Push $R1
+  System::Call 'kernel32::GetCurrentProcessId()i.r9'
+  # The separator keeps "Loxaic Beta" out of "Loxaic".
+  StrCpy $8 "$INSTDIR\"
+  StrLen $7 $8
+  StrCpy $6 0
+  endProcesses_pass:
+    IntOp $6 $6 + 1
+    StrCpy $5 0
+    StrCpy $1 4096
+    endProcesses_list:
+      System::Alloc $1
+      Pop $0
+      System::Call 'kernel32::K32EnumProcesses(p r0, i r1, *i .r2)i.r3'
+      ${if} $3 == 0
+        System::Free $0
+        Goto endProcesses_done
+      ${endIf}
+      # A full buffer may have left some out.
+      ${if} $2 == $1
+      ${andIf} $1 < 1048576
+        System::Free $0
+        IntOp $1 $1 * 2
+        Goto endProcesses_list
+      ${endIf}
+    StrCpy $3 0
+    ${while} $3 < $2
+      IntPtrOp $4 $0 + $3
+      System::Call '*$4(i .r4)'
+      IntOp $3 $3 + 4
+      ${if} $4 == $9
+      ${orIf} $4 == 0
+        ${continue}
+      ${endIf}
+      # PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+      System::Call 'kernel32::OpenProcess(i 0x101001, i 0, i r4)p.r4'
+      ${if} $4 == 0
+        ${continue}
+      ${endIf}
+      System::Call 'kernel32::QueryFullProcessImageNameW(p r4, i 0, w .R0, *i ${NSIS_MAX_STRLEN})i.R1'
+      ${if} $R1 != 0
+        StrCpy $R1 $R0 $7
+        ${if} $R1 == $8
+          DetailPrint "Closing $R0"
+          System::Call 'kernel32::TerminateProcess(p r4, i 1)i.R1'
+          ${if} $R1 != 0
+            # Its files stay open until it has exited.
+            System::Call 'kernel32::WaitForSingleObject(p r4, i 5000)i'
+            IntOp $5 $5 + 1
+          ${endIf}
+        ${endIf}
+      ${endIf}
+      System::Call 'kernel32::CloseHandle(p r4)'
+    ${endWhile}
+    System::Free $0
+    # Another pass for anything started while this one ran.
+    ${if} $5 > 0
+    ${andIf} $6 < 5
+      Goto endProcesses_pass
+    ${endIf}
+  endProcesses_done:
+  Pop $R1
+  Pop $R0
+  Pop $9
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
 !macroend
 
 # Replaces electron-builder's handling of the old uninstaller's result

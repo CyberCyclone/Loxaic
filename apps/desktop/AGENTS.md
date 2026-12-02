@@ -15,6 +15,7 @@ The Electron app and its supervisor (`src/supervisor/`), which runs an embedded 
 - **IPC channels are fixed names and none takes a path, URL or command from the renderer.** `loxaic:pickDirectory` takes no argument, `loxaic:executor.removeRoot` only narrows the list, and `openAuthUrl` opens only the link the sidecar printed.
 - Wrap pushed listeners in `preload.cjs` so the renderer never receives Electron's `IpcRendererEvent` (its `sender` reaches back into the main process).
 - `power.js` forwards `powerMonitor` events as `loxaic:power`; a wake counts only while the window is showing.
+- Name every `BrowserWindow` with `nameWindow(win, appVariant().productName)` (`window-title.js`): otherwise Electron shows the page's `<title>`, which is "Loxaic" in every build, Loxaic Beta's included.
 
 ## Dev launch
 
@@ -34,7 +35,9 @@ The Electron app and its supervisor (`src/supervisor/`), which runs an embedded 
 
 - `build-server.mjs` must ship everything the server needs at runtime: `node_modules/yaml`, and every file `sandbox.Dockerfile` `COPY`s (e.g. `sandbox/extract.py`). Its required-file list is the check.
 - A Windows upgrade runs the uninstaller of the version already installed: fix an upgrade in the new installer (`build/installer.nsh`), never only in the uninstaller. No test runs that script: after changing it, compile it and run its cleanup on throwaway folders, with a locked file, a path over 260 characters and an old uninstaller that fails.
+- The installer ends processes only by full path under `$INSTDIR\` (`endInstalledProcesses`), never by image name (other software runs `postgres.exe`) and never only through PowerShell or `wmic`, which a machine may lack.
 - After an embedded-postgres bump, run `collectNative` over every platform's tarball; Windows carries the most libraries and no local test sees it.
+- Ship the server payload without links (`flatten-modules.mjs`); never deploy it with `node-linker=hoisted`; never follow links in a packaging check.
 
 ## Versions and variants
 

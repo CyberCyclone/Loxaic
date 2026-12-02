@@ -1,15 +1,15 @@
 // Builds the server payload the packaged desktop app ships and spawns:
 //   resources/server/dist/       bundled server (tsup, @loxaic/* inlined)
-//   resources/server/node_modules  real npm deps via `pnpm deploy` (no
-//                                  workspace symlinks — Electron can't follow
-//                                  them outside the repo)
+//   resources/server/node_modules  real npm deps via `pnpm deploy`, rewritten
+//                                  as plain folders (flatten-modules.mjs)
 //   resources/server/drizzle/    migrations copy for MIGRATIONS_DIR
 // Run via `pnpm --filter @loxaic/desktop build:server`.
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, rmSync, readdirSync, readlinkSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { missingFromPayload, pruneToPayload } from "./server-payload.mjs";
+import { flattenModules } from "./flatten-modules.mjs";
+import { missingFromPayload, pruneToPayload, unreachableDependencies } from "./server-payload.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -111,6 +111,10 @@ for (const link of escapingLinks(outDir)) {
   unlinkSync(link);
 }
 
+// After the escaping links are gone: what is left all points inside the payload.
+const packages = flattenModules(path.join(outDir, "node_modules"));
+console.log(`[build-server] node_modules rewritten without links: ${String(packages)} packages`);
+
 const drizzleSrc = path.join(repoRoot, "packages/db/drizzle");
 cpSync(drizzleSrc, path.join(outDir, "drizzle"), { recursive: true });
 
@@ -132,6 +136,10 @@ cpSync(path.join(repoRoot, "infra/docker"), path.join(outDir, "sandbox"), {
 const missing = missingFromPayload(outDir);
 if (missing.length > 0) {
   throw new Error(`[build-server] missing ${missing.join(", ")} in ${outDir}`);
+}
+const unreachable = unreachableDependencies(outDir);
+if (unreachable.length > 0) {
+  throw new Error(`[build-server] dependencies Node cannot find: ${unreachable.join(", ")}`);
 }
 // Checked last so a future step cannot reintroduce one: this fails in seconds
 // on any machine, instead of in a release's signing step on one runner.
