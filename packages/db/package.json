@@ -22,7 +22,7 @@
   "devDependencies": {
     "@loxaic/config-ts": "workspace:*",
     "@loxaic/types": "workspace:*",
-    "@types/node": "^26.2.0",
+    "@types/node": "^22.20.7",
     "drizzle-kit": "^0.31.11",
     "typescript": "^5.7.0"
   }
