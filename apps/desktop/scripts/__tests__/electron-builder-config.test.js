@@ -235,6 +235,127 @@ describe("the electron-builder config", () => {
     }
   });
 
+  describe("the Windows installer's own steps", () => {
+    // These read the script: compiling and running it needs NSIS, which only
+    // packaging downloads. They hold the parts whose loss would show up first
+    // on a user's machine, partway through an upgrade.
+    const macro = (name) => {
+      const script = readFileSync(path.resolve(desktopDir, configFor(undefined).nsis.include), "utf8");
+      const lines = script.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
+      const start = lines.findIndex((line) => line.split(" ").slice(0, 2).join(" ") === `!macro ${name}`);
+      expect(start, name).toBeGreaterThanOrEqual(0);
+      return lines.slice(start + 1, lines.indexOf("!macroend", start));
+    };
+
+    it("are included in both variants", () => {
+      for (const variant of ["production", "beta"]) {
+        const { include } = configFor(variant).nsis;
+        expect(include).toBe("build/installer.nsh");
+        expect(existsSync(path.join(desktopDir, include))).toBe(true);
+      }
+    });
+
+    it("close the app first, and never remove files from the uninstaller", () => {
+      // Defining customCheckAppRunning replaces electron-builder's own check,
+      // so ours has to run it. The uninstaller runs this macro as well.
+      expect(macro("customCheckAppRunning")).toEqual([
+        "!insertmacro IS_POWERSHELL_AVAILABLE",
+        "!insertmacro _CHECK_APP_RUNNING",
+        "!ifndef BUILD_UNINSTALLER",
+        "!insertmacro removeOldResources",
+        "!endif",
+      ]);
+    });
+
+    it("rename the old files before deleting any, and only where the app is installed", () => {
+      const lines = macro("removeOldResources");
+      expect(lines[0]).toBe('${if} ${FileExists} "$INSTDIR\\${UNINSTALL_FILENAME}"');
+      const rename = lines.indexOf('Rename "$INSTDIR\\resources" "$INSTDIR\\r"');
+      expect(rename).toBeGreaterThan(0);
+      expect(lines.indexOf("!insertmacro deleteRenamedResources renamed")).toBeGreaterThan(rename);
+      // Nothing here deletes resources/ under its own name, which could stop halfway.
+      expect(lines.filter((line) => /^(RMDir|Delete)\b/.test(line))).toEqual([]);
+    });
+
+    it("end what still runs from the install folder before touching its files", () => {
+      // Without PowerShell, electron-builder ends only the app's executable, by
+      // name, and the processes it started keep resources/ open.
+      const lines = macro("removeOldResources");
+      const end = lines.indexOf("!insertmacro endInstalledProcesses");
+      // Only once it is known to be this app's folder.
+      expect(end).toBe(1);
+      expect(lines.indexOf("!insertmacro deleteRenamedResources leftover")).toBeGreaterThan(end);
+      expect(lines.findIndex((line) => line.startsWith("Rename "))).toBeGreaterThan(end);
+    });
+
+    it("end processes by their full path under the install folder, never by name", () => {
+      const lines = macro("endInstalledProcesses");
+      // Other software runs its own postgres.exe, and neither PowerShell nor
+      // wmic can be relied on.
+      expect(lines.filter((line) => /tasklist|taskkill|wmic|powershell|nsProcess|\/IM\b/i.test(line))).toEqual([]);
+      // The separator keeps a sibling folder ("Loxaic Beta") out.
+      expect(lines).toContain('StrCpy $8 "$INSTDIR\\"');
+      expect(lines).toContain("StrLen $7 $8");
+      const query = lines.findIndex((line) => line.includes("kernel32::QueryFullProcessImageNameW("));
+      const terminate = lines.findIndex((line) => line.includes("kernel32::TerminateProcess("));
+      expect(query).toBeGreaterThan(0);
+      expect(lines.slice(query + 1, terminate)).toEqual([
+        "${if} $R1 != 0",
+        "StrCpy $R1 $R0 $7",
+        "${if} $R1 == $8",
+        'DetailPrint "Closing $R0"',
+      ]);
+      // Never the installer itself, and its files are free once it returns.
+      expect(lines).toContain("System::Call 'kernel32::GetCurrentProcessId()i.r9'");
+      expect(lines.slice(lines.indexOf("${while} $3 < $2")).slice(0, 8)).toContain("${if} $4 == $9");
+      expect(lines[terminate + 2]).toBe("System::Call 'kernel32::WaitForSingleObject(p r4, i 5000)i'");
+      // It saves every register it uses, so the steps after it are unaffected.
+      const pushed = lines.filter((line) => line.startsWith("Push ")).map((line) => line.slice(5));
+      const restores = lines.slice(lines.indexOf("endProcesses_done:") + 1);
+      const popped = restores.filter((line) => line.startsWith("Pop ")).map((line) => line.slice(4));
+      expect(popped).toHaveLength(restores.length);
+      expect(popped).toEqual([...pushed].reverse());
+      const used = new Set(lines.join("\n").match(/\$R?\d\b/g));
+      expect(new Set(pushed)).toEqual(used);
+    });
+
+    it("can delete paths past Windows' 260 characters", () => {
+      // Without the prefix such a path stops the deletion on every run, after
+      // the old version has already been taken apart.
+      const lines = macro("deleteRenamedResources");
+      // A network folder has its own prefixed form, which only rd removes.
+      expect(lines.filter((line) => line.startsWith("RMDir"))[0]).toBe('RMDir /r "$INSTDIR\\r"');
+      const start = lines.indexOf('StrCpy $R2 "$INSTDIR\\r"');
+      expect(lines.slice(start - 2, start + 13)).toEqual([
+        "Push $R2",
+        "Push $R3",
+        'StrCpy $R2 "$INSTDIR\\r"',
+        "StrCpy $R3 $R2 2",
+        '${if} $R3 == "\\\\"',
+        'StrCpy $R2 $R2 "" 2',
+        'StrCpy $R2 "\\\\?\\UNC\\$R2"',
+        `nsExec::Exec '"$SYSDIR\\cmd.exe" /d /c rd /s /q "$R2"'`,
+        "Pop $R3",
+        "${else}",
+        'StrCpy $R2 "\\\\?\\$R2"',
+        'RMDir /r "$R2"',
+        "${endIf}",
+        "Pop $R3",
+        "Pop $R2",
+      ]);
+    });
+
+    it("say why the app will not start once its files are gone, even in a silent update", () => {
+      // Before the rename nothing has changed, so a silent run may give up
+      // quietly; after it, the app is broken until the installer runs again.
+      const box = (lines) => lines.filter((line) => line.startsWith("MessageBox"));
+      expect(box(macro("removeOldResources"))).toEqual([expect.stringContaining("/SD IDCANCEL IDRETRY renameResources")]);
+      const after = box(macro("deleteRenamedResources"));
+      expect(after).toHaveLength(1);
+      expect(after[0]).not.toContain("/SD");
+    });
+  });
+
   it("gives every platform Loxaic's icon, big enough for each to scale down from", () => {
     const config = configFor("beta");
     for (const platform of ["mac", "win", "linux"]) expect(config[platform].icon).toBe(ICON);
