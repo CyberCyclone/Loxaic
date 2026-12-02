@@ -31,12 +31,17 @@ export interface GgufFacts {
    * past `MAX_TEMPLATE`, which no real template comes near). */
   chatTemplate: string | null;
   /** The model's multi-token-prediction head, when the file carries one:
-   * `nextn_predict_layers` above zero **and** at least one `blk.N.nextn.`
-   * tensor, since a quantizer can keep the key and drop the tensors — and
-   * llama.cpp's `draft-mtp` then fails the load. `sharedTarget` is a sidecar
-   * head that borrows the main model's embeddings and output, which b11342
-   * cannot load. Null when there is no head. */
+   * `nextn_predict_layers` above zero **and** at least one nextn tensor
+   * (`NEXTN_TENSOR`), since a quantizer can keep the key and drop the tensors
+   * — and llama.cpp's `draft-mtp` then fails the load. `sharedTarget` is a
+   * sidecar head that borrows the main model's embeddings and output, which
+   * b11342 cannot load. Null when there is no head. */
   mtp: GgufMtp | null;
+  /** What the keys alone claim, tensors unchecked: a split model keeps its
+   * keys in the first part and its head's tensors in another (Unsloth's first
+   * part holds no tensors at all), so `mtp` is null for that part and the
+   * caller looks in the rest (`hasNextnTensor`). */
+  mtpClaim: GgufMtp | null;
 }
 
 export interface GgufMtp {
@@ -61,7 +66,10 @@ const MAX_ARRAY = 2_000_000;
 /** The most tensor-info entries walked looking for an MTP tensor. Real models
  * have a few thousand; the walk stops at the first match anyway. */
 const MAX_TENSORS = 1_000_000;
-const NEXTN_TENSOR = /^blk\.\d+\.nextn\./;
+/** A head layer inside a model's stack (`blk.64.nextn.eh_proj.weight`, Qwen,
+ * GLM, DeepSeek), or the projections of a separate drafter model with blocks
+ * of its own (`nextn.pre_projection.weight`, Gemma 4's `gemma4-assistant`). */
+const NEXTN_TENSOR = /^(?:blk\.\d+\.)?nextn\./;
 
 class Reader {
   private buf = Buffer.alloc(0);
@@ -208,9 +216,9 @@ async function skipValue(r: Reader, type: number): Promise<void> {
   r.skip(size);
 }
 
-/** Walks the tensor-info entries for a `blk.N.nextn.` tensor. Each entry is
- * a name, a dimension count, the dimensions, a type and an offset. */
-async function hasNextnTensor(r: Reader, count: number): Promise<boolean> {
+/** Walks the tensor-info entries for a nextn tensor. Each entry is a name, a
+ * dimension count, the dimensions, a type and an offset. */
+async function walkForNextn(r: Reader, count: number): Promise<boolean> {
   if (count > MAX_TENSORS) throw new Error("GGUF tensor count too large");
   for (let i = 0; i < count; i++) {
     const name = await r.str();
@@ -231,6 +239,7 @@ export async function readGgufFacts(file: string): Promise<GgufFacts> {
     shape: null,
     chatTemplate: null,
     mtp: null,
+    mtpClaim: null,
   };
   const fh = await open(file, "r");
   try {
@@ -274,12 +283,10 @@ export async function readGgufFacts(file: string): Promise<GgufFacts> {
       if (value !== null) keys[name] = value;
     }
     if (Number(keys.nextn_predict_layers) > 0 && allKeysRead) {
+      facts.mtpClaim = { layers: Number(keys.nextn_predict_layers), sharedTarget: keys.nextn_shared_target_tensors === true };
       // Every key has been read, so the tensor infos start here. A list that does
       // not parse costs only this fact, never the others.
-      const found = await hasNextnTensor(r, tensorCount).catch(() => false);
-      if (found) {
-        facts.mtp = { layers: Number(keys.nextn_predict_layers), sharedTarget: keys.nextn_shared_target_tensors === true };
-      }
+      if (await walkForNextn(r, tensorCount).catch(() => false)) facts.mtp = facts.mtpClaim;
     }
     const n = (k: string) => {
       const v = keys[k];
@@ -356,6 +363,27 @@ export async function findTensor(file: string, name: string): Promise<GgufTensor
     const end = Number.isFinite(next) ? next : size - dataStart;
     const bytes = end - target;
     return bytes > 0 && dataStart + end <= size ? { name, bytes } : null;
+  } finally {
+    await fh.close();
+  }
+}
+
+/** Whether one GGUF file (a part of a split model) holds a nextn tensor. Every
+ * key is skipped, then the info list is walked, bounded like `findTensor`. */
+export async function hasNextnTensor(file: string): Promise<boolean> {
+  const fh = await open(file, "r");
+  try {
+    const r = new Reader(fh, (await fh.stat()).size);
+    if ((await r.u32()) !== MAGIC) throw new Error("Not a GGUF file");
+    if ((await r.u32()) < 2) throw new Error("GGUF v1 is not supported");
+    const tensorCount = Number(await r.u64());
+    const kvCount = Number(await r.u64());
+    if (kvCount > MAX_KV) throw new Error("GGUF key count too large");
+    for (let i = 0; i < kvCount; i++) {
+      await r.str();
+      await skipValue(r, await r.u32());
+    }
+    return await walkForNextn(r, tensorCount);
   } finally {
     await fh.close();
   }

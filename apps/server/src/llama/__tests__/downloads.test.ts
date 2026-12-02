@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { v4 as uuid } from "uuid";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { db, eq } from "@loxaic/db";
+import { db, eq, sql } from "@loxaic/db";
 import { localModels, user } from "@loxaic/db/schema";
 import { getLocalModelRow, invalidateLocalModelCache } from "../catalog.ts";
 import {
@@ -80,12 +81,47 @@ const otherArchHead = headFile("llama");
 const sharedHead = headFile("qwen3", { shared: true });
 const notAHead = denseModel(64 * 1024);
 
+/** A drafter model with blocks of its own and top-level nextn projections,
+ * the layout of Gemma 4's `MTP/mtp-gemma-4-*.gguf` (`gemma4-assistant`). */
+function drafterFile(arch: string): Buffer {
+  return buildGguf(
+    [
+      ["general.architecture", { type: "str", v: arch }],
+      [`${arch}.block_count`, { type: "u32", v: 4 }],
+      [`${arch}.nextn_predict_layers`, { type: "u32", v: 4 }],
+    ],
+    0,
+    ["token_embd.weight", "blk.0.attn_q.weight", "blk.3.attn_q.weight", "output_norm.weight", "nextn.post_projection.weight", "nextn.pre_projection.weight"],
+  );
+}
+const drafter = drafterFile("qwen3-assistant");
+const otherDrafter = drafterFile("llama-assistant");
+
 const embRepo = `tester/Emb-${uuid().slice(0, 6)}-GGUF`;
 const embedded = headFile("qwen3", { pad: 128 * 1024 });
+
+/** A split model whose head's tensors are in its last part, its first part
+ * holding keys only (Unsloth's split layout: GLM-5.3-Flash, Ornith-1.5). */
+const splitRepo = `tester/Split-${uuid().slice(0, 6)}-GGUF`;
+const splitFirst = buildGguf([
+  ["general.architecture", { type: "str", v: "qwen3" }],
+  ["qwen3.block_count", { type: "u32", v: 29 }],
+  ["qwen3.nextn_predict_layers", { type: "u32", v: 1 }],
+  ["split.count", { type: "u32", v: 2 }],
+]);
+const splitLast = buildGguf([["split.no", { type: "u32", v: 1 }]], 0, ["blk.27.attn_q.weight", "blk.28.nextn.eh_proj.weight"]);
+const splitNoHead = buildGguf([["split.no", { type: "u32", v: 1 }]], 0, ["blk.27.attn_q.weight", "output.weight"]);
 
 const repos: Partial<Record<string, Partial<Record<string, FileSpec>>>> = {
   // A model whose own file carries its head (Qwen3.8-27B's layout).
   [embRepo]: { "Emb-Q4_K_M.gguf": { body: embedded, sha: sha256(embedded) } },
+  // The same keys either way; only one quant's second part holds the head.
+  [splitRepo]: {
+    "Q4_K_M/Split-Q4_K_M-00001-of-00002.gguf": { body: splitFirst, sha: sha256(splitFirst) },
+    "Q4_K_M/Split-Q4_K_M-00002-of-00002.gguf": { body: splitLast, sha: sha256(splitLast) },
+    "Q8_0/Split-Q8_0-00001-of-00002.gguf": { body: splitFirst, sha: sha256(splitFirst) },
+    "Q8_0/Split-Q8_0-00002-of-00002.gguf": { body: splitNoHead, sha: sha256(splitNoHead) },
+  },
   // A model with no head of its own, and the heads its repo publishes beside
   // it, the way unsloth's Qwen3.8-Flash-Next does.
   [mtpRepo]: {
@@ -95,6 +131,8 @@ const repos: Partial<Record<string, Partial<Record<string, FileSpec>>>> = {
     "MTP/mtp-Heady-shared-Q8_0.gguf": { body: sharedHead, sha: sha256(sharedHead) },
     "MTP/mtp-Other-Q4_0.gguf": { body: otherArchHead, sha: sha256(otherArchHead) },
     "MTP/mtp-Empty-Q4_0.gguf": { body: notAHead, sha: sha256(notAHead) },
+    "MTP/mtp-Drafter-Q8_0.gguf": { body: drafter, sha: sha256(drafter) },
+    "MTP/mtp-OtherDrafter-Q8_0.gguf": { body: otherDrafter, sha: sha256(otherDrafter) },
     // Served whole, then fails its checksum: a download that throws.
     "MTP/mtp-Bad-Q4_0.gguf": { body: head, sha: "c".repeat(64) },
   },
@@ -454,6 +492,15 @@ describe("MTP heads", () => {
     expect((await read()).status).toBe("ready");
   });
 
+  it("keeps a drafter head named for the model's architecture (Gemma 4's layout), and refuses one named for another", async () => {
+    await queueMtpHead(id, "MTP/mtp-OtherDrafter-Q8_0.gguf");
+    expect((await headUntil((s) => s === "failed"))?.error).toMatch(/head for llama-assistant, not qwen3/);
+    await queueMtpHead(id, "MTP/mtp-Drafter-Q8_0.gguf");
+    expect(await headUntil((s) => s === "ready" || s === "failed")).toMatchObject({ status: "ready", error: null, layers: 4 });
+    expect(existsSync(modelFilePath(mtpRepo, REV, "MTP/mtp-Drafter-Q8_0.gguf"))).toBe(true);
+    await removeMtpHead(id);
+  });
+
   it("turns MTP off when its head is refused or fails, so a later save is not refused for it", async () => {
     // MTP may be switched on while a head is on its way. If the head never
     // arrives, a stored `mtp: true` would make every later save of the
@@ -545,6 +592,40 @@ describe("MTP heads", () => {
     expect(await backfillHeaderFacts([before])).toBe(1);
     invalidateLocalModelCache();
     expect((await getLocalModelRow(emb))?.meta).toMatchObject({ mtp: { layers: 1 } });
+  });
+
+  it("finds a split model's head in a later part, and none when no part holds its tensors", async () => {
+    const withHead = `${splitRepo}:Q4_K_M`;
+    const without = `${splitRepo}:Q8_0`;
+    await queueDownload({ repo: splitRepo, quant: "Q4_K_M" }, userId);
+    await queueDownload({ repo: splitRepo, quant: "Q8_0" }, userId);
+    expect((await until(withHead, (s) => s === "ready"))?.meta).toMatchObject({ architecture: "qwen3", mtp: { layers: 1 } });
+    expect((await until(without, (s) => s === "ready"))?.meta).toMatchObject({ architecture: "qwen3", mtp: null });
+  });
+
+  it("re-reads a split model's head stored as none before the fix, and only a split model's", async () => {
+    // A row from before the fix: a split model whose head was missed, and a
+    // one-file model that truly has none. The migration drops the first's
+    // null, scoped here to this suite's rows, and the boot backfill reads it.
+    const split = `${splitRepo}:Q4_K_M`;
+    const single = `${mtpRepo}:Q4_K_M`;
+    const ids = [split, single];
+    for (const rowId of ids) {
+      invalidateLocalModelCache();
+      const meta = (await getLocalModelRow(rowId))?.meta as Record<string, unknown>;
+      await db.update(localModels).set({ meta: { ...meta, mtp: null } }).where(eq(localModels.id, rowId));
+    }
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../..");
+    const migration = readFileSync(path.join(repoRoot, "packages/db/drizzle/0062_reread_split_model_heads.sql"), "utf8");
+    const scoped = `${migration.trim().replace(/;$/, "")} AND "id" IN (${ids.map((i) => `'${i}'`).join(", ")});`;
+    await db.execute(sql.raw(scoped));
+    invalidateLocalModelCache();
+    const rows = await Promise.all(ids.map((rowId) => getLocalModelRow(rowId)));
+    expect(rows[0]?.meta).not.toHaveProperty("mtp");
+    expect(rows[1]?.meta).toHaveProperty("mtp", null);
+    expect(await backfillHeaderFacts(rows.filter((r) => r !== null))).toBe(1);
+    invalidateLocalModelCache();
+    expect((await getLocalModelRow(split))?.meta).toMatchObject({ mtp: { layers: 1 } });
   });
 
   it("refuses a head for a model whose own file carries one", async () => {

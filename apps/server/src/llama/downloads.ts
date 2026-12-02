@@ -21,7 +21,7 @@ import {
   type MtpHead,
 } from "./catalog.ts";
 import { estimateFit, type FitEstimate } from "./fit.ts";
-import { findTensor, LOOKUP_TABLE_TENSOR, readGgufFacts } from "./gguf.ts";
+import { findTensor, hasNextnTensor, LOOKUP_TABLE_TENSOR, readGgufFacts, type GgufFacts } from "./gguf.ts";
 import { thinkingFromTemplate } from "../inference/thinking.ts";
 import { downloadErrorMessage, hfHeaders, isRepoId, repoFiles, resolveUrl, type MtpHeadFile, type QuantFile } from "./hf.ts";
 import { llamaDir, modelFilePath, repoDir } from "./paths.ts";
@@ -476,12 +476,20 @@ function startHead(row: LocalModelRow): void {
     });
 }
 
+/** A head drafts for a model of its own architecture, or is a drafter model
+ * named for it: Gemma 4's heads are `gemma4-assistant` for a `gemma4` model
+ * (llama.cpp's own name for the pairing). */
+export function headFitsModel(headArch: string | null, modelArch: string): boolean {
+  return headArch === modelArch || headArch === `${modelArch}-assistant`;
+}
+
 /**
  * Download a model's separate MTP head, then read its header and refuse one
  * llama.cpp would refuse at load time — a refused head would otherwise sit in
  * the preset and fail every load of a model that worked before:
  * - no head in it at all (no `nextn_predict_layers`, or no nextn tensors);
- * - a head for another architecture (b11342 rejects the pairing);
+ * - a head for another architecture (b11342 rejects the pairing), except a
+ *   drafter named for the model's (`headFitsModel`);
  * - a `shared` head, which borrows tensors b11342 has no way to lend.
  * The model row stays `ready` throughout, and serving, on its own.
  */
@@ -534,7 +542,7 @@ async function runHead(row: LocalModelRow, entry: Active): Promise<void> {
       ? `${path.basename(head.path)} carries no MTP head.`
       : facts.mtp.sharedTarget
         ? SHARED_HEAD_REFUSAL
-        : modelArch && facts.architecture !== modelArch
+        : modelArch && !headFitsModel(facts.architecture, modelArch)
           ? `${path.basename(head.path)} is a head for ${facts.architecture ?? "another model"}, not ${modelArch}.`
           : null;
   const latest = (await getLocalModelRow(row.id)) ?? row;
@@ -703,7 +711,7 @@ async function downloadFile(
  * the fit estimate falls back to its rough figure. */
 async function describeFile(row: LocalModelRow): Promise<LocalModelMeta | null> {
   try {
-    const first = rowFiles(row)[0];
+    const [first, ...rest] = rowFiles(row);
     const facts = await readGgufFacts(modelFilePath(row.repo, row.revision, first.path));
     return {
       architecture: facts.architecture,
@@ -712,15 +720,28 @@ async function describeFile(row: LocalModelRow): Promise<LocalModelMeta | null> 
       expertCount: facts.expertCount,
       shape: facts.shape,
       thinking: thinkingFromTemplate(facts.chatTemplate),
-      // A shared head inside a model's own file would be nonsense; a head is
-      // only counted when the file can draft on its own.
-      mtp: facts.mtp && !facts.mtp.sharedTarget ? { layers: facts.mtp.layers } : null,
+      mtp: await modelHead(facts, rest.map((f) => modelFilePath(row.repo, row.revision, f.path))),
       lookupTable: await findLookupTable(row),
     };
   } catch (err) {
     log(`Could not read ${row.id}'s GGUF header: ${err instanceof Error ? err.message : String(err)}`);
     return null;
   }
+}
+
+/** The head in a model's own files. A shared head inside a model's own file
+ * would be nonsense; a head is only counted when the file can draft on its
+ * own. A split model claims it in its first part's keys and keeps the tensors
+ * in a later part (GLM-5.3-Flash's sixth of six), so the other parts are
+ * looked through; a part that cannot be read is passed over. */
+async function modelHead(facts: GgufFacts, otherParts: string[]): Promise<{ layers: number } | null> {
+  const claim = facts.mtpClaim;
+  if (!claim || claim.sharedTarget) return null;
+  if (facts.mtp) return { layers: claim.layers };
+  for (const part of otherParts) {
+    if (await hasNextnTensor(part).catch(() => false)) return { layers: claim.layers };
+  }
+  return null;
 }
 
 /** The model's per-layer lookup table, from whichever part holds it — a split
