@@ -298,6 +298,46 @@ describe('multi-token prediction', () => {
     await waitForAbsent('localModels.setting.displayName', 20_000);
   });
 
+  it("keeps a head that is a small model of its own, named for the model's architecture (Gemma 4's layout), and drafts with it", async function () {
+    // Gemma 4's heads are `gemma4-assistant` files whose MTP tensors are
+    // top-level `nextn.` projections; they were once refused as "carries no
+    // MTP head" and deleted after downloading.
+    this.timeout(3 * 60_000);
+    const drafter = await headIndex(hf.repos.mtpSidecar, hf.mtpHeads.drafter);
+    const name = hf.mtpHeads.drafter.split('/').at(-1) ?? '';
+    await openModelSheet(sidecar);
+    await scrollTo(`localModels.mtp.head.${String(drafter)}.download`);
+    await tap(`localModels.mtp.head.${String(drafter)}.download`);
+    await browser.waitUntil(async () => ['ready', 'failed'].includes((await adminModel(sidecar))?.mtpHead?.status ?? ''), {
+      timeout: 60_000,
+      interval: 500,
+      timeoutMsg: '[e2e] the drafter head never settled',
+    });
+    expect((await adminModel(sidecar))?.mtpHead).toMatchObject({ status: 'ready', error: null });
+    await scrollTo('localModels.mtp.head.status');
+    await waitForTextIn('localModels.mtp.head.status', `Drafts with ${name}`);
+    await scrollTo('localModels.setting.mtp.on');
+    await tap('localModels.setting.mtp.on');
+    await shot('mtp-drafter-head-ready');
+    await saveSheet();
+    await waitForSection(sidecar, (s) => s.includes('spec-type = draft-mtp') && s.includes(name), 'took the drafter head');
+
+    await goToSurface('chat');
+    await startNewThread('chat');
+    await pickModel(sidecar);
+    await sendAndAwaitReply('hello, drafter', 'Hello from');
+    await waitForTextIn('chat.usage.mtp', 'MTP 66%');
+    expect(loadsOf(sidecar).at(-1)?.section?.['spec-draft-model']).toContain(name);
+
+    await openHostModels();
+    await openModelSheet(sidecar);
+    await scrollTo('localModels.mtp.head.status');
+    await tap('localModels.mtp.head.remove');
+    await browser.waitUntil(async () => (await adminModel(sidecar))?.mtpHead === null, { timeout: 15_000 });
+    await tap('localModels.settingsSheet.close');
+    await waitForAbsent('localModels.setting.displayName', 20_000);
+  });
+
   it("tells the person in the chat why a model with MTP on could not be loaded, and what to change", async function () {
     this.timeout(3 * 60_000);
     // Nothing refuses MTP ahead of time — a patched llama.cpp may run what the

@@ -36,8 +36,10 @@ const CHAT_TEMPLATE = [
 /** A small but valid GGUF: header, the metadata the server reads, padding.
  * `mtp` writes a multi-token-prediction head's key and tensor infos (with no
  * data behind them), which is what the server's reader looks for; `shared`
- * marks a head that borrows the main model's tensors. */
-function buildGguf(padTo: number, opts: { arch?: string; mtp?: boolean; shared?: boolean; table?: boolean } = {}): Buffer {
+ * marks a head that borrows the main model's tensors. `drafter` is a head
+ * that is a small model of its own, with top-level `nextn.` projections
+ * (Gemma 4's `gemma4-assistant` layout). */
+function buildGguf(padTo: number, opts: { arch?: string; mtp?: boolean; shared?: boolean; table?: boolean; drafter?: boolean } = {}): Buffer {
   const arch = opts.arch ?? 'llama';
   const u32 = (n: number) => {
     const b = Buffer.alloc(4);
@@ -65,7 +67,9 @@ function buildGguf(padTo: number, opts: { arch?: string; mtp?: boolean; shared?:
   // server sizes it from the gap to the next tensor's data, so it sits between
   // two others with that much padding behind it.
   const TABLE = 2 * 1024 * 1024;
-  const tensors: [string, number][] = opts.mtp
+  const tensors: [string, number][] = opts.drafter
+    ? [['token_embd.weight', 0], ['blk.0.attn_q.weight', 0], ['output_norm.weight', 0], ['nextn.post_projection.weight', 0], ['nextn.pre_projection.weight', 0]]
+    : opts.mtp
     ? [['token_embd.weight', 0], ['blk.22.nextn.eh_proj.weight', 0], ['blk.22.nextn.enorm.weight', 0]]
     : opts.table
       ? [['token_embd.weight', 0], ['per_layer_token_embd.weight', 4096], ['output.weight', 4096 + TABLE]]
@@ -114,7 +118,7 @@ export interface MockHf {
   /** The downloadable quant, and the one that is cancelled mid-download. */
   quants: { download: string; cancel: string; mightFit: string; wontFit: string };
   /** The sidecar repo's heads, by role. */
-  mtpHeads: { good: string; shared: string; otherArch: string };
+  mtpHeads: { good: string; shared: string; otherArch: string; drafter: string };
   stop: () => Promise<void>;
 }
 
@@ -170,6 +174,8 @@ export async function startMockHf(): Promise<MockHf> {
   // that is already usable.
   const headBody = buildGguf(9 * 1024 * 1024, { mtp: true });
   const otherArchHead = buildGguf(256 * 1024, { mtp: true, arch: 'qwen35' });
+  // Named for the sidecar's architecture (llama), as gemma4-assistant is for gemma4.
+  const drafterHead = buildGguf(512 * 1024, { mtp: true, drafter: true, arch: 'llama-assistant' });
   const crashyBody = buildGguf(2 * 1024 * 1024, { mtp: true, arch: 'qwen4exp' });
   const tableBody = buildGguf(3 * 1024 * 1024, { table: true, arch: 'qwen4exp' });
   const lostAtLoadBody = buildGguf(2 * 1024 * 1024);
@@ -177,6 +183,8 @@ export async function startMockHf(): Promise<MockHf> {
     good: 'MTP/mtp-Sidecar-Q8_0.gguf',
     shared: 'MTP/mtp-Sidecar-shared-Q8_0.gguf',
     otherArch: 'MTP/mtp-Other-Q4_0.gguf',
+    // BF16, so the download dialog's default (the smallest Q8_0) stays `good`.
+    drafter: 'MTP/mtp-Sidecar-Drafter-BF16.gguf',
   };
 
   interface File { path: string; size: number; sha: string; body?: Buffer }
@@ -205,6 +213,7 @@ export async function startMockHf(): Promise<MockHf> {
       { path: mtpHeads.good, size: headBody.length, sha: hash(headBody), body: headBody },
       { path: mtpHeads.shared, size: 3 * 1024 * 1024, sha: 'c'.repeat(64) },
       { path: mtpHeads.otherArch, size: otherArchHead.length, sha: hash(otherArchHead), body: otherArchHead },
+      { path: mtpHeads.drafter, size: drafterHead.length, sha: hash(drafterHead), body: drafterHead },
     ],
     [repos.mtpCrashy]: [{ path: 'Crashy-Q4_K_M.gguf', size: crashyBody.length, sha: hash(crashyBody), body: crashyBody }],
     [repos.table]: [{ path: 'Table-Splitty-Q4_K_M.gguf', size: tableBody.length, sha: hash(tableBody), body: tableBody }],
