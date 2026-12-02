@@ -60,6 +60,9 @@ describe('the desktop app under pnpm dev', () => {
   it('shows a window saying it is waiting for the dev server, rather than nothing', async () => {
     await waitForVisible('devLaunch.serverWaiting', 30_000);
     expect(await byTestId('devLaunch.serverUrl').getText()).toBe(process.env.LOXAIC_DEV_SERVER_URL);
+    // Named after the app (window-title.js), not its page, "Loxaic — Waiting for the dev server".
+    const titles = await browser.electron.execute((electron) => electron.BrowserWindow.getAllWindows().map((w) => w.getTitle()));
+    expect(titles).toEqual(['Loxaic']);
     await shot('dev-launch-waiting-for-server');
   });
 

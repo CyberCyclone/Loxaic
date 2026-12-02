@@ -13,21 +13,31 @@ import { waitForVisible } from '../../helpers/selectors.ts';
 
 const expected = process.env.LOXAIC_VARIANT === 'beta' ? 'Loxaic Beta' : 'Loxaic';
 
-async function windowTitle(): Promise<string | null> {
-  return browser.electron.execute((electron) => electron.BrowserWindow.getAllWindows()[0]?.getTitle() ?? null);
+/** Every open window's title, as the main process has it, in no set order. */
+async function windowTitles(): Promise<string[]> {
+  return browser.electron.execute((electron) => electron.BrowserWindow.getAllWindows().map((w) => w.getTitle()));
 }
 
 describe('the desktop window title', () => {
   it("is the app's name, not its page's title", async () => {
+    // Only the beta lane can fail this one: on the stable lane the page's own
+    // <title> is also "Loxaic". The next test fails on both without the fix.
     await waitForVisible('login.submit', 60_000);
     expect(await browser.getTitle()).toBe('Loxaic');
-    expect(await windowTitle()).toBe(expected);
+    const titles = await windowTitles();
+    expect(titles.length).toBeGreaterThan(0);
+    expect(titles).toEqual(titles.map(() => expected));
   });
 
-  it('stays the app\'s name when the page changes its title', async () => {
-    await browser.execute(() => { document.title = 'Something else'; });
-    await browser.waitUntil(async () => (await browser.getTitle()) === 'Something else', { timeout: 5_000 });
-    expect(await windowTitle()).toBe(expected);
-    await browser.execute(() => { document.title = 'Loxaic'; });
+  it("stays the app's name when the page changes its title", async () => {
+    try {
+      await browser.execute(() => { document.title = 'Something else'; });
+      await browser.waitUntil(async () => (await browser.getTitle()) === 'Something else', { timeout: 5_000 });
+      const titles = await windowTitles();
+      expect(titles.length).toBeGreaterThan(0);
+      expect(titles).toEqual(titles.map(() => expected));
+    } finally {
+      await browser.execute(() => { document.title = 'Loxaic'; });
+    }
   });
 });
