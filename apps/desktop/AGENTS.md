@@ -34,7 +34,7 @@ The Electron app and its supervisor (`src/supervisor/`), which runs an embedded 
 
 - `build-server.mjs` must ship everything the server needs at runtime: `node_modules/yaml`, and every file `sandbox.Dockerfile` `COPY`s (e.g. `sandbox/extract.py`). Its required-file list is the check.
 - After an embedded-postgres bump, run `collectNative` over every platform's tarball; Windows carries the most libraries and no local test sees it.
-- The server payload holds no links, because a Windows installer cannot keep them: `flatten-modules.mjs` rewrites pnpm's `node_modules` as plain folders. Don't use `node-linker=hoisted` for the deploy (it ignores the lockfile), and never follow links in a packaging check: they still work before the installer is made.
+- Ship the server payload without links (`flatten-modules.mjs`); never deploy it with `node-linker=hoisted`; never follow links in a packaging check.
 
 ## Versions and variants
 

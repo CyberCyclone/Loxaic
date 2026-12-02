@@ -97,6 +97,23 @@ describe("the payload's dependencies", () => {
     expect(unreachableDependencies(dir)).toEqual(["the server -> gone", `${path.join("node_modules", "a")} -> c`]);
   });
 
+  it("are only those of packages Node can find: not test fixtures, nor node_modules inside node_modules", () => {
+    pkg("", { dependencies: { a: "1" } });
+    pkg("node_modules/a");
+    pkg("node_modules/a/test/fixtures/node_modules/fake", { dependencies: { "never-installed": "1" } });
+    mkdirSync(path.join(dir, "node_modules/a/test/fixtures/node_modules/broken"), { recursive: true });
+    writeFileSync(path.join(dir, "node_modules/a/test/fixtures/node_modules/broken/package.json"), "{ not json");
+    pkg("node_modules/node_modules/stray", { dependencies: { "never-installed": "1" } });
+    expect(unreachableDependencies(dir)).toEqual([]);
+  });
+
+  it("name the package.json that cannot be read", () => {
+    pkg("");
+    mkdirSync(path.join(dir, "node_modules/a"), { recursive: true });
+    writeFileSync(path.join(dir, "node_modules/a/package.json"), "{ not json");
+    expect(() => unreachableDependencies(dir)).toThrow(/node_modules[\\/]a[\\/]package\.json could not be read/);
+  });
+
   it("are not found through pnpm's links, which a Windows installer does not keep", () => {
     // pnpm's layout, as it shipped: it works until the links become copies.
     const stored = (id, name) => path.join(dir, "node_modules/.pnpm", id, "node_modules", name);
@@ -105,7 +122,8 @@ describe("the payload's dependencies", () => {
     pkg("node_modules/.pnpm/b@1/node_modules/b");
     symlinkSync(stored("b@1", "b"), stored("a@1", "b"), "junction");
     symlinkSync(stored("a@1", "a"), path.join(dir, "node_modules/a"), "junction");
-    expect(unreachableDependencies(dir)).toEqual(["the server -> a", `${path.relative(dir, stored("a@1", "a"))} -> b`]);
+    // Node never looks inside .pnpm itself; only the link at the top leads there.
+    expect(unreachableDependencies(dir)).toEqual(["the server -> a"]);
     expect(linksIn(dir).sort()).toEqual([path.relative(dir, stored("a@1", "b")), path.join("node_modules", "a")].sort());
   });
 
@@ -153,6 +171,25 @@ describe("serverLoadProblem", () => {
 
   it("says so when the app cannot be started", () => {
     expect(serverLoadProblem(path.join(dir, "absent.exe"), dir)).toMatch(/ENOENT/);
+  });
+
+  it("does not find a package that is only in a node_modules above the payload", () => {
+    // A checkout's own node_modules sits above the packaged payload; the
+    // installed app has nothing there.
+    const outer = mkdtempSync(path.join(os.tmpdir(), "checkout-"));
+    try {
+      mkdirSync(path.join(outer, "node_modules/only-above"), { recursive: true });
+      writeFileSync(path.join(outer, "node_modules/only-above/package.json"), JSON.stringify({ name: "only-above", main: "index.js" }));
+      writeFileSync(path.join(outer, "node_modules/only-above/index.js"), "");
+      const inside = path.join(outer, "server");
+      mkdirSync(path.join(inside, "dist"), { recursive: true });
+      writeFileSync(path.join(inside, "package.json"), JSON.stringify({ type: "module" }));
+      writeFileSync(path.join(inside, "dist/node.js"), `import "only-above"; console.error("no session token on stdin"); process.exit(2);`);
+      expect(serverLoadProblem(process.execPath, inside)).toMatch(/Cannot find package 'only-above'/);
+      expect(existsSync(inside)).toBe(true);
+    } finally {
+      rmSync(outer, { recursive: true, force: true });
+    }
   });
 });
 

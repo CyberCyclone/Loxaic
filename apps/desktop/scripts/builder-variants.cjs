@@ -215,7 +215,9 @@ function postgresExecutables(platform, arch) {
  *   - on Windows, that the server holds no links. This runs before the
  *     installer is made, and links still work here but not once installed
  *     (flatten-modules.mjs). Packaged on Windows for the same arch, the app
- *     must also load the server; with no links, what loads here loads installed.
+ *     must also load the device node's imports from a copy of the payload
+ *     outside the checkout (serverLoadProblem); the server's own entry is not
+ *     loaded.
  */
 async function checkPackagedApp(context) {
   const { existsSync } = require("node:fs");

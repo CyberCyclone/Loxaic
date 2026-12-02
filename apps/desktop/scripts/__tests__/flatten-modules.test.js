@@ -44,6 +44,16 @@ describe("planLayout", () => {
     expect(plan({ a: "a@1", b: "b@1" }, { "a@1": { x: "x@2" }, "b@1": { x: "x@1" } }).get("x")).toBe("x@1");
   });
 
+  it("keeps at the top the version pnpm hoisted, which undeclared imports found", () => {
+    const root = { a: "a@1", b: "b@1", c: "c@1" };
+    const graph = { "a@1": { x: "x@1" }, "b@1": { x: "x@2" }, "c@1": { x: "x@2" } };
+    expect(planLayout(deps(root), (id) => deps(graph[id]), deps({ x: "x@1" })).get("x")).toBe("x@1");
+    // A hoisted version nothing here uses changes nothing.
+    expect(planLayout(deps(root), (id) => deps(graph[id]), deps({ x: "x@9" })).get("x")).toBe("x@2");
+    // Nor does it displace the server's own.
+    expect(planLayout(deps({ ...root, x: "x@2" }), (id) => deps(graph[id]), deps({ x: "x@1" })).get("x")).toBe("x@2");
+  });
+
   it("lets every package find exactly the copies it was given, cycles included", () => {
     // A seeded generator, so a failure is the same on every run.
     let seed = 20261201;
@@ -156,6 +166,29 @@ describe("flattenModules", () => {
     mkdirSync(outside, { recursive: true });
     link(outside, path.join(nm, "b"));
     expect(() => flattenModules(nm)).toThrow(/outside/);
+    expect(existsSync(path.join(nm, ".pnpm"))).toBe(true);
+    expect(run("a")).toBe("a@1");
+  });
+
+  it("puts pnpm's hoisted version at the top", () => {
+    store("x@1", "x");
+    store("x@2", "x");
+    store("a@1", "a", { x: "x@1" });
+    store("b@1", "b", { x: "x@2" });
+    store("c@1", "c", { x: "x@2" });
+    for (const name of ["a", "b", "c"]) link(stored(`${name}@1`, name), path.join(nm, name));
+    link(stored("x@1", "x"), path.join(nm, ".pnpm", "node_modules", "x"));
+    flattenModules(nm);
+    expect(readFileSync(path.join(nm, "x/index.js"), "utf8")).toContain("x@1");
+  });
+
+  it("leaves node_modules as it was when the copy fails", () => {
+    store("a@1", "a");
+    link(stored("a@1", "a"), path.join(nm, "a"));
+    // A link inside a package that leads nowhere: copying through it fails.
+    link(path.join(dir, "missing"), path.join(stored("a@1", "a"), "dangling"));
+    expect(() => flattenModules(nm)).toThrow();
+    expect(existsSync(`${nm}.flat`)).toBe(false);
     expect(existsSync(path.join(nm, ".pnpm"))).toBe(true);
     expect(run("a")).toBe("a@1");
   });

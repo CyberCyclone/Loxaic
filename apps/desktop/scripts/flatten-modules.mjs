@@ -26,13 +26,15 @@ const MAX_DEPTH = 20;
  *
  * `rootDeps` and each `depsOf(id)` are Maps from a dependency's name to its id.
  *
- * Every name gets one copy at the top: the root's own when it has one,
- * otherwise the one most packages use. A package that would find the wrong copy
+ * Every name gets one copy at the top: the root's own when it has one, then
+ * the one `hoisted` names (pnpm's hidden hoist, which is what an undeclared
+ * import found before), otherwise the one most packages use. A package that
+ * would find the wrong copy
  * gets the right one inside itself. The top is settled first and each package
  * before those inside it, so nothing placed later changes what an earlier
  * package finds.
  */
-export function planLayout(rootDeps, depsOf) {
+export function planLayout(rootDeps, depsOf, hoisted = new Map()) {
   const uses = new Map();
   const seen = new Set();
   const toVisit = [...rootDeps.values()];
@@ -56,6 +58,10 @@ export function planLayout(rootDeps, depsOf) {
   for (const [name, id] of rootDeps) place(root, name, id);
   for (const [name, byId] of uses) {
     if (root.children.has(name)) continue;
+    if (byId.has(hoisted.get(name))) {
+      place(root, name, hoisted.get(name));
+      continue;
+    }
     // Ties go to the lower id, so the same dependencies always give the same layout.
     const [[id]] = [...byId].sort(([a, m], [b, n]) => n - m || (a < b ? -1 : 1));
     place(root, name, id);
@@ -94,7 +100,8 @@ function packagesIn(nodeModules) {
 /**
  * Rewrites `nodeModules`, a pnpm-linked folder, in place; returns how many
  * packages it now holds. Throws, leaving it as it was, at anything a plain copy
- * would get wrong. `.bin` is not kept: nothing in the packaged app runs it.
+ * would get wrong or if the copy fails. `.bin` is not kept: nothing in the
+ * packaged app runs it.
  */
 export function flattenModules(nodeModules) {
   const store = path.join(nodeModules, ".pnpm");
@@ -116,17 +123,33 @@ export function flattenModules(nodeModules) {
     return deps;
   };
 
-  const layout = planLayout(packagesIn(nodeModules), depsOf);
+  const hiddenHoist = path.join(store, "node_modules");
+  const hoisted = existsSync(hiddenHoist) ? packagesIn(hiddenHoist) : new Map();
+  const layout = planLayout(packagesIn(nodeModules), depsOf, hoisted);
   const flat = `${nodeModules}.flat`;
+  const old = `${nodeModules}.old`;
   rmSync(flat, { recursive: true, force: true });
-  for (const [at, dir] of layout) {
-    const to = path.join(flat, at);
-    mkdirSync(path.dirname(to), { recursive: true });
-    // Its own node_modules holds only .bin, checked above.
-    const bin = path.join(dir, "node_modules");
-    cpSync(dir, to, { recursive: true, dereference: true, filter: (from) => from !== bin });
+  rmSync(old, { recursive: true, force: true });
+  try {
+    for (const [at, dir] of layout) {
+      const to = path.join(flat, at);
+      mkdirSync(path.dirname(to), { recursive: true });
+      // Its own node_modules holds only .bin, checked above.
+      const bin = path.join(dir, "node_modules");
+      cpSync(dir, to, { recursive: true, dereference: true, filter: (from) => from !== bin });
+    }
+  } catch (err) {
+    rmSync(flat, { recursive: true, force: true });
+    throw err;
   }
-  rmSync(nodeModules, { recursive: true, force: true });
-  renameSync(flat, nodeModules);
+  // Two renames, so a failure leaves one whole folder or the other.
+  renameSync(nodeModules, old);
+  try {
+    renameSync(flat, nodeModules);
+  } catch (err) {
+    renameSync(old, nodeModules);
+    throw err;
+  }
+  rmSync(old, { recursive: true, force: true });
   return layout.size;
 }

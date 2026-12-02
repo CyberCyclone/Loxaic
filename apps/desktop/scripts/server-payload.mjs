@@ -10,7 +10,7 @@
 // An allowlist, not a list of known offenders: the next thing the dev server writes into its own
 // directory is exactly as unforeseen as `llama/` was.
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -57,11 +57,36 @@ export function linksIn(dir) {
   return found;
 }
 
-/** Whether `dir` is where Node looks for a package: `node_modules/x` or `node_modules/@scope/x`. */
-function isPackageDir(dir) {
-  const parent = path.dirname(dir);
-  if (path.basename(parent).startsWith("@")) return path.basename(path.dirname(parent)) === "node_modules";
-  return path.basename(parent) === "node_modules" && !/^[@.]/.test(path.basename(dir));
+/**
+ * The packages Node can find from `dir`: `dir/node_modules/x` and
+ * `dir/node_modules/@scope/x`, then the same inside each of those, and no
+ * other folder. A `node_modules` inside a package's own test fixtures is not
+ * one Node looks in.
+ */
+function packagesUnder(dir, found = new Set()) {
+  const nodeModules = path.join(dir, "node_modules");
+  if (!existsSync(nodeModules)) return found;
+  const folders = (at) => readdirSync(at, { withFileTypes: true }).filter((e) => e.isDirectory()); // A link to a directory is not one here.
+  for (const entry of folders(nodeModules)) {
+    if (entry.name.startsWith(".")) continue; // .bin, .pnpm
+    const at = path.join(nodeModules, entry.name);
+    const candidates = entry.name.startsWith("@") ? folders(at).map((e) => path.join(at, e.name)) : [at];
+    for (const pkg of candidates) {
+      if (!existsSync(path.join(pkg, "package.json"))) continue;
+      found.add(pkg);
+      packagesUnder(pkg, found);
+    }
+  }
+  return found;
+}
+
+function readManifest(dir) {
+  const file = path.join(dir, "package.json");
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch (err) {
+    throw new Error(`${file} could not be read: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 /**
@@ -76,16 +101,7 @@ function isPackageDir(dir) {
 export function unreachableDependencies(dir) {
   // `reachable` stops at exactly this path.
   dir = path.resolve(dir);
-  const packages = new Set();
-  const walk = (at) => {
-    for (const entry of readdirSync(at, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue; // A link to a directory is not one here.
-      const full = path.join(at, entry.name);
-      if (isPackageDir(full) && existsSync(path.join(full, "package.json"))) packages.add(full);
-      walk(full);
-    }
-  };
-  walk(dir);
+  const packages = packagesUnder(dir);
 
   const reachable = (name, from) => {
     for (let at = from; ; at = path.dirname(at)) {
@@ -95,7 +111,7 @@ export function unreachableDependencies(dir) {
   };
   const unreachable = [];
   for (const from of [dir, ...packages]) {
-    const pkg = JSON.parse(readFileSync(path.join(from, "package.json"), "utf8"));
+    const pkg = readManifest(from);
     for (const name of Object.keys(pkg.dependencies ?? {})) {
       if (pkg.optionalDependencies && name in pkg.optionalDependencies) continue;
       if (!reachable(name, from)) unreachable.push(`${path.relative(dir, from) || "the server"} -> ${name}`);
@@ -111,8 +127,30 @@ export function unreachableDependencies(dir) {
  * It starts the device node with no session token. The node reads the token
  * only once everything it imports has loaded, and stops there, before it
  * touches a database or the network. The values below only get it that far.
+ * Only the node's own imports are loaded, not the server's (`dist/index.js`).
+ *
+ * It runs a copy in a temporary folder: run in place, inside a checkout, Node
+ * would also look in the repository's own node_modules above the payload and
+ * find packages the payload lacks.
  */
 export function serverLoadProblem(exe, serverDir) {
+  const scratch = mkdtempSync(path.join(os.tmpdir(), "loxaic-load-check-"));
+  try {
+    const copy = path.join(scratch, "server");
+    cpSync(serverDir, copy, { recursive: true });
+    for (let at = path.dirname(copy); ; at = path.dirname(at)) {
+      if (existsSync(path.join(at, "node_modules"))) {
+        return `cannot check: ${path.join(at, "node_modules")} is above the temporary folder, and Node would look there too`;
+      }
+      if (path.dirname(at) === at) break;
+    }
+    return loadProblem(exe, copy);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+function loadProblem(exe, serverDir) {
   const result = spawnSync(exe, [path.join(serverDir, "dist/node.js")], {
     cwd: serverDir,
     input: "",
