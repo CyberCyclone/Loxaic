@@ -202,8 +202,7 @@ function postgresExecutables(platform, arch) {
 
 /**
  * Fails packaging when the built app is missing what it needs to start its
- * stack; nothing else notices before a user's app fails to. It checks two
- * things electron-builder can leave out:
+ * stack; nothing else notices before a user's app fails to. It checks:
  *
  *   - the server payload: electron-builder copies resources with its own
  *     filters, so a payload build-server.mjs checked can still arrive
@@ -212,19 +211,42 @@ function postgresExecutables(platform, arch) {
  *     node_modules with the package manager it detects, and detected as npm
  *     (`npx electron-builder` run from this directory) it leaves out pnpm's
  *     platform package, so the app cannot start its database.
+ *   - the server's dependencies: each one is somewhere Node will look.
+ *   - on Windows, that the server holds no links. This runs before the
+ *     installer is made, and links still work here but not once installed
+ *     (flatten-modules.mjs). Packaged on Windows for the same arch, the app
+ *     must also load the device node's imports from a copy of the payload
+ *     outside the checkout (serverLoadProblem); the server's own entry is not
+ *     loaded.
  */
 async function checkPackagedApp(context) {
   const { existsSync } = require("node:fs");
   const path = require("node:path");
   const { Arch } = require("electron-builder");
-  const { missingFromPayload } = await import("./server-payload.mjs");
+  const { linksIn, missingFromPayload, serverLoadProblem, unreachableDependencies } = await import("./server-payload.mjs");
   const resourcesDir = context.packager.getResourcesDir(context.appOutDir);
-  const missing = missingFromPayload(path.join(resourcesDir, "server")).map((entry) => `server/${entry}`);
+  const serverDir = path.join(resourcesDir, "server");
+  const missing = missingFromPayload(serverDir).map((entry) => `server/${entry}`);
   for (const executable of postgresExecutables(context.electronPlatformName, Arch[context.arch])) {
     if (!existsSync(path.join(resourcesDir, "app/node_modules", executable))) missing.push(`app/node_modules/${executable}`);
   }
   if (missing.length > 0) {
     throw new Error(`The packaged app at ${resourcesDir} is missing ${missing.join(", ")}.`);
+  }
+  const unreachable = unreachableDependencies(serverDir);
+  if (unreachable.length > 0) {
+    throw new Error(`The packaged server at ${serverDir} cannot find dependencies it needs: ${unreachable.join(", ")}.`);
+  }
+  if (context.electronPlatformName === "win32") {
+    const links = linksIn(serverDir);
+    if (links.length > 0) {
+      throw new Error(`The packaged server at ${serverDir} holds links, which a Windows installer cannot keep: ${links.slice(0, 5).join(", ")} (${String(links.length)} in all).`);
+    }
+    if (process.platform === "win32" && Arch[context.arch] === process.arch) {
+      const exe = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.exe`);
+      const problem = serverLoadProblem(exe, serverDir);
+      if (problem) throw new Error(`The packaged app cannot load its server: ${problem}`);
+    }
   }
   if (context.electronPlatformName === "darwin") {
     const problem = macIconProblem(path.join(resourcesDir, "..", "Info.plist"), resourcesDir);
