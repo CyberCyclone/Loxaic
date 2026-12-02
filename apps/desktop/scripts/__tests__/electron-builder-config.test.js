@@ -279,11 +279,14 @@ describe("the electron-builder config", () => {
       expect(lines[0]).toBe('${if} ${FileExists} "$INSTDIR\\${UNINSTALL_FILENAME}"');
       expect(lines).toContain('Rename "$INSTDIR\\resources" "${OLD_RESOURCES}"');
       expect(lines.filter((line) => /^(RMDir|Delete)\b/.test(line))).toEqual([]);
-      // The one delete here is of a stale copy, and only while resources/ is whole.
+      // The one delete here is of a stale copy, only while resources/ is
+      // whole, or of a link, which this app never makes.
       const stale = lines.indexOf("!insertmacro tryDeleteOldResources stale");
-      expect(lines.slice(stale - 5, stale)).toEqual([
+      expect(lines.slice(stale - 7, stale)).toEqual([
         '${if} ${FileExists} "${OLD_RESOURCES}\\*.*"',
+        "!insertmacro oldResourcesIsLink $R1",
         '${if} ${FileExists} "$INSTDIR\\resources\\*.*"',
+        "${orIf} $R1 == 1",
         "StrCpy $R1 0",
         "deleteStale:",
         "IntOp $R1 $R1 + 1",
@@ -311,25 +314,44 @@ describe("the electron-builder config", () => {
       // Both folders a process can run from, each with the separator that
       // keeps a sibling ("Loxaic Beta") out, in the form other names resolve to.
       const prefixes = lines.indexOf('!insertmacro finalPath "$INSTDIR" $7');
-      expect(lines.slice(prefixes, prefixes + 4)).toEqual([
+      expect(lines.slice(prefixes, prefixes + 3)).toEqual([
         '!insertmacro finalPath "$INSTDIR" $7',
         'StrCpy $7 "$7\\"',
-        '!insertmacro finalPath "${OLD_RESOURCES}" $8',
-        'StrCpy $8 "$8\\"',
+        'StrCpy $R2 "${OLD_RESOURCES}"',
       ]);
+      // A link at OLD_RESOURCES is not this app's: only the folder it is in is
+      // resolved, and its own name is appended as it is.
+      expect(lines.filter((line) => line.includes("finalPath") && line.includes("OLD_RESOURCES"))).toEqual([]);
+      const parent = lines.indexOf("!insertmacro finalPath $8 $8");
+      expect(parent).toBeGreaterThan(prefixes);
+      expect(lines.slice(parent - 3, parent)).toEqual(["IntOp $R3 $R3 + 1", "StrCpy $8 $R2 $R3", 'StrCpy $R2 $R2 "" $R3']);
+      expect(lines.slice(parent + 1, parent + 6)).toEqual([
+        "StrCpy $R3 $8 1 -1",
+        '${if} $R3 != "\\"',
+        'StrCpy $8 "$8\\"',
+        "${endIf}",
+        'StrCpy $8 "$8$R2\\"',
+      ]);
+      expect(lines[parent + 6]).toBe('!insertmacro isLocalDisk "$INSTDIR" $R6');
       const query = lines.findIndex((line) => line.includes("kernel32::QueryFullProcessImageNameW("));
       const terminate = lines.findIndex((line) => line.includes("kernel32::TerminateProcess("));
-      expect(query).toBeGreaterThan(prefixes);
-      // The path as reported first, then its final form against theirs.
+      expect(query).toBeGreaterThan(parent);
+      // The path as reported first, then its final form against theirs; a
+      // program on a network or removable drive only when the install folder
+      // is not on a local disk either, since opening it can block.
       expect(lines.slice(query + 1, terminate)).toEqual([
         "${if} $R1 != 0",
         "StrCpy $R1 0",
         '!insertmacro isUnder $R0 "$INSTDIR\\"',
         '!insertmacro isUnder $R0 "${OLD_RESOURCES}\\"',
         "${if} $R1 == 0",
+        "!insertmacro isLocalDisk $R0 $R2",
+        "${if} $R2 == 1",
+        "${orIf} $R6 == 0",
         "!insertmacro finalPath $R0 $R2",
         "!insertmacro isUnder $R2 $7",
         "!insertmacro isUnder $R2 $8",
+        "${endIf}",
         "${endIf}",
         "${if} $R1 == 1",
         'DetailPrint "Closing $R0"',
@@ -345,7 +367,7 @@ describe("the electron-builder config", () => {
       const popped = restores.filter((line) => line.startsWith("Pop ")).map((line) => line.slice(4));
       expect(popped).toHaveLength(restores.length);
       expect(popped).toEqual([...pushed].reverse());
-      const used = [lines, macro("finalPath"), macro("isUnder")].flat().join("\n").match(/\$R?\d\b/g);
+      const used = [lines, macro("finalPath"), macro("isUnder"), macro("isLocalDisk")].flat().join("\n").match(/\$R?\d\b/g);
       expect(new Set(pushed)).toEqual(new Set(used));
     });
 
@@ -376,6 +398,60 @@ describe("the electron-builder config", () => {
       ]);
     });
 
+    it("count only a fixed or RAM disk as local, which a subst drive reports for its disk", () => {
+      expect(macro("isLocalDisk")).toEqual([
+        "StrCpy ${OUT} 0",
+        'StrCpy $R3 "${PATH}" 1 1',
+        '${if} $R3 == ":"',
+        'StrCpy $R3 "${PATH}" 2',
+        'StrCpy $R3 "$R3\\"',
+        "System::Call 'kernel32::GetDriveTypeW(w R3)i.R4'",
+        "${if} $R4 == 3",
+        "${orIf} $R4 == 6",
+        "StrCpy ${OUT} 1",
+        "${endIf}",
+        "${endIf}",
+      ]);
+    });
+
+    it("remove a link at the old files' place alone, never what it points to", () => {
+      // RMDir /r deletes the folder a junction points to, not the junction.
+      expect(macro("oldResourcesIsLink")).toEqual([
+        'Push "${OLD_RESOURCES}"',
+        "System::Call 'kernel32::GetFileAttributesW(w s)i.s'",
+        "Pop ${OUT}",
+        "${if} ${OUT} == -1",
+        "StrCpy ${OUT} 0",
+        "${else}",
+        "IntOp ${OUT} ${OUT} & 0x400",
+        "${if} ${OUT} != 0",
+        "StrCpy ${OUT} 1",
+        "${endIf}",
+        "${endIf}",
+      ]);
+      const lines = macro("tryDeleteOldResources");
+      expect(lines.slice(0, 12)).toEqual([
+        "Push $R2",
+        "Push $R3",
+        "Push $R4",
+        "!insertmacro oldResourcesIsLink $R2",
+        "${if} $R2 == 1",
+        'RMDir "${OLD_RESOURCES}"',
+        "${else}",
+        'RMDir /r "${OLD_RESOURCES}"',
+        "${endIf}",
+        "${if} $R2 == 0",
+        '${andIf} ${FileExists} "${OLD_RESOURCES}\\*.*"',
+        'StrCpy $R2 "${OLD_RESOURCES}"',
+      ]);
+      // Every other recursive delete is inside that second block.
+      const end = lines.lastIndexOf("${endIf}");
+      expect(lines.slice(end + 1)).toEqual(["Pop $R4", "Pop $R3", "Pop $R2"]);
+      const recursive = lines.map((line, i) => (/rd \/s|RMDir \/r/.test(line) ? i : -1)).filter((i) => i > 9);
+      expect(recursive.length).toBeGreaterThan(0);
+      for (const i of recursive) expect(i).toBeLessThan(end);
+    });
+
     it("put the old files back when the old uninstaller fails, and delete them when it succeeds", () => {
       const lines = macro("customUnInstallCheck");
       const failed = lines.indexOf("${elseif} $R0 != 0");
@@ -401,7 +477,7 @@ describe("the electron-builder config", () => {
 
     it("can delete paths past Windows' 260 characters, on a network folder too", () => {
       const lines = macro("tryDeleteOldResources");
-      expect(lines[0]).toBe('RMDir /r "${OLD_RESOURCES}"');
+      expect(lines).toContain('RMDir /r "${OLD_RESOURCES}"');
       expect(lines).toContain('RMDir /r "\\\\?\\$R2"');
       // A network folder's prefixed form, which only rd removes, and never a
       // path with a % in it, which cmd would expand into another folder.

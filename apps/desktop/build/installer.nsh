@@ -42,13 +42,16 @@ Var pid
 !macro moveOldResources
   # Only a folder this app was installed in.
   ${if} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
-    # Anything still running from here holds files open, and every rename and
-    # delete below would fail on each Retry.
+    # Anything still running from here holds files open, and the rename and
+    # the deletes below would fail on every Retry.
     !insertmacro endInstalledProcesses
     # What an interrupted run left behind.
     ${if} ${FileExists} "${OLD_RESOURCES}\*.*"
+      !insertmacro oldResourcesIsLink $R1
       ${if} ${FileExists} "$INSTDIR\resources\*.*"
-        # The installed version is whole, so this is a stale copy.
+      ${orIf} $R1 == 1
+        # The installed version is whole, so this is a stale copy. This app
+        # never makes a link there, so a link is never its files either.
         StrCpy $R1 0
         deleteStale:
           IntOp $R1 $R1 + 1
@@ -126,12 +129,37 @@ Var pid
   Push $R3
   Push $R4
   Push $R5
+  Push $R6
   System::Call 'kernel32::GetCurrentProcessId()i.r9'
   # The separator keeps "Loxaic Beta" out of "Loxaic".
   !insertmacro finalPath "$INSTDIR" $7
   StrCpy $7 "$7\"
-  !insertmacro finalPath "${OLD_RESOURCES}" $8
-  StrCpy $8 "$8\"
+  # Only the folder OLD_RESOURCES is in is resolved, and its own name kept as
+  # it is: a link there is not this app's, and following it would end what
+  # runs wherever it points.
+  StrCpy $R2 "${OLD_RESOURCES}"
+  StrLen $R3 $R2
+  ${do}
+    IntOp $R3 $R3 - 1
+    StrCpy $R4 $R2 1 $R3
+    ${if} $R4 == "\"
+    ${orIf} $R3 <= 0
+      ${exitDo}
+    ${endIf}
+  ${loop}
+  IntOp $R3 $R3 + 1
+  StrCpy $8 $R2 $R3
+  StrCpy $R2 $R2 "" $R3
+  !insertmacro finalPath $8 $8
+  StrCpy $R3 $8 1 -1
+  ${if} $R3 != "\"
+    StrCpy $8 "$8\"
+  ${endIf}
+  StrCpy $8 "$8$R2\"
+  # Resolving a program's path opens its file, which can block for the
+  # network's timeout. A program on a network or removable drive can be
+  # another name for the install folder only when that is not on a local disk.
+  !insertmacro isLocalDisk "$INSTDIR" $R6
   StrCpy $6 0
   endProcesses_pass:
     IntOp $6 $6 + 1
@@ -172,10 +200,14 @@ Var pid
         !insertmacro isUnder $R0 "$INSTDIR\"
         !insertmacro isUnder $R0 "${OLD_RESOURCES}\"
         ${if} $R1 == 0
-          # Started through another name for the same folder.
-          !insertmacro finalPath $R0 $R2
-          !insertmacro isUnder $R2 $7
-          !insertmacro isUnder $R2 $8
+          !insertmacro isLocalDisk $R0 $R2
+          ${if} $R2 == 1
+          ${orIf} $R6 == 0
+            # Started through another name for the same folder.
+            !insertmacro finalPath $R0 $R2
+            !insertmacro isUnder $R2 $7
+            !insertmacro isUnder $R2 $8
+          ${endIf}
         ${endIf}
         ${if} $R1 == 1
           DetailPrint "Closing $R0"
@@ -196,6 +228,7 @@ Var pid
       Goto endProcesses_pass
     ${endIf}
   endProcesses_done:
+  Pop $R6
   Pop $R5
   Pop $R4
   Pop $R3
@@ -241,6 +274,43 @@ Var pid
   StrCpy $R4 "${PATH}" $R3
   ${if} $R4 == "${PREFIX}"
     StrCpy $R1 1
+  ${endIf}
+!macroend
+
+# Sets OUT to 1 when PATH is on a fixed disk or RAM disk (which a subst drive
+# reports for the disk it maps), and to 0 for a network folder, a network,
+# removable or optical drive, or anything unreadable. Uses $R3 and $R4.
+!macro isLocalDisk PATH OUT
+  StrCpy ${OUT} 0
+  StrCpy $R3 "${PATH}" 1 1
+  ${if} $R3 == ":"
+    StrCpy $R3 "${PATH}" 2
+    StrCpy $R3 "$R3\"
+    System::Call 'kernel32::GetDriveTypeW(w R3)i.R4'
+    # DRIVE_FIXED, DRIVE_RAMDISK
+    ${if} $R4 == 3
+    ${orIf} $R4 == 6
+      StrCpy ${OUT} 1
+    ${endIf}
+  ${endIf}
+!macroend
+
+# Sets OUT to 1 when OLD_RESOURCES is a junction or symbolic link, else 0.
+# RMDir /r deletes what a junction points to, not the junction.
+!macro oldResourcesIsLink OUT
+  # Passed on the stack, so no character in the path is read as call syntax.
+  Push "${OLD_RESOURCES}"
+  System::Call 'kernel32::GetFileAttributesW(w s)i.s'
+  Pop ${OUT}
+  # INVALID_FILE_ATTRIBUTES: nothing there.
+  ${if} ${OUT} == -1
+    StrCpy ${OUT} 0
+  ${else}
+    # FILE_ATTRIBUTE_REPARSE_POINT
+    IntOp ${OUT} ${OUT} & 0x400
+    ${if} ${OUT} != 0
+      StrCpy ${OUT} 1
+    ${endIf}
   ${endIf}
 !macroend
 
@@ -297,14 +367,21 @@ Var pid
 
 # One attempt. ID keeps the labels unique: the macro is used more than once.
 !macro tryDeleteOldResources ID
-  RMDir /r "${OLD_RESOURCES}"
-  ${if} ${FileExists} "${OLD_RESOURCES}\*.*"
+  Push $R2
+  Push $R3
+  Push $R4
+  !insertmacro oldResourcesIsLink $R2
+  ${if} $R2 == 1
+    # Without /r, RMDir removes the link and nothing it points to.
+    RMDir "${OLD_RESOURCES}"
+  ${else}
+    RMDir /r "${OLD_RESOURCES}"
+  ${endIf}
+  ${if} $R2 == 0
+  ${andIf} ${FileExists} "${OLD_RESOURCES}\*.*"
     # RMDir cannot delete a path of 260 characters or more without the \\?\
     # prefix. A network folder (\\server\share) takes \\?\UNC\server\share,
     # which NSIS's RMDir refuses and rd accepts.
-    Push $R2
-    Push $R3
-    Push $R4
     StrCpy $R2 "${OLD_RESOURCES}"
     StrCpy $R3 $R2 2
     ${if} $R3 == "\\"
@@ -326,8 +403,8 @@ Var pid
     ${else}
       RMDir /r "\\?\$R2"
     ${endIf}
-    Pop $R4
-    Pop $R3
-    Pop $R2
   ${endIf}
+  Pop $R4
+  Pop $R3
+  Pop $R2
 !macroend

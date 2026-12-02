@@ -35,7 +35,8 @@ The Electron app and its supervisor (`src/supervisor/`), which runs an embedded 
 
 - `build-server.mjs` must ship everything the server needs at runtime: `node_modules/yaml`, and every file `sandbox.Dockerfile` `COPY`s (e.g. `sandbox/extract.py`). Its required-file list is the check.
 - A Windows upgrade runs the uninstaller of the version already installed: fix an upgrade in the new installer (`build/installer.nsh`), never only in the uninstaller. No test runs that script: after changing it, compile it and run its cleanup on throwaway folders, with a locked file, a path over 260 characters and an old uninstaller that fails.
-- The installer ends processes only by full path under `$INSTDIR\` or `OLD_RESOURCES` (`endInstalledProcesses`), as given and as `finalPath` resolves them, never by image name (other software runs `postgres.exe`) and never only through PowerShell or `wmic`, which a machine may lack.
+- The installer ends processes only by full path under `$INSTDIR\` or `OLD_RESOURCES` (`endInstalledProcesses`), as given and as `finalPath` resolves them, never by image name (other software runs `postgres.exe`) and never only through PowerShell or `wmic`, which a machine may lack. Never resolve `OLD_RESOURCES` itself (only its parent), and resolve a program on a network or removable drive only when `$INSTDIR` is on one (`isLocalDisk`).
+- Never `RMDir /r` a link: NSIS deletes what a junction points to. Check `oldResourcesIsLink` and remove a link with plain `RMDir`.
 - After an embedded-postgres bump, run `collectNative` over every platform's tarball; Windows carries the most libraries and no local test sees it.
 - Ship the server payload without links (`flatten-modules.mjs`); never deploy it with `node-linker=hoisted`; never follow links in a packaging check.
 
