@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { nodeAvailable, nodeWanted, reapRecordedNode, startNode } from "../node.js";
+import { nodeAvailable, nodeWanted, reapRecordedNode, remoteRunModelsAllowed, startNode, withRunModels } from "../node.js";
 
 /**
  * A stand-in for dist/node.js that reports what it was given, so the test can
@@ -232,5 +232,46 @@ describe("whether the node should run", () => {
   it("says why it is not running", () => {
     expect(nodeWanted({ ...base, config: { ...config, client: { hostUrl: config.client.hostUrl } } }).reason).toBe("off");
     expect(nodeWanted({ ...base, sessionToken: null }).reason).toBe("not signed in");
+  });
+});
+
+describe("turning the switch on or off (#371)", () => {
+  const client = { version: 1, mode: "client", instanceId: "i-1", client: { hostUrl: "box", via: "tsnet" } };
+
+  it("sets and clears runModels on a client's config, leaving the rest and the original alone", () => {
+    const on = withRunModels(client, true);
+    expect(on).toEqual({ ...client, client: { ...client.client, runModels: true } });
+    expect(client.client).not.toHaveProperty("runModels");
+    const off = withRunModels(on, false);
+    expect(off).toEqual(client);
+    expect(off.client).not.toHaveProperty("runModels");
+  });
+
+  it("takes only a real true as on", () => {
+    expect(withRunModels(client, "true").client).not.toHaveProperty("runModels");
+    expect(withRunModels(client, 1).client).not.toHaveProperty("runModels");
+  });
+
+  it("has no switch to change outside client mode", () => {
+    expect(withRunModels({ version: 1, mode: "solo" }, true)).toBeNull();
+    expect(withRunModels(null, true)).toBeNull();
+  });
+});
+
+describe("whether to act on the owner's remote switch (#371)", () => {
+  const config = { mode: "client", client: { hostUrl: "http://box.local:4100" } };
+  const base = { suspended: false, instanceMode: "client", config, apiBaseUrl: "http://box.local:4100", apiClient: null };
+
+  it("acts for a client of the host it is set up for, whether or not it is on now", () => {
+    expect(remoteRunModelsAllowed(base)).toBe(true);
+  });
+
+  it("does not act for a launch pointed at another server, or in another mode", () => {
+    expect(remoteRunModelsAllowed({ ...base, apiBaseUrl: "http://127.0.0.1:4055" })).toBe(false);
+    expect(remoteRunModelsAllowed({ ...base, instanceMode: "solo" })).toBe(false);
+  });
+
+  it("does not act while a mode switch, detach or quit is under way", () => {
+    expect(remoteRunModelsAllowed({ ...base, suspended: true })).toBe(false);
   });
 });

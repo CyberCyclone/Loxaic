@@ -12,6 +12,7 @@ import {
   deviceProviderId,
   formatModelRef,
   isThinkingLevel,
+  type DesktopView,
   type DeviceView,
   type ModelInfo,
   type ModelThinking,
@@ -266,4 +267,24 @@ export function toDeviceView(
     model_count: live.modelCount,
     ...(mine ? { instance_id: row.instanceId } : {}),
   };
+}
+
+/** A connected desktop as its executor describes it (#371). */
+interface DesktopLike {
+  executorId: string;
+  name: string;
+  platform: string;
+  node: { available: boolean; enabled: boolean } | null;
+}
+
+/**
+ * The owner's desktops that can take the remote "Run models on this device":
+ * connected, and saying the switch works for this server (a client of this
+ * very host). One that has not said, or is pointed elsewhere, is left out.
+ */
+export function toDesktopViews(executors: DesktopLike[]): DesktopView[] {
+  return executors
+    .filter((e) => e.node?.available === true)
+    .map((e) => ({ id: e.executorId, name: e.name, platform: e.platform, run_models: e.node?.enabled === true }))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }

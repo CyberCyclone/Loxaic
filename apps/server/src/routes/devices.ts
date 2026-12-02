@@ -6,6 +6,11 @@
  * device answers exactly as a missing one does — 404, same body — so these
  * routes are not a way to learn which devices exist.
  *
+ * The owner's desktops (`/v1/devices/desktops`): the ones signed in here now
+ * that could run models for this host, and their "Run models on this device"
+ * switch, which the owner can set from any of their devices. Owner only: an
+ * admin can switch a device off, never start one running on someone's machine.
+ *
  * The admin's routes (`/v1/admin/devices`): every device, and two switches.
  * An admin can switch a device off for everyone, or stop it being shared; an
  * admin can never *start* sharing someone's machine — that is its owner's
@@ -13,7 +18,8 @@
  */
 import type { FastifyInstance } from "fastify";
 import { authenticate, requireAdmin } from "../auth/middleware";
-import { toDeviceView } from "../devices/policy.ts";
+import { toDesktopViews, toDeviceView } from "../devices/policy.ts";
+import { getExecutor, listExecutors, RunModelsError, setExecutorRunModels } from "../executor/registry.ts";
 import { closeNode, isNodeOnline, liveNode, notifyDeviceChange, setNodeDisabled } from "../devices/registry.ts";
 import { NODE_CLOSE } from "../node/protocol.ts";
 import {
@@ -26,6 +32,7 @@ import {
 } from "../devices/store.ts";
 
 const NOT_FOUND = { error: "Device not found" } as const;
+const DESKTOP_NOT_FOUND = { error: "Desktop not found" } as const;
 
 function view(record: DeviceRecord, viewerId: string) {
   const live = liveNode(record.id);
@@ -41,6 +48,29 @@ export function deviceRoutes(app: FastifyInstance) {
     const records = await listDeviceRecords();
     return records.filter((d) => d.userId === userId).map((d) => view(d, userId));
   });
+
+  app.get("/v1/devices/desktops", async (request, reply) => {
+    const userId = await authenticate(request, reply);
+    return toDesktopViews(listExecutors(userId));
+  });
+
+  app.patch<{ Params: { id: string }; Body: { run_models?: unknown } }>(
+    "/v1/devices/desktops/:id",
+    async (request, reply) => {
+      const userId = await authenticate(request, reply);
+      // Another user's machine answers exactly as a missing one.
+      if (getExecutor(request.params.id)?.userId !== userId) return reply.code(404).send(DESKTOP_NOT_FOUND);
+      const runModels = (request.body as { run_models?: unknown } | undefined)?.run_models;
+      if (typeof runModels !== "boolean") return reply.code(400).send({ error: "`run_models` must be true or false" });
+      try {
+        const [desktop] = toDesktopViews([await setExecutorRunModels(request.params.id, runModels)]);
+        return desktop;
+      } catch (err) {
+        if (!(err instanceof RunModelsError)) throw err;
+        return reply.code(err.reason === "timeout" ? 504 : 409).send({ error: err.message });
+      }
+    },
+  );
 
   app.patch<{ Params: { id: string }; Body: { shared?: unknown } }>("/v1/devices/:id", async (request, reply) => {
     const userId = await authenticate(request, reply);

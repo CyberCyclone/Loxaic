@@ -9,6 +9,9 @@ import {
   handleExecutorResult,
   listExecutors,
   registerExecutor,
+  RunModelsError,
+  setExecutorRunModels,
+  updateExecutorNode,
   updateExecutorRoots,
   type ExecutorConnection,
 } from "../registry.ts";
@@ -207,5 +210,95 @@ describe("cancelling a call", () => {
     // executor has already forgotten.
     controller.abort();
     expect(conn.sent.some((m) => m.type === "exec.cancel")).toBe(false);
+  });
+});
+
+describe("the owner's remote node switch (#371)", () => {
+  const on = { available: true, enabled: true };
+  const off = { available: true, enabled: false };
+
+  function nodeSets(conn: { sent: ServerToExecutor[] }) {
+    return conn.sent.filter((m) => m.type === "node.set");
+  }
+
+  it("keeps the desktop's switch from its hello, and copies it out", () => {
+    registerExecutor(fakeConnection({ node: off }));
+    const listed = listExecutors("user-1")[0];
+    expect(listed.node).toEqual(off);
+    if (listed.node) listed.node.enabled = true;
+    expect(getExecutor("machine-a")?.node).toEqual(off);
+  });
+
+  it("knows nothing of a switch an older executor never sent", () => {
+    registerExecutor(fakeConnection({}));
+    expect(getExecutor("machine-a")?.node).toBeNull();
+  });
+
+  it("asks the desktop, and answers once it reports the switch in that position", async () => {
+    const conn = fakeConnection({ node: off });
+    registerExecutor(conn);
+    let settled = false;
+    const done = setExecutorRunModels("machine-a", true).then((info) => {
+      settled = true;
+      return info;
+    });
+    expect(nodeSets(conn)).toEqual([{ type: "node.set", enabled: true }]);
+    // Still off (a report about something else): not an answer.
+    updateExecutorNode("machine-a", off);
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    updateExecutorNode("machine-a", on);
+    expect((await done).node).toEqual(on);
+  });
+
+  it("answers at once, asking nothing, when the switch is already there", async () => {
+    const conn = fakeConnection({ node: on });
+    registerExecutor(conn);
+    expect((await setExecutorRunModels("machine-a", true)).node).toEqual(on);
+    expect(nodeSets(conn)).toEqual([]);
+  });
+
+  it("refuses a desktop that cannot run models for this server, or never said", async () => {
+    const unavailable = fakeConnection({ node: { available: false, enabled: false } });
+    registerExecutor(unavailable);
+    await expect(setExecutorRunModels("machine-a", true)).rejects.toMatchObject({ reason: "unavailable" });
+    expect(nodeSets(unavailable)).toEqual([]);
+
+    const silent = fakeConnection({ executorId: "machine-b" });
+    registerExecutor(silent);
+    await expect(setExecutorRunModels("machine-b", true)).rejects.toMatchObject({ reason: "unavailable" });
+    expect(nodeSets(silent)).toEqual([]);
+  });
+
+  it("ends the wait when the desktop says the switch went unavailable", async () => {
+    registerExecutor(fakeConnection({ node: off }));
+    const done = setExecutorRunModels("machine-a", true);
+    updateExecutorNode("machine-a", { available: false, enabled: false });
+    await expect(done).rejects.toMatchObject({ reason: "unavailable" });
+  });
+
+  it("fails a wait when the desktop disconnects or is replaced", async () => {
+    const unregister = registerExecutor(fakeConnection({ node: off }));
+    const dropped = setExecutorRunModels("machine-a", true);
+    unregister?.();
+    await expect(dropped).rejects.toMatchObject({ reason: "offline" });
+
+    registerExecutor(fakeConnection({ node: off }));
+    const replaced = setExecutorRunModels("machine-a", true);
+    registerExecutor(fakeConnection({ node: off }));
+    await expect(replaced).rejects.toMatchObject({ reason: "offline" });
+  });
+
+  it("says a machine that is not connected is offline", async () => {
+    await expect(setExecutorRunModels("machine-a", true)).rejects.toBeInstanceOf(RunModelsError);
+    await expect(setExecutorRunModels("machine-a", true)).rejects.toMatchObject({ reason: "offline" });
+  });
+
+  it("gives up when the desktop never answers", async () => {
+    registerExecutor(fakeConnection({ node: off }));
+    await expect(setExecutorRunModels("machine-a", true, 30)).rejects.toMatchObject({
+      reason: "timeout",
+      message: expect.stringMatching(/did not answer/) as unknown,
+    });
   });
 });

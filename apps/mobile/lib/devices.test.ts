@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { DeviceView } from '@loxaic/api-client';
-import { ago, deviceStatus, nodeStatusLine, orderDevices, sharingLine } from './devices';
+import type { DesktopView, DeviceView } from '@loxaic/api-client';
+import { ago, desktopRunModelsLine, deviceStatus, noDevicesLine, nodeStatusLine, orderDevices, otherDesktops, sharingLine } from './devices';
 import type { DeviceNodeState } from './endpoint';
 
 const NOW = Date.parse('2026-11-29T12:00:00Z');
@@ -107,5 +107,28 @@ describe('nodeStatusLine', () => {
     );
     expect(nodeStatusLine(node({ state: 'unauthorized' }))).toMatch(/Sign out and in again/);
     expect(nodeStatusLine(node({ state: 'offline', reason: 'not signed in' }))).toBe('Starts once you are signed in.');
+  });
+});
+
+describe('your desktops (#371)', () => {
+  const desktop = (over: Partial<DesktopView> = {}): DesktopView => ({ id: 'pc-1', name: 'Gaming PC', platform: 'win32', run_models: false, ...over });
+
+  it('leaves out the desktop this is, whose switch is "This device" already', () => {
+    const list = [desktop(), desktop({ id: 'pc-2', name: 'Laptop' })];
+    expect(otherDesktops(list, 'pc-1').map((d) => d.id)).toEqual(['pc-2']);
+    // Off the desktop there is no "this one".
+    expect(otherDesktops(list, null).map((d) => d.id)).toEqual(['pc-1', 'pc-2']);
+    // On a desktop that has not said which it is yet: none, not itself.
+    expect(otherDesktops(list, undefined)).toEqual([]);
+  });
+
+  it('says whether each runs models', () => {
+    expect(desktopRunModelsLine(desktop({ run_models: true }))).toBe('On. Its models are offered here once it has connected.');
+    expect(desktopRunModelsLine(desktop())).toBe('Off. Turn it on to run models on that desktop and use them here.');
+  });
+
+  it('points an empty device list at the switch above when there is one', () => {
+    expect(noDevicesLine(true)).toBe('No devices yet. Turn on “Run models on this desktop” above.');
+    expect(noDevicesLine(false)).toMatch(/^No devices yet\. In the Loxaic desktop app/);
   });
 });

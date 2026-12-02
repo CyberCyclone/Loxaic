@@ -41,7 +41,9 @@ async function runGui() {
   const { startStack } = await import("./supervisor/index.js");
   const { defaultDataDir, resolveRuntimePaths, tsnetProxyPath } = await import("./supervisor/paths.js");
   const { startExecutor } = await import("./supervisor/executor.js");
-  const { nodeAvailable, nodeWanted, startNode } = await import("./supervisor/node.js");
+  const { nodeAvailable, nodeWanted, remoteRunModelsAllowed, startNode, withRunModels } = await import(
+    "./supervisor/node.js"
+  );
   const { startTsnet } = await import("./supervisor/tsnet.js");
   const { addRoot, loadOrCreateExecutorId, loadRoots, removeRoot, rootsPath } = await import("./supervisor/executor-store.js");
   const { readSecrets, updateSecrets } = await import("./supervisor/secrets.js");
@@ -701,7 +703,11 @@ async function runGui() {
           executorState = state;
           pushExecutorState();
         },
+        // The owner, from another of their devices (#371).
+        onRunModels: (enabled) => { void setRunModels(enabled, { remote: true }); },
       });
+      const { available, enabled } = nodeStateView();
+      executor.setNodeState({ available, enabled });
     }).catch((err) => {
       // Terminated here, or one throw — a roots-file write failing, say —
       // leaves `executorSync` a rejected promise that every later sync
@@ -747,7 +753,34 @@ async function runGui() {
   }
 
   function pushNodeState() {
-    mainWindow?.webContents.send("loxaic:nodeState", nodeStateView());
+    const view = nodeStateView();
+    mainWindow?.webContents.send("loxaic:nodeState", view);
+    // And to the server, so the owner's other devices can show and set it.
+    executor?.setNodeState({ available: view.available, enabled: view.enabled });
+  }
+
+  /**
+   * Turn "Run models on this device" on or off: the local switch, or the
+   * owner's remote one relayed by the executor. A remote request is acted on
+   * only where the local switch is offered; either way the server hears where
+   * the switch now is, which is what answers the owner.
+   */
+  async function setRunModels(enabled, { remote = false } = {}) {
+    const config = loadConfig(dataDir());
+    const allowed = remote
+      ? remoteRunModelsAllowed({ suspended: nodeSuspended, instanceMode, config, apiBaseUrl, apiClient })
+      : true;
+    const next = allowed ? withRunModels(config, enabled) : null;
+    if (next) {
+      saveConfig(dataDir(), next);
+      // Said before the node starts, which can take a while on a cold
+      // Postgres: the switch has moved, and the status follows.
+      pushNodeState();
+      await syncNode();
+    } else {
+      pushNodeState();
+    }
+    return nodeStateView();
   }
 
   async function stopNode() {
@@ -1060,16 +1093,7 @@ async function runGui() {
     ipcMain.handle("loxaic:node.getState", () => nodeStateView());
 
     // A boolean, and only for a client: nothing here takes a path or a URL.
-    ipcMain.handle("loxaic:node.setEnabled", async (_event, enabled) => {
-      const config = loadConfig(dataDir());
-      if (config?.mode !== "client") return nodeStateView();
-      const next = { ...config, client: { ...config.client } };
-      if (enabled === true) next.client.runModels = true;
-      else delete next.client.runModels;
-      saveConfig(dataDir(), next);
-      await syncNode();
-      return nodeStateView();
-    });
+    ipcMain.handle("loxaic:node.setEnabled", (_event, enabled) => setRunModels(enabled === true));
 
     ipcMain.handle("loxaic:executor.getState", () => executorStateView());
 

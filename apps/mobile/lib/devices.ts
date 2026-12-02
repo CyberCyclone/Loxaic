@@ -1,4 +1,4 @@
-import type { DeviceView } from '@loxaic/api-client';
+import type { DesktopView, DeviceView } from '@loxaic/api-client';
 import type { DeviceNodeState } from './endpoint';
 
 /**
@@ -76,4 +76,29 @@ export function nodeStatusLine(n: DeviceNodeState): string {
     default:
       return n.reason === 'not signed in' ? 'Starts once you are signed in.' : 'Not running.';
   }
+}
+
+/**
+ * Your other desktops that can take "Run models" from here (#371). This one
+ * is left out: "This device" above is already its switch. `ownExecutorId` is
+ * null off the desktop, and undefined on one that has not said its id yet,
+ * which shows none rather than briefly listing itself.
+ */
+export function otherDesktops(list: DesktopView[], ownExecutorId: string | null | undefined): DesktopView[] {
+  if (ownExecutorId === undefined) return [];
+  return list.filter((d) => d.id !== ownExecutorId);
+}
+
+/** The line under one of your desktops' "Run models on this desktop". */
+export function desktopRunModelsLine(d: DesktopView): string {
+  return d.run_models
+    ? 'On. Its models are offered here once it has connected.'
+    : 'Off. Turn it on to run models on that desktop and use them here.';
+}
+
+/** What "Your devices" says when it has none. */
+export function noDevicesLine(hasDesktops: boolean): string {
+  return hasDesktops
+    ? 'No devices yet. Turn on “Run models on this desktop” above.'
+    : 'No devices yet. In the Loxaic desktop app, connected to this server, open Settings › Devices and turn on “Run models on this device”.';
 }

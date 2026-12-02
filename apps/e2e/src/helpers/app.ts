@@ -1268,6 +1268,25 @@ export async function shareDevice(creds: Credentials, id: string, shared: boolea
   if (!res.ok) throw new Error(`PATCH /v1/devices/${id} failed: ${String(res.status)}`);
 }
 
+/** The caller's desktops signed in here that can take the remote "Run models" switch (#371). */
+export async function myDesktops(creds: Credentials): Promise<{ id: string; name: string; run_models: boolean }[]> {
+  const token = await apiToken(creds);
+  const res = await fetch(`${BASE_URL}/v1/devices/desktops`, { headers: { authorization: `Bearer ${token}` } });
+  if (!res.ok) throw new Error(`GET /v1/devices/desktops failed: ${String(res.status)}`);
+  return (await res.json()) as { id: string; name: string; run_models: boolean }[];
+}
+
+/** As the owner, from anywhere: turn a desktop's "Run models on this device" on or off. */
+export async function setDesktopRunModels(creds: Credentials, id: string, runModels: boolean): Promise<void> {
+  const token = await apiToken(creds);
+  const res = await fetch(`${BASE_URL}/v1/devices/desktops/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ run_models: runModels }),
+  });
+  if (!res.ok) throw new Error(`PATCH /v1/devices/desktops/${id} failed: ${String(res.status)} ${await res.text()}`);
+}
+
 /** As an admin: switch a device off for everyone, or back on. */
 export async function setDeviceDisabled(id: string, adminDisabled: boolean): Promise<void> {
   // adminApi caches the admin's token: a sign-in per call hits the rate limit.

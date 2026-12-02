@@ -10,6 +10,8 @@ The local executor: `main.ts` is a second tsup entry (`dist/executor.js`) that t
 - The roots bound the file verbs and where commands start, not what `exec` runs: a direct workspace runs the model's shell commands as the user. Never claim otherwise in code comments, UI or docs.
 - An executor id belongs to the user who first registered it: `registerExecutor` replaces a same-user connection and refuses a cross-user claim with 4003. The id is not a secret.
 - The session token arrives on stdin, first line only; never put it in env, argv, logs or the persisted config.
+- The executor never acts on `node.set` (#371): it prints `LOXAIC_EXECUTOR_RUN_MODELS on|off` only while the desktop says the switch is available, and the desktop decides.
+- Send nothing but the hello until the welcome: the server closes a socket whose first frame is anything else, and the hello waits on the container probe. State that changed meanwhile (`node`) is sent on the welcome.
 
 ## Import isolation
 

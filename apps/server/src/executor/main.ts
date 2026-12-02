@@ -9,8 +9,9 @@
  *   `LOXAIC_EXECUTOR_ROOTS_FILE` — none of it secret.
  * - stdin, first line: the session token. Never env (readable from `ps` on
  *   many systems) and never argv (same, and it lands in shell history).
- * - stdin, later lines: JSON control commands, currently `{type:"roots"}`
- *   meaning "re-read the roots file, the user changed it".
+ * - stdin, later lines: JSON control commands: `{type:"roots"}` meaning
+ *   "re-read the roots file, the user changed it", and `{type:"node"}`, the
+ *   desktop's "Run models on this device" switch, to relay to the server.
  *
  * stdout is a handshake channel the desktop reads line by line (protocol.ts's
  * EXECUTOR_STDOUT); everything else this process has to say goes to stderr.
@@ -31,7 +32,9 @@ import { createExecutorTerminals } from "./terminal.ts";
 import {
   EXECUTOR_PROTOCOL_VERSION,
   EXECUTOR_STDOUT,
+  parseNodeControl,
   type ExecutorStdinCommand,
+  type NodeControlState,
   type ExecutorToServer,
   type ServerToExecutor,
 } from "./protocol.ts";
@@ -90,6 +93,12 @@ let ws: WebSocket | null = null;
 let attempt = 0;
 let reconnectTimer: NodeJS.Timeout | null = null;
 let exiting = false;
+/** The desktop's node switch as it last said; null until it has. */
+let nodeControl: NodeControlState | null = null;
+/** Whether the server has welcomed this connection. Until then the only
+ * frame it accepts is the hello, which waits on the container probe; a
+ * `node` sent in that window would get the socket closed. */
+let welcomed = false;
 
 function send(message: ExecutorToServer): void {
   if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
@@ -128,6 +137,7 @@ function connect(): void {
           platform: process.platform,
           capabilities: { direct: true, container },
           roots,
+          ...(nodeControl ? { node: nodeControl } : {}),
         });
       });
   });
@@ -141,6 +151,9 @@ function connect(): void {
     }
     if (msg.type === "welcome") {
       attempt = 0;
+      welcomed = true;
+      // The switch may have moved after the hello was built.
+      if (nodeControl) send({ type: "node", ...nodeControl });
       console.log(EXECUTOR_STDOUT.connected);
       return;
     }
@@ -160,6 +173,14 @@ function connect(): void {
     }
     if (msg.type === "terminal.close") {
       terminals.close(msg.terminalId);
+      return;
+    }
+    if (msg.type === "node.set") {
+      // Passed to the desktop as a bare on/off, which it applies only where
+      // its own switch would. Never acted on here: this process starts nothing.
+      if (typeof msg.enabled === "boolean" && nodeControl?.available) {
+        console.log(msg.enabled ? EXECUTOR_STDOUT.runModelsOn : EXECUTOR_STDOUT.runModelsOff);
+      }
       return;
     }
     if (msg.type === "exec.cancel") {
@@ -196,7 +217,10 @@ function connect(): void {
   });
 
   socket.on("close", (code) => {
-    if (ws === socket) ws = null;
+    if (ws === socket) {
+      ws = null;
+      welcomed = false;
+    }
     // Shells *and commands* belong to the connection that asked for them: a
     // server that has gone away must not leave bash processes running on
     // someone's laptop. Terminals were closed here already; the in-flight
@@ -249,6 +273,12 @@ stdin.on("line", (line) => {
   if (cmd.type === "roots") {
     roots = loadRoots();
     send({ type: "roots", roots });
+  } else if (cmd.type === "node") {
+    const state = parseNodeControl(cmd);
+    if (!state) return;
+    nodeControl = state;
+    // Before the welcome it rides the hello, or is sent on the welcome.
+    if (welcomed) send({ type: "node", ...state });
   }
 });
 

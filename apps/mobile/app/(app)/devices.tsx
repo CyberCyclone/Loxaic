@@ -13,29 +13,46 @@ import { useShell } from '@/components/shell/AppShell';
 import { WarningConfirmModal } from '@/components/sandbox/WarningConfirmModal';
 import { useDevices } from '@/hooks/useDevices';
 import { useDeviceNode } from '@/hooks/useDeviceNode';
+import { useLocalExecutor } from '@/hooks/useLocalExecutor';
 import { useSession } from '@/lib/session';
 import { useServerReachable } from '@/lib/connection';
 import { TRUNCATE_TEXT } from '@/lib/truncate';
-import { deviceStatus, nodeStatusLine, orderDevices, SHARE_WARNING, sharingLine } from '@/lib/devices';
+import {
+  desktopRunModelsLine,
+  deviceStatus,
+  noDevicesLine,
+  nodeStatusLine,
+  orderDevices,
+  otherDesktops,
+  SHARE_WARNING,
+  sharingLine,
+} from '@/lib/devices';
 import type { DeviceView } from '@loxaic/api-client';
 
 /**
  * Devices (#371): the desktops of yours that run models of their own and
  * offer them to this server. Their models are always yours to use; "Offer to
- * everyone" lets everyone on this server use them too. An admin also sees
- * every device, and can switch one off or stop it being shared — never share
- * someone's machine for them.
+ * everyone" lets everyone on this server use them too. Your desktops signed
+ * in here can be told to start or stop running models from any of your
+ * devices. An admin also sees every device, and can switch one off or stop it
+ * being shared — never share someone's machine, or start it running, for them.
  */
 export default function DevicesScreen() {
   const shell = useShell();
   const router = useRouter();
   const { token, isAdmin } = useSession();
   const reachable = useServerReachable();
-  const { mine, all, loading, loadError, adminLoadError, busy, refresh, share, forget, adminSet } = useDevices(token, isAdmin);
+  const { mine, all, desktops, loading, loadError, adminLoadError, busy, refresh, share, forget, adminSet, setRunModels } =
+    useDevices(token, isAdmin);
   const [confirmShare, setConfirmShare] = useState<DeviceView | null>(null);
   // On the desktop, connected to a server as a client: this machine can run
   // models of its own and offer them here.
   const { node, setEnabled } = useDeviceNode();
+  const executor = useLocalExecutor();
+  const remoteDesktops = otherDesktops(
+    desktops ?? [],
+    executor.available && executor.executorId === null ? undefined : executor.executorId,
+  );
   const now = Date.now();
 
   // Above the list and whatever happened to it: switching this machine's own
@@ -94,14 +111,46 @@ export default function DevicesScreen() {
           under the machine’s name, beside this server’s.
         </Text>
 
+        {remoteDesktops.length > 0 && (
+          // Your other desktops signed in here: their "Run models" switch,
+          // from wherever you are. The desktop applies it and says so.
+          <VStack space="sm">
+            <Text size="xs" className="text-muted-foreground">
+              Your desktops signed in here
+            </Text>
+            {remoteDesktops.map((d) => (
+              <VStack key={d.id} testID={`devices.desktop.${d.id}`} space="sm" className="rounded-lg border border-border bg-card p-3">
+                <VStack className="min-w-0">
+                  <Text testID={`devices.desktop.${d.id}.name`} size="sm" className="font-medium text-foreground" numberOfLines={1} style={TRUNCATE_TEXT}>
+                    {d.name}
+                  </Text>
+                </VStack>
+                <HStack space="sm" className="items-center">
+                  <Switch
+                    testID={`devices.desktop.${d.id}.runModels`}
+                    value={d.run_models}
+                    isDisabled={!reachable || busy !== null}
+                    onValueChange={(on) => { void setRunModels(d.id, on); }}
+                  />
+                  <Text size="sm" className="min-w-0 flex-1 shrink text-foreground">
+                    Run models on this desktop
+                  </Text>
+                </HStack>
+                <Text testID={`devices.desktop.${d.id}.status`} size="2xs" className="text-muted-foreground">
+                  {desktopRunModelsLine(d)}
+                </Text>
+              </VStack>
+            ))}
+          </VStack>
+        )}
+
         <VStack space="sm">
           <Text size="xs" className="text-muted-foreground">
             Your devices
           </Text>
           {mine.length === 0 ? (
             <Text testID="devices.empty" size="sm" className="text-muted-foreground">
-              No devices yet. In the Loxaic desktop app, connected to this server, open Settings › Devices and turn on
-              “Run models on this device”.
+              {noDevicesLine(remoteDesktops.length > 0)}
             </Text>
           ) : (
             orderDevices(mine).map((d) => (
