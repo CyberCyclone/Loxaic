@@ -8,6 +8,7 @@ import {
   sanitizeNodeModels,
   sanitizeThinking,
   stampDeviceModel,
+  toDesktopViews,
   toDeviceView,
   type DeviceStamp,
   type NodeModel,
@@ -250,5 +251,36 @@ describe("toDeviceView", () => {
     expect(admin.mine).toBe(false);
     expect(admin.instance_id).toBeUndefined();
     expect(admin).toMatchObject({ shared: true, online: false, model_count: 0, last_seen_at: "2026-11-29T00:00:00.000Z" });
+  });
+});
+
+describe("toDesktopViews", () => {
+  const desktop = (executorId: string, name: string, node: { available: boolean; enabled: boolean } | null) => ({
+    executorId,
+    name,
+    platform: "win32",
+    node,
+  });
+
+  it("lists only desktops that say the switch works for this server, by name", () => {
+    expect(
+      toDesktopViews([
+        desktop("d-3", "Workstation", { available: true, enabled: true }),
+        desktop("d-1", "Laptop", { available: true, enabled: false }),
+        desktop("d-2", "Elsewhere", { available: false, enabled: true }),
+        desktop("d-4", "Old app", null),
+      ]),
+    ).toEqual([
+      { id: "d-1", name: "Laptop", platform: "win32", run_models: false },
+      { id: "d-3", name: "Workstation", platform: "win32", run_models: true },
+    ]);
+  });
+
+  it("orders two desktops of the same name by id, so the list never reshuffles", () => {
+    const views = toDesktopViews([
+      desktop("b", "PC", { available: true, enabled: false }),
+      desktop("a", "PC", { available: true, enabled: false }),
+    ]);
+    expect(views.map((v) => v.id)).toEqual(["a", "b"]);
   });
 });

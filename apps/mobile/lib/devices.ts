@@ -1,4 +1,4 @@
-import type { DeviceView } from '@loxaic/api-client';
+import type { DesktopView, DeviceView } from '@loxaic/api-client';
 import type { DeviceNodeState } from './endpoint';
 
 /**
@@ -76,4 +76,45 @@ export function nodeStatusLine(n: DeviceNodeState): string {
     default:
       return n.reason === 'not signed in' ? 'Starts once you are signed in.' : 'Not running.';
   }
+}
+
+/**
+ * Your other desktops that can take "Run models" from here (#371). This one
+ * is left out: "This device" above is already its switch. `ownExecutorId` is
+ * null off the desktop, and undefined on one that has not said its id yet,
+ * which shows none rather than briefly listing itself.
+ */
+export function otherDesktops(list: DesktopView[], ownExecutorId: string | null | undefined): DesktopView[] {
+  if (ownExecutorId === undefined) return [];
+  return list.filter((d) => d.id !== ownExecutorId);
+}
+
+/** Your desktops from the latest ask: null when it failed, which hides the
+ * section rather than keeping switches for desktops that may have gone. */
+export function desktopsFrom(read: PromiseSettledResult<DesktopView[]>): DesktopView[] | null {
+  return read.status === 'fulfilled' ? read.value : null;
+}
+
+/**
+ * This desktop's executor id for `otherDesktops`: undefined only while the
+ * main process has not answered yet. One that could not say (an IPC error, an
+ * older preload) counts as no id, so every desktop is listed rather than
+ * none for the whole session.
+ */
+export function ownDesktopId(executor: { loading: boolean; executorId: string | null }): string | null | undefined {
+  return executor.loading ? undefined : executor.executorId;
+}
+
+/** The line under one of your desktops' "Run models on this desktop". */
+export function desktopRunModelsLine(d: DesktopView): string {
+  return d.run_models
+    ? 'On. Its models are offered here once it has connected.'
+    : 'Off. Turn it on to run models on that desktop and use them here.';
+}
+
+/** What "Your devices" says when it has none. */
+export function noDevicesLine(hasDesktops: boolean): string {
+  return hasDesktops
+    ? 'No devices yet. Turn on “Run models on this desktop” above.'
+    : 'No devices yet. In the Loxaic desktop app, connected to this server, open Settings › Devices and turn on “Run models on this device”.';
 }

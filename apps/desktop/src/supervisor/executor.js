@@ -26,12 +26,31 @@ const RESTART_MAX_MS = 30_000;
  *
  * `onState` is called with `{ state, reason }` on every transition:
  *   starting → online ⇄ connecting → offline | unauthorized
+ *
+ * The executor also relays this desktop's "Run models on this device" (#371)
+ * both ways: `setNodeState` tells the server where the switch is, and
+ * `onRunModels(enabled)` is the owner asking, from another of their devices,
+ * to move it. Only a bare boolean crosses; the caller decides whether to act.
  */
-export function startExecutor({ entry, cwd, apiBaseUrl, executorId, name, rootsFile, buildContext, token, log = console.log, onState = () => {} }) {
+export function startExecutor({
+  entry,
+  cwd,
+  apiBaseUrl,
+  executorId,
+  name,
+  rootsFile,
+  buildContext,
+  token,
+  log = console.log,
+  onState = () => {},
+  onRunModels = () => {},
+}) {
   let child = null;
   let stopped = false;
   let restartTimer = null;
   let restarts = 0;
+  /** The node switch as last sent, re-sent to a restarted process. */
+  let nodeLine = null;
   let state = { state: "starting", reason: null };
 
   const setState = (next, reason = null) => {
@@ -75,9 +94,17 @@ export function startExecutor({ entry, cwd, apiBaseUrl, executorId, name, rootsF
     // exit handler below already deals with the death itself.
     spawned.stdin.on("error", () => undefined);
     spawned.stdin.write(`${token}\n`);
+    // A new process knows nothing of the switch until told.
+    if (nodeLine) spawned.stdin.write(nodeLine);
 
     createInterface({ input: spawned.stdout }).on("line", (line) => {
       switch (line.trim()) {
+        case "LOXAIC_EXECUTOR_RUN_MODELS on":
+          onRunModels(true);
+          break;
+        case "LOXAIC_EXECUTOR_RUN_MODELS off":
+          onRunModels(false);
+          break;
         case "LOXAIC_EXECUTOR_CONNECTED":
           restarts = 0;
           setState("online");
@@ -126,6 +153,16 @@ export function startExecutor({ entry, cwd, apiBaseUrl, executorId, name, rootsF
     /** Tell the executor the roots file changed. */
     reloadRoots() {
       child?.stdin.write(`${JSON.stringify({ type: "roots" })}\n`);
+    },
+    /** Tell the server, through the executor, where this desktop's node
+     * switch is. Sent only when it changed, unless `force`: the answer to a
+     * remote request must go out even when the switch did not move, or the
+     * server waits on it until it times out. */
+    setNodeState({ available, enabled }, { force = false } = {}) {
+      const line = `${JSON.stringify({ type: "node", available: available === true, enabled: enabled === true })}\n`;
+      if (line === nodeLine && !force) return;
+      nodeLine = line;
+      child?.stdin.write(line);
     },
     stop() {
       stopped = true;

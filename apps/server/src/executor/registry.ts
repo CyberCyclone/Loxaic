@@ -21,6 +21,7 @@ import {
   executorOfflineMessage,
   type ExecutorCapabilities,
   type ExecutorMethod,
+  type NodeControlState,
   type ResultMessage,
   type ServerToExecutor,
   type TerminalDataMessage,
@@ -62,13 +63,37 @@ export interface ExecutorInfo {
   platform: string;
   capabilities: ExecutorCapabilities;
   roots: string[];
+  /** The desktop's "Run models on this device" (#371); null when this
+   * executor has not relayed it (too old, or the desktop has not said). */
+  node: NodeControlState | null;
   connectedAt: number;
 }
 
 /** What `ws/executor.ts` hands over once a hello has been validated. */
-export interface ExecutorConnection extends Omit<ExecutorInfo, "connectedAt"> {
+export interface ExecutorConnection extends Omit<ExecutorInfo, "connectedAt" | "node"> {
+  node?: NodeControlState | null;
   send(message: ServerToExecutor): void;
   close(code: number, reason: string): void;
+}
+
+/** Why a desktop's node switch could not be set from here. */
+export class RunModelsError extends Error {
+  constructor(
+    message: string,
+    readonly reason: "offline" | "unavailable" | "timeout" | "superseded",
+  ) {
+    super(message);
+    this.name = "RunModelsError";
+  }
+}
+
+/** How long the owner's switch waits for the desktop to say it changed. The
+ * desktop answers once its config is saved, before the node has started. */
+export const RUN_MODELS_TIMEOUT_MS = 15_000;
+
+interface NodeWaiter {
+  enabled: boolean;
+  settle(err: RunModelsError | null): void;
 }
 
 interface Pending {
@@ -88,6 +113,8 @@ interface Registered {
   pending: Map<string, Pending>;
   /** Live terminal streams, by the id the server minted for each. */
   terminals: Map<string, TerminalListeners>;
+  /** Owners' switches waiting for the desktop to report the change. */
+  nodeWaiters: Set<NodeWaiter>;
 }
 
 const byId = new Map<string, Registered>();
@@ -107,6 +134,14 @@ function failPending(entry: Registered, reason: string): void {
     entry.terminals.delete(id);
     listeners.onExit(reason);
   }
+  // Nor will it report a node switch: whoever asked hears that it went.
+  for (const waiter of [...entry.nodeWaiters]) {
+    waiter.settle(new RunModelsError(offlineDesktop(entry.info.name), "offline"));
+  }
+}
+
+function offlineDesktop(name: string): string {
+  return `${name} went offline before it answered.`;
 }
 
 /**
@@ -144,11 +179,13 @@ export function registerExecutor(conn: ExecutorConnection): (() => void) | null 
       platform: conn.platform,
       capabilities: conn.capabilities,
       roots: [...conn.roots],
+      node: conn.node ? { ...conn.node } : null,
       connectedAt: Date.now(),
     },
     conn,
     pending: new Map(),
     terminals: new Map(),
+    nodeWaiters: new Set(),
   };
   byId.set(conn.executorId, entry);
   lastKnownName.set(conn.executorId, conn.name);
@@ -178,6 +215,84 @@ function unlink(entry: Registered): void {
 export function updateExecutorRoots(executorId: string, roots: string[]): void {
   const entry = byId.get(executorId);
   if (entry) entry.info.roots = [...roots];
+}
+
+function unavailableDesktop(name: string): string {
+  return `${name} can't run models for this server right now. Its Loxaic app must be connected to this server.`;
+}
+
+/** The desktop reported its node switch: record it, and answer whoever is
+ * waiting on it. A report that the switch is now unavailable ends a wait. */
+export function updateExecutorNode(executorId: string, state: NodeControlState): void {
+  const entry = byId.get(executorId);
+  if (!entry) return;
+  entry.info.node = { ...state };
+  for (const waiter of [...entry.nodeWaiters]) {
+    if (!state.available) waiter.settle(new RunModelsError(unavailableDesktop(entry.info.name), "unavailable"));
+    else if (state.enabled === waiter.enabled) waiter.settle(null);
+  }
+}
+
+function supersededRequest(name: string, enabled: boolean): string {
+  return `A newer request turned "Run models" ${enabled ? "on" : "off"} on ${name}.`;
+}
+
+/**
+ * The owner's remote "Run models on this device" (#371): ask the desktop to
+ * turn its node on or off, and resolve once it reports the switch in that
+ * position. The caller has already checked that `executorId` is the
+ * requester's own machine. Only a desktop that says the switch is available
+ * here (a client of this host) is asked.
+ *
+ * Requests reach the desktop in the order they arrive, and the last one wins:
+ * a newer request fails any still waiting for the other position, and while
+ * any is waiting the switch's last report says nothing about where it will
+ * end up, so the request is sent rather than answered from it.
+ */
+export function setExecutorRunModels(
+  executorId: string,
+  enabled: boolean,
+  timeoutMs = RUN_MODELS_TIMEOUT_MS,
+): Promise<ExecutorInfo> {
+  const entry = byId.get(executorId);
+  if (!entry) return Promise.reject(new RunModelsError(executorOfflineMessage(executorName(executorId)), "offline"));
+  if (!entry.info.node?.available) {
+    return Promise.reject(new RunModelsError(unavailableDesktop(entry.info.name), "unavailable"));
+  }
+  const inFlight = entry.nodeWaiters.size > 0;
+  for (const waiter of [...entry.nodeWaiters]) {
+    if (waiter.enabled !== enabled) waiter.settle(new RunModelsError(supersededRequest(entry.info.name, enabled), "superseded"));
+  }
+  if (!inFlight && entry.info.node.enabled === enabled) return Promise.resolve(snapshot(entry));
+  return new Promise<ExecutorInfo>((resolve, reject) => {
+    const waiter: NodeWaiter = {
+      enabled,
+      settle(err) {
+        clearTimeout(timer);
+        entry.nodeWaiters.delete(waiter);
+        if (err) reject(err);
+        else resolve(snapshot(entry));
+      },
+    };
+    const timer = setTimeout(() => {
+      waiter.settle(
+        new RunModelsError(
+          `${entry.info.name} did not answer within ${String(Math.round(timeoutMs / 1000))}s. Is the Loxaic app still running there?`,
+          "timeout",
+        ),
+      );
+    }, timeoutMs);
+    entry.nodeWaiters.add(waiter);
+    try {
+      entry.conn.send({ type: "node.set", enabled });
+    } catch {
+      waiter.settle(new RunModelsError(offlineDesktop(entry.info.name), "offline"));
+    }
+  });
+}
+
+function snapshot(entry: Registered): ExecutorInfo {
+  return { ...entry.info, roots: [...entry.info.roots], node: entry.info.node ? { ...entry.info.node } : null };
 }
 
 export function handleExecutorResult(executorId: string, msg: ResultMessage): void {
@@ -259,14 +374,14 @@ export function listExecutors(userId: string): ExecutorInfo[] {
   const out: ExecutorInfo[] = [];
   for (const id of ids) {
     const entry = byId.get(id);
-    if (entry) out.push({ ...entry.info, roots: [...entry.info.roots] });
+    if (entry) out.push(snapshot(entry));
   }
   return out;
 }
 
 export function getExecutor(executorId: string): ExecutorInfo | null {
   const entry = byId.get(executorId);
-  return entry ? { ...entry.info, roots: [...entry.info.roots] } : null;
+  return entry ? snapshot(entry) : null;
 }
 
 export function executorName(executorId: string): string | null {

@@ -252,3 +252,35 @@ export function nodeWanted({ suspended, instanceMode, config, apiBaseUrl, apiCli
   if (!sessionToken) return { wanted: false, reason: "not signed in" };
   return { wanted: true, reason: null };
 }
+
+/**
+ * The stored config with "Run models on this device" turned on or off, or
+ * null when there is no such switch here (not a client). The one place both
+ * the local switch and the owner's remote one change it.
+ */
+export function withRunModels(config, enabled) {
+  if (config?.mode !== "client") return null;
+  const next = { ...config, client: { ...config.client } };
+  if (enabled === true) next.client.runModels = true;
+  else delete next.client.runModels;
+  return next;
+}
+
+/**
+ * Whether to act on the owner's request, relayed by the executor, to turn the
+ * switch on or off. Only where the local switch is offered (a client of the
+ * host it is set up for, which is the server that relayed it), and never
+ * while a mode switch, detach or quit has the node suspended.
+ */
+export function remoteRunModelsAllowed({ suspended, instanceMode, config, apiBaseUrl, apiClient }) {
+  return !suspended && nodeAvailable({ instanceMode, config, apiBaseUrl, apiClient });
+}
+
+/**
+ * What the server is told about the switch (`executor.setNodeState`): not
+ * available while suspended, since a remote request then is refused, and a
+ * server that knows it answers the owner at once instead of waiting.
+ */
+export function reportedNodeState({ available, enabled }, { suspended }) {
+  return { available: available === true && !suspended, enabled: enabled === true };
+}

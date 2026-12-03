@@ -19,8 +19,8 @@ import { SELF_CONTAINED, appDataDir } from '../../../scripts/electron-env.ts';
 import { BASE_URL } from '../../../scripts/standup.ts';
 import { provisionUser, uniqueCreds } from '../../helpers/auth.ts';
 import { shot } from '../../helpers/screenshot.ts';
-import { isSwitchOn, tap, waitForFreshText } from '../../helpers/selectors.ts';
-import { myDevices, openDevices, signIn, signOut } from '../../helpers/app.ts';
+import { isSwitchOn, tap, waitForAbsent, waitForFreshText } from '../../helpers/selectors.ts';
+import { myDesktops, myDevices, openDevices, setDesktopRunModels, signIn, signOut } from '../../helpers/app.ts';
 
 interface NodeState {
   state: string;
@@ -47,6 +47,11 @@ async function waitForNode(check: (s: NodeState) => boolean, timeoutMs = 90_000)
 }
 
 const configFile = path.join(appDataDir, 'config.json');
+
+/** "Run models on this device" as the app saved it. */
+function storedRunModels(): unknown {
+  return (JSON.parse(readFileSync(configFile, 'utf8')) as { client?: { runModels?: unknown } }).client?.runModels;
+}
 
 describe('electron: this desktop runs models for its host (#371)', () => {
   const creds = uniqueCreds();
@@ -89,6 +94,32 @@ describe('electron: this desktop runs models for its host (#371)', () => {
     // And the screen lists it below, as the server does.
     await waitForFreshText(`devices.row.${devices[0].id}.status`, 'Connected');
     await shot('device-node-connected');
+  });
+
+  it('follows its owner turning it off and on from another device', async function () {
+    this.timeout(3 * 60_000);
+    // The server lists this desktop as signed in, with its switch on.
+    await browser.waitUntil(async () => (await myDesktops(creds)).some((d) => d.run_models), {
+      timeout: 30_000,
+      timeoutMsg: 'the server never listed this desktop with its switch on',
+    });
+    const [desktop] = await myDesktops(creds);
+    // Its own screen does not offer it as one of "your desktops": "This
+    // device" above is its switch.
+    await waitForAbsent(`devices.desktop.${desktop.id}`);
+
+    await setDesktopRunModels(creds, desktop.id, false);
+    await waitForNode((s) => !s.enabled && s.state !== 'online' && s.state !== 'starting');
+    await waitForFreshText('devices.thisDevice.status', 'Off.');
+    expect(await isSwitchOn('devices.thisDevice.runModels')).toBe(false);
+    expect(storedRunModels()).toBeUndefined();
+
+    await setDesktopRunModels(creds, desktop.id, true);
+    await waitForNode((s) => s.enabled && s.state === 'online');
+    await waitForFreshText('devices.thisDevice.status', 'Connected.');
+    expect(await isSwitchOn('devices.thisDevice.runModels')).toBe(true);
+    expect(storedRunModels()).toBe(true);
+    await shot('device-node-remote-on');
   });
 
   it('stops the node on sign-out, and the server sees the device leave', async function () {

@@ -37,6 +37,11 @@ rl.on("line", (line) => {
     process.stdout.write("LOXAIC_EXECUTOR_UNAUTHORIZED\\n");
     process.exit(0);
   }
+  // Stands in for the owner flipping the switch from another device: told
+  // where it is, the "server" asks for the other position.
+  if (line.includes('"type":"node","available":true')) {
+    process.stdout.write(line.includes('"enabled":false') ? "LOXAIC_EXECUTOR_RUN_MODELS on\\n" : "LOXAIC_EXECUTOR_RUN_MODELS off\\n");
+  }
 });
 rl.on("close", () => process.exit(0));
 `;
@@ -119,6 +124,56 @@ describe("startExecutor", () => {
     controller.reloadRoots();
     const control = await waitFor(() => lines.find((l) => l.includes("CONTROL ")));
     expect(control).toContain('{"type":"roots"}');
+  });
+
+  it("passes the owner's remote switch to the desktop as a bare on or off (#371)", async () => {
+    const asked = [];
+    const { controller, lines } = start(fakeEntry(), { onRunModels: (enabled) => asked.push(enabled) });
+    await waitFor(() => controller.state.state === "online");
+    controller.setNodeState({ available: true, enabled: false });
+    await waitFor(() => asked.length === 1);
+    controller.setNodeState({ available: true, enabled: true });
+    await waitFor(() => asked.length === 2);
+    expect(asked).toEqual([true, false]);
+    // Neither line is logged as executor chatter.
+    expect(lines.some((l) => l.includes("RUN_MODELS"))).toBe(false);
+  });
+
+  it("tells the executor where the node switch is, once per change", async () => {
+    const { controller, lines } = start(fakeEntry());
+    await waitFor(() => controller.state.state === "online");
+    controller.setNodeState({ available: false, enabled: false });
+    controller.setNodeState({ available: false, enabled: false });
+    controller.setNodeState({ available: false, enabled: "yes" });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(lines.filter((l) => l.includes("CONTROL "))).toEqual([
+      '[executor] CONTROL {"type":"node","available":false,"enabled":false}',
+    ]);
+  });
+
+  it("sends an unchanged node switch when forced: the answer to a remote request the desktop refused", async () => {
+    const { controller, lines } = start(fakeEntry());
+    await waitFor(() => controller.state.state === "online");
+    controller.setNodeState({ available: true, enabled: false });
+    controller.setNodeState({ available: true, enabled: false }, { force: true });
+    await waitFor(() => lines.filter((l) => l.includes("CONTROL ")).length === 2);
+    expect(new Set(lines.filter((l) => l.includes("CONTROL ")))).toEqual(
+      new Set(['[executor] CONTROL {"type":"node","available":true,"enabled":false}']),
+    );
+  });
+
+  it("tells a restarted executor where the node switch is, right after the token", async () => {
+    const entry = fakeEntry();
+    writeFileSync(entry, `${FAKE_EXECUTOR}\nsetTimeout(() => process.exit(3), 300);`);
+    const { controller, lines } = start(entry);
+    await waitFor(() => controller.state.state === "online");
+    controller.setNodeState({ available: false, enabled: false });
+    // Once to the first process, then again to the one that replaced it.
+    await waitFor(() => lines.filter((l) => l.includes('CONTROL {"type":"node"')).length >= 2);
+    const reports = lines.filter((l) => l.includes("REPORT "));
+    expect(reports.length).toBeGreaterThanOrEqual(2);
+    expect(JSON.parse(reports[1].slice(reports[1].indexOf("REPORT ") + 7)).token).toBe("sekrit-token-value");
+    await controller.stop();
   });
 
   it("does not restart an executor the server rejected", async () => {

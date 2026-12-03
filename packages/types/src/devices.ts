@@ -42,3 +42,17 @@ export interface DeviceView {
   /** The desktop's `instanceId`; only ever sent to the owner. */
   instance_id?: string;
 }
+
+/**
+ * One of the reader's desktops that is signed in to this server right now and
+ * could run models for it, as `GET /v1/devices/desktops` lists it: its "Run
+ * models on this device" switch, which its owner can set from any of their
+ * devices. Only ever listed to its owner.
+ */
+export interface DesktopView {
+  /** The desktop's `instanceId`; a device row's `instance_id` once it has run models. */
+  id: string;
+  name: string;
+  platform: string;
+  run_models: boolean;
+}

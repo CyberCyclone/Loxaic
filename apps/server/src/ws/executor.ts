@@ -8,8 +8,9 @@
  * user banned mid-session must lose it rather than keep it until the token
  * expires. The first frame must be a `hello`; anything else, or nothing
  * within a few seconds, closes the socket. After that the executor sends
- * `result`s and `roots` updates, and the server sends `call`s through the
- * registry — this handler never interprets a call itself.
+ * `result`s, `roots` updates and its desktop's node switch (`node`), and the
+ * server sends `call`s through the registry — this handler never interprets
+ * a call itself.
  */
 import type { FastifyInstance } from "fastify";
 import { resolveSessionFromToken } from "../auth/middleware";
@@ -17,9 +18,15 @@ import {
   handleExecutorResult,
   handleExecutorTerminalMessage,
   registerExecutor,
+  updateExecutorNode,
   updateExecutorRoots,
 } from "../executor/registry.ts";
-import { EXECUTOR_PROTOCOL_VERSION, type ExecutorToServer, type HelloMessage } from "../executor/protocol.ts";
+import {
+  EXECUTOR_PROTOCOL_VERSION,
+  parseNodeControl,
+  type ExecutorToServer,
+  type HelloMessage,
+} from "../executor/protocol.ts";
 
 /** Minimal shape of the underlying `ws` socket we actually touch — see
  * ws/agent.ts for why this is declared here. */
@@ -82,6 +89,9 @@ function validateHello(raw: ExecutorToServer): HelloMessage | null {
   if (!caps || typeof caps.direct !== "boolean" || typeof caps.container !== "boolean") return null;
   const roots = validateRoots(raw.roots);
   if (!roots) return null;
+  // Optional, and a malformed one is dropped rather than fatal: without it
+  // the machine just isn't offered the remote switch.
+  const node = parseNodeControl(raw.node);
   return {
     type: "hello",
     version: raw.version,
@@ -90,6 +100,7 @@ function validateHello(raw: ExecutorToServer): HelloMessage | null {
     platform: raw.platform,
     capabilities: { direct: caps.direct, container: caps.container },
     roots,
+    ...(node ? { node } : {}),
   };
 }
 
@@ -175,6 +186,7 @@ export function executorWsHandler(app: FastifyInstance) {
           platform: hello.platform,
           capabilities: hello.capabilities,
           roots: hello.roots,
+          node: hello.node ?? null,
           send: (message) => {
             if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(message));
           },
@@ -192,6 +204,9 @@ export function executorWsHandler(app: FastifyInstance) {
       if (msg.type === "roots") {
         const roots = validateRoots(msg.roots);
         if (roots && executorId) updateExecutorRoots(executorId, roots);
+      } else if (msg.type === "node") {
+        const node = parseNodeControl(msg);
+        if (node && executorId) updateExecutorNode(executorId, node);
       } else if (msg.type === "result") {
         if (executorId && typeof msg.id === "string") handleExecutorResult(executorId, msg);
       } else if (msg.type === "terminal.data" || msg.type === "terminal.exit") {

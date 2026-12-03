@@ -2568,6 +2568,26 @@ export async function forgetDevice(id: string): Promise<void> {
   await authedFetch(`/v1/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
+export type { DesktopView } from "@loxaic/types";
+
+/** The caller's desktops signed in to this server now that could run models
+ * for it, with their "Run models on this device" switch. */
+export async function getDesktops(): Promise<DesktopView[]> {
+  const res = await authedFetch("/v1/devices/desktops");
+  return res.json() as Promise<DesktopView[]>;
+}
+
+/** Turn one of your desktops' "Run models on this device" on or off from
+ * here. Resolves once the desktop has done it. */
+export async function setDesktopRunModels(id: string, runModels: boolean): Promise<DesktopView> {
+  const res = await authedFetch(`/v1/devices/desktops/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ run_models: runModels }),
+  });
+  return res.json() as Promise<DesktopView>;
+}
+
 /** Admin: every device connected to this server, whoever owns it. */
 export async function getAdminDevices(): Promise<DeviceView[]> {
   return adminFetch("/v1/admin/devices");
@@ -2986,7 +3006,7 @@ export type {
   ToolPermission,
 } from "@loxaic/types";
 import { DEVICE_CAP_LOCATION, deviceLocalTime, type DeviceAnswer } from "@loxaic/types";
-import type { DeviceView, FavouriteQuestion, MySkills, PaletteSkill, PromptCacheView, RunReview, RunReviewDetail, ServerMessage, SkillInput, SubAgentLive, UserSkill } from "@loxaic/types";
+import type { DesktopView, DeviceView, FavouriteQuestion, MySkills, PaletteSkill, PromptCacheView, RunReview, RunReviewDetail, ServerMessage, SkillInput, SubAgentLive, UserSkill } from "@loxaic/types";
 export {
   commandQuery, parseCommand, isValidSkillName, SKILL_NAME_MAX,
   MAX_ATTACHMENTS, ATTACHMENT_MIMES, MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_BYTES,

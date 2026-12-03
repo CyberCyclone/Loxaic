@@ -45,6 +45,44 @@ export interface HelloMessage {
    * chooser lists them); the executor re-checks every call against its own
    * current copy. */
   roots: string[];
+  /** This desktop's "Run models on this device" (#371), as its main process
+   * last reported it. Absent from an executor too old to relay it, or before
+   * the desktop has said; such a machine is never offered the remote switch. */
+  node?: NodeControlState;
+}
+
+/**
+ * Whether this desktop can run models for the server it is connected to
+ * (`available`: a client of this very host) and whether it does (`enabled`).
+ * The desktop's main process decides both; the executor only relays them.
+ */
+export interface NodeControlState {
+  available: boolean;
+  enabled: boolean;
+}
+
+/** The desktop's node switch changed, or it became (un)available. */
+export interface NodeStateMessage extends NodeControlState {
+  type: "node";
+}
+
+/**
+ * The owner asked, from another of their devices, to turn this desktop's
+ * "Run models on this device" on or off. A boolean and nothing else: the
+ * desktop applies it only where its own switch would (client mode, this
+ * host), and answers with a `node` message either way.
+ */
+export interface NodeSetMessage {
+  type: "node.set";
+  enabled: boolean;
+}
+
+/** A `NodeControlState` from the wire, or null when it is not one. */
+export function parseNodeControl(raw: unknown): NodeControlState | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const { available, enabled } = raw as Partial<NodeControlState>;
+  if (typeof available !== "boolean" || typeof enabled !== "boolean") return null;
+  return { available, enabled };
 }
 
 /** The approved roots changed (the user picked or removed a folder). */
@@ -128,6 +166,7 @@ export interface TerminalExitMessage {
 export type ExecutorToServer =
   | HelloMessage
   | RootsMessage
+  | NodeStateMessage
   | ResultMessage
   | TerminalDataMessage
   | TerminalExitMessage;
@@ -148,6 +187,7 @@ export type ServerToExecutor =
   | WelcomeMessage
   | CallMessage
   | ExecCancelMessage
+  | NodeSetMessage
   | TerminalOpenMessage
   | TerminalInputMessage
   | TerminalResizeMessage
@@ -255,13 +295,15 @@ export const EXECUTOR_STDOUT = {
   /** The session was rejected — the executor exits rather than retrying a
    * token that will never work; the desktop restarts it with a fresh one. */
   unauthorized: "LOXAIC_EXECUTOR_UNAUTHORIZED",
+  /** The server relayed the owner's `node.set`; the desktop decides. */
+  runModelsOn: "LOXAIC_EXECUTOR_RUN_MODELS on",
+  runModelsOff: "LOXAIC_EXECUTOR_RUN_MODELS off",
 } as const;
 
 /** Control lines the desktop writes to the executor's stdin after the first
- * line (which is the session token and nothing else). */
-export interface ExecutorStdinCommand {
-  type: "roots";
-}
+ * line (which is the session token and nothing else): `roots` means "re-read
+ * the roots file"; `node` is the desktop's node switch, to relay. */
+export type ExecutorStdinCommand = { type: "roots" } | ({ type: "node" } & NodeControlState);
 
 /** What a run is told when the machine a local workspace lives on is not
  * connected. The one message for every executor method, so the model — and
