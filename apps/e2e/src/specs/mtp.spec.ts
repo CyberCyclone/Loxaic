@@ -298,7 +298,7 @@ describe('multi-token prediction', () => {
     await waitForAbsent('localModels.setting.displayName', 20_000);
   });
 
-  it("keeps a head that is a small model of its own, named for the model's architecture (Gemma 4's layout), and drafts with it", async function () {
+  it("keeps Gemma 4's drafter head, a small model of its own, and drafts with it", async function () {
     // Gemma 4's heads are `gemma4-assistant` files whose MTP tensors are
     // top-level `nextn.` projections; they were once refused as "carries no
     // MTP head" and deleted after downloading.

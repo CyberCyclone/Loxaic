@@ -169,13 +169,14 @@ export async function startMockHf(): Promise<MockHf> {
 
   const hash = (b: Buffer) => createHash('sha256').update(b).digest('hex');
   const draftyBody = buildGguf(2 * 1024 * 1024, { mtp: true });
-  const sidecarBody = buildGguf(2 * 1024 * 1024);
+  // A Gemma 4 model, so its drafter head is one the server pairs with it.
+  const sidecarBody = buildGguf(2 * 1024 * 1024, { arch: 'gemma4' });
   // ~9 MB at ~1.5 MB/s: six seconds of a head downloading beside a model
   // that is already usable.
-  const headBody = buildGguf(9 * 1024 * 1024, { mtp: true });
+  const headBody = buildGguf(9 * 1024 * 1024, { mtp: true, arch: 'gemma4' });
   const otherArchHead = buildGguf(256 * 1024, { mtp: true, arch: 'qwen35' });
-  // Named for the sidecar's architecture (llama), as gemma4-assistant is for gemma4.
-  const drafterHead = buildGguf(512 * 1024, { mtp: true, drafter: true, arch: 'llama-assistant' });
+  // Gemma 4's own layout: a `gemma4-assistant` drafter model.
+  const drafterHead = buildGguf(512 * 1024, { mtp: true, drafter: true, arch: 'gemma4-assistant' });
   const crashyBody = buildGguf(2 * 1024 * 1024, { mtp: true, arch: 'qwen4exp' });
   const tableBody = buildGguf(3 * 1024 * 1024, { table: true, arch: 'qwen4exp' });
   const lostAtLoadBody = buildGguf(2 * 1024 * 1024);

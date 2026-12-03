@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -8,7 +8,7 @@ import { v4 as uuid } from "uuid";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { db, eq, sql } from "@loxaic/db";
 import { localModels, user } from "@loxaic/db/schema";
-import { getLocalModelRow, invalidateLocalModelCache } from "../catalog.ts";
+import { getLocalModelRow, invalidateLocalModelCache, mtpFitInput } from "../catalog.ts";
 import {
   backfillHeaderFacts,
   cancelDownload,
@@ -81,21 +81,35 @@ const otherArchHead = headFile("llama");
 const sharedHead = headFile("qwen3", { shared: true });
 const notAHead = denseModel(64 * 1024);
 
-/** A drafter model with blocks of its own and top-level nextn projections,
- * the layout of Gemma 4's `MTP/mtp-gemma-4-*.gguf` (`gemma4-assistant`). */
+/** A drafter model with blocks of its own, all of them reading the model's
+ * cache, and top-level nextn projections: the layout of Gemma 4's
+ * `MTP/mtp-gemma-4-*.gguf` (`gemma4-assistant`). */
 function drafterFile(arch: string): Buffer {
   return buildGguf(
     [
       ["general.architecture", { type: "str", v: arch }],
       [`${arch}.block_count`, { type: "u32", v: 4 }],
       [`${arch}.nextn_predict_layers`, { type: "u32", v: 4 }],
+      [`${arch}.attention.head_count`, { type: "u32", v: 16 }],
+      [`${arch}.attention.head_count_kv`, { type: "u32s", v: [8, 8, 8, 1] }],
+      [`${arch}.attention.key_length`, { type: "u32", v: 512 }],
+      [`${arch}.attention.value_length`, { type: "u32", v: 512 }],
+      [`${arch}.attention.shared_kv_layers`, { type: "u32", v: 4 }],
     ],
     0,
     ["token_embd.weight", "blk.0.attn_q.weight", "blk.3.attn_q.weight", "output_norm.weight", "nextn.post_projection.weight", "nextn.pre_projection.weight"],
   );
 }
-const drafter = drafterFile("qwen3-assistant");
-const otherDrafter = drafterFile("llama-assistant");
+/** An `-assistant` head llama.cpp has no pairing for. */
+const strayDrafter = drafterFile("qwen3-assistant");
+
+/** A Gemma 4 model and its drafter head. */
+const gemmaRepo = `tester/Gemmy-${uuid().slice(0, 6)}-GGUF`;
+const gemmaModel = buildGguf([
+  ["general.architecture", { type: "str", v: "gemma4" }],
+  ["gemma4.block_count", { type: "u32", v: 48 }],
+]);
+const gemmaDrafter = drafterFile("gemma4-assistant");
 
 const embRepo = `tester/Emb-${uuid().slice(0, 6)}-GGUF`;
 const embedded = headFile("qwen3", { pad: 128 * 1024 });
@@ -115,6 +129,10 @@ const splitNoHead = buildGguf([["split.no", { type: "u32", v: 1 }]], 0, ["blk.27
 const repos: Partial<Record<string, Partial<Record<string, FileSpec>>>> = {
   // A model whose own file carries its head (Qwen3.8-27B's layout).
   [embRepo]: { "Emb-Q4_K_M.gguf": { body: embedded, sha: sha256(embedded) } },
+  [gemmaRepo]: {
+    "Gemmy-Q4_K_M.gguf": { body: gemmaModel, sha: sha256(gemmaModel) },
+    "MTP/mtp-Gemmy-Q8_0.gguf": { body: gemmaDrafter, sha: sha256(gemmaDrafter) },
+  },
   // The same keys either way; only one quant's second part holds the head.
   [splitRepo]: {
     "Q4_K_M/Split-Q4_K_M-00001-of-00002.gguf": { body: splitFirst, sha: sha256(splitFirst) },
@@ -131,8 +149,7 @@ const repos: Partial<Record<string, Partial<Record<string, FileSpec>>>> = {
     "MTP/mtp-Heady-shared-Q8_0.gguf": { body: sharedHead, sha: sha256(sharedHead) },
     "MTP/mtp-Other-Q4_0.gguf": { body: otherArchHead, sha: sha256(otherArchHead) },
     "MTP/mtp-Empty-Q4_0.gguf": { body: notAHead, sha: sha256(notAHead) },
-    "MTP/mtp-Drafter-Q8_0.gguf": { body: drafter, sha: sha256(drafter) },
-    "MTP/mtp-OtherDrafter-Q8_0.gguf": { body: otherDrafter, sha: sha256(otherDrafter) },
+    "MTP/mtp-Stray-Q8_0.gguf": { body: strayDrafter, sha: sha256(strayDrafter) },
     // Served whole, then fails its checksum: a download that throws.
     "MTP/mtp-Bad-Q4_0.gguf": { body: head, sha: "c".repeat(64) },
   },
@@ -444,11 +461,14 @@ describe("MTP heads", () => {
     if (!row) throw new Error("row missing");
     return row;
   };
-  const headOf = async () => (await read()).mtpHead as { status: string; error: string | null; layers: number | null; revision: string; path: string } | null;
-  async function headUntil(pred: (s: string | undefined) => boolean, ms = 15_000) {
+  const headOf = async (rowId = id) => {
+    invalidateLocalModelCache();
+    return (await getLocalModelRow(rowId))?.mtpHead as { status: string; error: string | null; layers: number | null; revision: string; path: string } | null;
+  };
+  async function headUntil(pred: (s: string | undefined) => boolean, ms = 15_000, rowId = id) {
     const end = Date.now() + ms;
     for (;;) {
-      const h = await headOf();
+      const h = await headOf(rowId);
       if (pred(h?.status)) return h;
       if (Date.now() > end) throw new Error(`timed out; head ${String(h?.status)}`);
       await new Promise((r) => setTimeout(r, 25));
@@ -492,12 +512,26 @@ describe("MTP heads", () => {
     expect((await read()).status).toBe("ready");
   });
 
-  it("keeps a drafter head named for the model's architecture (Gemma 4's layout), and refuses one named for another", async () => {
-    await queueMtpHead(id, "MTP/mtp-OtherDrafter-Q8_0.gguf");
-    expect((await headUntil((s) => s === "failed"))?.error).toMatch(/head for llama-assistant, not qwen3/);
-    await queueMtpHead(id, "MTP/mtp-Drafter-Q8_0.gguf");
-    expect(await headUntil((s) => s === "ready" || s === "failed")).toMatchObject({ status: "ready", error: null, layers: 4 });
-    expect(existsSync(modelFilePath(mtpRepo, REV, "MTP/mtp-Drafter-Q8_0.gguf"))).toBe(true);
+  it("keeps Gemma 4's drafter head with its own layout to price it by, and refuses an `-assistant` head llama.cpp does not pair", async () => {
+    await queueMtpHead(id, "MTP/mtp-Stray-Q8_0.gguf");
+    expect((await headUntil((s) => s === "failed"))?.error).toMatch(/head for qwen3-assistant, not qwen3/);
+    expect(existsSync(modelFilePath(mtpRepo, REV, "MTP/mtp-Stray-Q8_0.gguf"))).toBe(false);
+
+    const gemma = `${gemmaRepo}:Q4_K_M`;
+    await queueDownload({ repo: gemmaRepo, quant: "Q4_K_M", mtpHead: "MTP/mtp-Gemmy-Q8_0.gguf" }, userId);
+    expect(await headUntil((s) => s === "ready" || s === "failed", 15_000, gemma)).toMatchObject({
+      status: "ready",
+      error: null,
+      layers: 4,
+      drafterShape: { sharedKvLayers: 4 },
+    });
+    invalidateLocalModelCache();
+    const row = await getLocalModelRow(gemma);
+    if (!row) throw new Error("row missing");
+    expect(mtpFitInput(row, { mtp: true })?.drafterShape).toMatchObject({ sharedKvLayers: 4 });
+    // A head of the model's own architecture has no layout of its own.
+    await queueMtpHead(id, "MTP/mtp-Heady-Q8_0.gguf");
+    expect(await headUntil((s) => s === "ready" || s === "failed")).toMatchObject({ status: "ready", drafterShape: null });
     await removeMtpHead(id);
   });
 
@@ -603,12 +637,12 @@ describe("MTP heads", () => {
     expect((await until(without, (s) => s === "ready"))?.meta).toMatchObject({ architecture: "qwen3", mtp: null });
   });
 
-  it("re-reads a split model's head stored as none before the fix, and only a split model's", async () => {
-    // A row from before the fix: a split model whose head was missed, and a
-    // one-file model that truly has none. The migration drops the first's
-    // null, scoped here to this suite's rows, and the boot backfill reads it.
+  it("re-reads every head stored as none before the fix, and finds a split model's", async () => {
+    // Rows from before the fix: a split model whose head was missed, and a
+    // one-file model that truly has none. The migration drops both nulls,
+    // scoped here to this suite's rows, and the boot backfill reads both.
     const split = `${splitRepo}:Q4_K_M`;
-    const single = `${mtpRepo}:Q4_K_M`;
+    const single = `${gemmaRepo}:Q4_K_M`;
     const ids = [split, single];
     for (const rowId of ids) {
       invalidateLocalModelCache();
@@ -616,16 +650,71 @@ describe("MTP heads", () => {
       await db.update(localModels).set({ meta: { ...meta, mtp: null } }).where(eq(localModels.id, rowId));
     }
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../..");
-    const migration = readFileSync(path.join(repoRoot, "packages/db/drizzle/0062_reread_split_model_heads.sql"), "utf8");
+    const migration = readFileSync(path.join(repoRoot, "packages/db/drizzle/0062_reread_model_heads.sql"), "utf8");
     const scoped = `${migration.trim().replace(/;$/, "")} AND "id" IN (${ids.map((i) => `'${i}'`).join(", ")});`;
     await db.execute(sql.raw(scoped));
     invalidateLocalModelCache();
     const rows = await Promise.all(ids.map((rowId) => getLocalModelRow(rowId)));
     expect(rows[0]?.meta).not.toHaveProperty("mtp");
-    expect(rows[1]?.meta).toHaveProperty("mtp", null);
-    expect(await backfillHeaderFacts(rows.filter((r) => r !== null))).toBe(1);
+    expect(rows[1]?.meta).not.toHaveProperty("mtp");
+    expect(await backfillHeaderFacts(rows.filter((r) => r !== null))).toBe(2);
     invalidateLocalModelCache();
     expect((await getLocalModelRow(split))?.meta).toMatchObject({ mtp: { layers: 1 } });
+    expect((await getLocalModelRow(single))?.meta).toHaveProperty("mtp", null);
+  });
+
+  it("asks again on the next boot when a part could not be read, rather than storing no head", async () => {
+    const split = `${splitRepo}:Q4_K_M`;
+    const part = modelFilePath(splitRepo, REV, "Q4_K_M/Split-Q4_K_M-00002-of-00002.gguf");
+    invalidateLocalModelCache();
+    const { mtp: _drop, ...meta } = (await getLocalModelRow(split))?.meta as Record<string, unknown>;
+    await db.update(localModels).set({ meta }).where(eq(localModels.id, split));
+    const current = async () => {
+      invalidateLocalModelCache();
+      const row = await getLocalModelRow(split);
+      if (!row) throw new Error("row missing");
+      return row;
+    };
+    renameSync(part, `${part}.away`);
+    try {
+      await backfillHeaderFacts([await current()]);
+      expect((await current()).meta).not.toHaveProperty("mtp");
+    } finally {
+      renameSync(`${part}.away`, part);
+    }
+    // Back on disk: the next boot finds it.
+    await backfillHeaderFacts([await current()]);
+    expect((await current()).meta).toMatchObject({ mtp: { layers: 1 } });
+  });
+
+  it("drops a downloaded head once the backfill finds the model's own, keeping MTP on", async () => {
+    // A split model read before its later parts were looked through could
+    // have been given a separate head.
+    const split = `${splitRepo}:Q4_K_M`;
+    const headPath = "MTP/mtp-Split-Q8_0.gguf";
+    const file = modelFilePath(splitRepo, REV, headPath);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, head);
+    invalidateLocalModelCache();
+    const { mtp: _drop, ...meta } = (await getLocalModelRow(split))?.meta as Record<string, unknown>;
+    await db
+      .update(localModels)
+      .set({
+        meta,
+        loadSettings: { mtp: true },
+        mtpHead: { path: headPath, size: head.length, sha256: sha256(head), revision: REV, status: "ready", bytesDone: head.length, error: null, layers: 1 },
+      })
+      .where(eq(localModels.id, split));
+    invalidateLocalModelCache();
+    const row = await getLocalModelRow(split);
+    if (!row) throw new Error("row missing");
+    await backfillHeaderFacts([row]);
+    invalidateLocalModelCache();
+    const after = await getLocalModelRow(split);
+    expect(after?.meta).toMatchObject({ mtp: { layers: 1 } });
+    expect(after?.mtpHead).toBeNull();
+    expect(after?.loadSettings).toEqual({ mtp: true });
+    expect(existsSync(file)).toBe(false);
   });
 
   it("refuses a head for a model whose own file carries one", async () => {

@@ -20,7 +20,7 @@ import {
   type ModelFile,
   type MtpHead,
 } from "./catalog.ts";
-import { estimateFit, type FitEstimate } from "./fit.ts";
+import { estimateFit, type FitEstimate, type MtpFitInput } from "./fit.ts";
 import { findTensor, hasNextnTensor, LOOKUP_TABLE_TENSOR, readGgufFacts, type GgufFacts } from "./gguf.ts";
 import { thinkingFromTemplate } from "../inference/thinking.ts";
 import { downloadErrorMessage, hfHeaders, isRepoId, repoFiles, resolveUrl, type MtpHeadFile, type QuantFile } from "./hf.ts";
@@ -116,7 +116,7 @@ export function fitFor(
   meta: LocalModelMeta,
   settings: Record<string, unknown> = {},
   forId?: string,
-  mtp: { layers: number; headBytes: number } | null = null,
+  mtp: MtpFitInput | null = null,
 ): FitEstimate {
   const mem = availableMemory(forId);
   return {
@@ -476,11 +476,22 @@ function startHead(row: LocalModelRow): void {
     });
 }
 
-/** A head drafts for a model of its own architecture, or is a drafter model
- * named for it: Gemma 4's heads are `gemma4-assistant` for a `gemma4` model
- * (llama.cpp's own name for the pairing). */
+/** The drafter models llama.cpp pairs with a model of another architecture,
+ * by the model's: a head that is a small model of its own rather than more
+ * layers of the model's. Only the pairings the pinned build knows (b11342's
+ * `llama-arch.cpp` has `gemma4-assistant` and no other); any other
+ * architecture would fail every load of the model it was added to. */
+export const DRAFTER_ARCH: Readonly<Record<string, string>> = { gemma4: "gemma4-assistant" };
+
+/** A head drafts for a model of its own architecture, or is that model's
+ * known drafter (`DRAFTER_ARCH`). */
 export function headFitsModel(headArch: string | null, modelArch: string): boolean {
-  return headArch === modelArch || headArch === `${modelArch}-assistant`;
+  return headArch === modelArch || (Object.hasOwn(DRAFTER_ARCH, modelArch) && headArch === DRAFTER_ARCH[modelArch]);
+}
+
+/** Whether a head of `headArch` is a drafter model, priced by its own shape. */
+function isDrafterArch(headArch: string | null): boolean {
+  return headArch !== null && Object.values(DRAFTER_ARCH).includes(headArch);
 }
 
 /**
@@ -488,8 +499,8 @@ export function headFitsModel(headArch: string | null, modelArch: string): boole
  * llama.cpp would refuse at load time — a refused head would otherwise sit in
  * the preset and fail every load of a model that worked before:
  * - no head in it at all (no `nextn_predict_layers`, or no nextn tensors);
- * - a head for another architecture (b11342 rejects the pairing), except a
- *   drafter named for the model's (`headFitsModel`);
+ * - a head for another architecture (b11342 rejects the pairing), except the
+ *   model's known drafter (`headFitsModel`);
  * - a `shared` head, which borrows tensors b11342 has no way to lend.
  * The model row stays `ready` throughout, and serving, on its own.
  */
@@ -559,7 +570,14 @@ async function runHead(row: LocalModelRow, entry: Active): Promise<void> {
     return;
   }
   await updateLocalModelRow(row.id, {
-    mtpHead: { ...current, status: "ready", error: null, bytesDone: head.size, layers: facts?.mtp?.layers ?? null },
+    mtpHead: {
+      ...current,
+      status: "ready",
+      error: null,
+      bytesDone: head.size,
+      layers: facts?.mtp?.layers ?? null,
+      drafterShape: facts && isDrafterArch(facts.architecture) ? facts.shape : null,
+    },
   });
   liveBytes.delete(key);
   log(`Downloaded ${row.id}'s MTP head`);
@@ -733,15 +751,29 @@ async function describeFile(row: LocalModelRow): Promise<LocalModelMeta | null> 
  * would be nonsense; a head is only counted when the file can draft on its
  * own. A split model claims it in its first part's keys and keeps the tensors
  * in a later part (GLM-5.3-Flash's sixth of six), so the other parts are
- * looked through; a part that cannot be read is passed over. */
-async function modelHead(facts: GgufFacts, otherParts: string[]): Promise<{ layers: number } | null> {
+ * looked through. A part that is not a GGUF holds no head; one the system
+ * could not open or read (missing, EMFILE, EACCES) leaves the answer unknown
+ * (`undefined`), so the next boot's backfill asks again rather than storing
+ * "no head" for good. */
+async function modelHead(facts: GgufFacts, otherParts: string[]): Promise<{ layers: number } | null | undefined> {
   const claim = facts.mtpClaim;
   if (!claim || claim.sharedTarget) return null;
   if (facts.mtp) return { layers: claim.layers };
+  let unread = false;
   for (const part of otherParts) {
-    if (await hasNextnTensor(part).catch(() => false)) return { layers: claim.layers };
+    try {
+      if (await hasNextnTensor(part)) return { layers: claim.layers };
+    } catch (err) {
+      if (isSystemError(err)) unread = true;
+    }
   }
-  return null;
+  return unread ? undefined : null;
+}
+
+/** An error from the file system (it carries an errno `code`), as opposed to
+ * a file that was read and is not what it should be. */
+function isSystemError(err: unknown): boolean {
+  return err instanceof Error && typeof (err as NodeJS.ErrnoException).code === "string";
 }
 
 /** The model's per-layer lookup table, from whichever part holds it — a split
@@ -780,8 +812,16 @@ export async function backfillHeaderFacts(rows: LocalModelRow[]): Promise<number
       }).catch(() => undefined);
       continue;
     }
-    await updateLocalModelRow(row.id, { meta: { ...meta, ...facts } }).catch(() => undefined);
+    const updated = await updateLocalModelRow(row.id, { meta: { ...meta, ...facts } }).catch(() => null);
     filled++;
+    // A head found in the model's own files wins over a downloaded one
+    // (`mtpSource`), which nothing would then use: drop it and its file. A
+    // split model read before its later parts were looked through could
+    // have had one added.
+    if (updated && facts.mtp && rowMtpHead(updated)) {
+      const removed = await removeMtpHead(row.id).catch(() => null);
+      if (removed) log(`${row.id} carries its own MTP head; removed the separate one`);
+    }
   }
   return filled;
 }

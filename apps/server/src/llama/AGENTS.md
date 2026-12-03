@@ -49,7 +49,8 @@ The managed llama.cpp router: runtime install, preset file, HF downloads, GGUF p
 ## MTP heads
 
 - Refuse `shared-` heads (`isSharedMtpHead`) when listing, at queue time, and again from the downloaded header.
-- A head's tensors are `blk.N.nextn.*` or, in a drafter model, top-level `nextn.*` (`NEXTN_TENSOR`); a head fits a model of its architecture or `<arch>-assistant` (`headFitsModel`, Gemma 4).
+- A head's tensors are `blk.N.nextn.*` or, in a drafter model, top-level `nextn.*` (`NEXTN_TENSOR`); a head fits a model of its architecture or that model's drafter in `DRAFTER_ARCH`, which lists only pairings the pinned build knows (`headFitsModel`).
+- Price a drafter head from its own shape (`MtpHead.drafterShape`), never as more layers of the model's.
 - Look for a split model's own head in every part (`modelHead`): its keys are in the first part, its tensors usually in the last.
 
 ## Context stages
