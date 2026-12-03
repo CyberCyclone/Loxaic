@@ -250,5 +250,63 @@ describe("model shape against llama.cpp's own allocations", () => {
       within(extra, 256 * MiB + (recurrent - 149.62) * MiB, 0.02);
     }
   });
+
+  it("prices a Gemma 4 drafter head as a small model of its own, not as four more layers of the model (b11342)", () => {
+    // unsloth/gemma-4-12b-it-GGUF and its MTP/mtp-gemma-4-12b-it-Q8_0.gguf,
+    // CPU, flash attention, one slot, 32,768 cells: the model's caches are
+    // 512 MiB (8 full layers) and 480 MiB (40 sliding, 1,536 cells); the
+    // drafter's four layers log "sharing with layer 46/47" and get no KV
+    // buffer, and its compute buffer is 89 MiB beside the model's 162.
+    const main = shapeOf(GEMMA4_12B);
+    const drafter = shapeOf(GEMMA4_12B_DRAFTER);
+    const input = { ...defaults, ctx: 32768, slots: 1 };
+    expect(shapeCost(main, input).kvBytes).toBe(992 * MiB);
+    const own = shapeCost(drafter, input);
+    expect(own.kvBytes).toBe(0);
+    expect(own.computeBytes).toBeGreaterThanOrEqual(89 * MiB);
+
+    const headBytes = 429 * MiB;
+    const base = { weightBytes: 7000 * MiB, shape: main, settings: { ctxSize: 32768, parallel: 1 }, memoryBytes: null, cpu: false };
+    const off = estimateFit(base).requiredBytes;
+    const on = estimateFit({ ...base, settings: { ...base.settings, mtp: true }, mtp: { layers: 4, headBytes, drafterShape: drafter } }).requiredBytes;
+    within(on - off, headBytes + own.computeBytes, 0.001);
+    // A head with no layout of its own is still priced as more of the model's.
+    const asLayers = estimateFit({ ...base, settings: { ...base.settings, mtp: true }, mtp: { layers: 4, headBytes } }).requiredBytes;
+    within(asLayers - off, headBytes + mtpCost(main, 4, 3, input), 0.001);
+  });
 });
+
+/** Gemma 4 12B (unsloth/gemma-4-12b-it-GGUF): every sixth layer full
+ * attention, the full layers with one KV head. */
+const GEMMA4_12B = {
+  block_count: 48,
+  context_length: 262144,
+  embedding_length: 3840,
+  "attention.head_count": 16,
+  "attention.head_count_kv": Array.from({ length: 48 }, (_, i) => ((i + 1) % 6 === 0 ? 1 : 8)),
+  "attention.key_length": 512,
+  "attention.value_length": 512,
+  "attention.key_length_swa": 256,
+  "attention.value_length_swa": 256,
+  "attention.sliding_window": 1024,
+  "attention.sliding_window_pattern": Array.from({ length: 48 }, (_, i) => (i + 1) % 6 !== 0),
+};
+
+/** Its drafter head (`gemma4-assistant`, MTP/mtp-gemma-4-12b-it-Q8_0.gguf):
+ * four blocks, all of them reading the model's cache. */
+const GEMMA4_12B_DRAFTER = {
+  block_count: 4,
+  nextn_predict_layers: 4,
+  context_length: 262144,
+  embedding_length: 1024,
+  "attention.head_count": 16,
+  "attention.head_count_kv": [8, 8, 8, 1],
+  "attention.key_length": 512,
+  "attention.value_length": 512,
+  "attention.key_length_swa": 256,
+  "attention.value_length_swa": 256,
+  "attention.sliding_window": 1024,
+  "attention.shared_kv_layers": 4,
+  "attention.sliding_window_pattern": [true, true, true, false],
+};
 

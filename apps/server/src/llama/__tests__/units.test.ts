@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { bestFit, estimateFit } from "../fit.ts";
-import { readGgufFacts } from "../gguf.ts";
+import { hasNextnTensor, readGgufFacts } from "../gguf.ts";
 import { cudaFlavourForDriver, defaultDevices, parseDeviceList, resolveFlavour } from "../hardware.ts";
 import { groupQuants, isMtpHeadFile, isProjectorFile, isRepoId, quantOf } from "../hf.ts";
 import { checkMtpSetting, LoadSettingsError, normalizeLoadSettings, perRequestWindow, presetLines } from "../load-settings.ts";
@@ -351,6 +351,7 @@ describe("GGUF header", () => {
       shape: null,
       chatTemplate: null,
       mtp: null,
+      mtpClaim: null,
     });
   });
 
@@ -495,7 +496,57 @@ describe("GGUF header", () => {
     it("reports no head when the key survived but a quantizer dropped the tensors", async () => {
       const file = path.join(dir, "mtp-stripped.gguf");
       writeFileSync(file, model({ nextn: 1, tensors: false }));
-      await expect(readGgufFacts(file)).resolves.toMatchObject({ mtp: null, nLayers: 65 });
+      // The claim is kept apart: a split model's tensors may be in another part.
+      await expect(readGgufFacts(file)).resolves.toMatchObject({ mtp: null, mtpClaim: { layers: 1, sharedTarget: false }, nLayers: 65 });
+    });
+
+    it("finds a drafter model's head: blocks of its own and top-level nextn projections (Gemma 4's layout)", async () => {
+      // Read from unsloth/gemma-4-12b-it-GGUF MTP/mtp-gemma-4-12b-it-Q8_0.gguf:
+      // `gemma4-assistant`, four blocks, `nextn.{pre,post}_projection.weight`.
+      const file = path.join(dir, "mtp-drafter.gguf");
+      writeFileSync(
+        file,
+        buildGguf(
+          [
+            ["general.architecture", { type: "str", v: "gemma4-assistant" }],
+            ["gemma4-assistant.block_count", { type: "u32", v: 4 }],
+            ["gemma4-assistant.attention.shared_kv_layers", { type: "u32", v: 4 }],
+            ["gemma4-assistant.nextn_predict_layers", { type: "u32", v: 4 }],
+            ["tokenizer.ggml.tokens", { type: "strs", v: tokens }],
+          ],
+          0,
+          ["rope_freqs.weight", "token_embd.weight", "blk.0.attn_q.weight", "blk.3.attn_q.weight", "output_norm.weight", "nextn.post_projection.weight", "nextn.pre_projection.weight"],
+        ),
+      );
+      await expect(readGgufFacts(file)).resolves.toMatchObject({ architecture: "gemma4-assistant", mtp: { layers: 4, sharedTarget: false } });
+    });
+
+    it("reports no head for tensors that only mention nextn later in their name", async () => {
+      const file = path.join(dir, "mtp-lookalike.gguf");
+      writeFileSync(
+        file,
+        buildGguf(
+          [
+            ["general.architecture", { type: "str", v: "qwen35" }],
+            ["qwen35.nextn_predict_layers", { type: "u32", v: 1 }],
+          ],
+          0,
+          ["token_embd.weight", "blk.0.attn_q.nextn.weight", "x.nextn.weight"],
+        ),
+      );
+      await expect(readGgufFacts(file)).resolves.toMatchObject({ mtp: null });
+    });
+
+    it("tells whether one part of a split model holds a head's tensors", async () => {
+      const withHead = path.join(dir, "part-head.gguf");
+      const without = path.join(dir, "part-none.gguf");
+      const notGguf = path.join(dir, "part-junk.gguf");
+      writeFileSync(withHead, buildGguf([["split.no", { type: "u32", v: 1 }]], 0, ["blk.63.attn_q.weight", "blk.64.nextn.eh_proj.weight"]));
+      writeFileSync(without, buildGguf([["split.no", { type: "u32", v: 1 }]], 0, ["blk.63.attn_q.weight", "output.weight"]));
+      writeFileSync(notGguf, "not a gguf at all");
+      await expect(hasNextnTensor(withHead)).resolves.toBe(true);
+      await expect(hasNextnTensor(without)).resolves.toBe(false);
+      await expect(hasNextnTensor(notGguf)).rejects.toThrow(/Not a GGUF/);
     });
 
     it("reports no head without the key, even with nextn-looking tensors", async () => {

@@ -1,6 +1,7 @@
 import { and, db, eq, sql } from "@loxaic/db";
 import { localModels } from "@loxaic/db/schema";
 import type { ModelThinking } from "@loxaic/types";
+import type { MtpFitInput } from "./fit.ts";
 import type { ModelShape } from "./shape.ts";
 
 /**
@@ -56,6 +57,9 @@ export interface MtpHead extends ModelFile {
   error: string | null;
   /** Its `nextn_predict_layers`, once the downloaded file has been read. */
   layers: number | null;
+  /** A drafter head's own layout (`DRAFTER_ARCH`), which prices it; absent
+   * for a head that is more layers of the model's own architecture. */
+  drafterShape?: ModelShape | null;
 }
 
 /**
@@ -164,12 +168,13 @@ export function rowMtpHead(row: Pick<LocalModelRow, "mtpHead">): MtpHead | null 
 export function mtpFitInput(
   row: Pick<LocalModelRow, "meta" | "mtpHead">,
   settings: Record<string, unknown>,
-): { layers: number; headBytes: number } | null {
+): MtpFitInput | null {
   if (settings.mtp !== true) return null;
   const own = rowMeta(row).mtp;
   if (own) return { layers: own.layers, headBytes: 0 };
   const head = rowMtpHead(row);
-  return head && head.status !== "failed" ? { layers: head.layers ?? 1, headBytes: head.size } : null;
+  if (!head || head.status === "failed") return null;
+  return { layers: head.layers ?? 1, headBytes: head.size, drafterShape: head.drafterShape ?? null };
 }
 
 export function rowMeta(row: Pick<LocalModelRow, "meta">): LocalModelMeta {
