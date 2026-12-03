@@ -151,6 +151,17 @@ describe("startExecutor", () => {
     ]);
   });
 
+  it("sends an unchanged node switch when forced: the answer to a remote request the desktop refused", async () => {
+    const { controller, lines } = start(fakeEntry());
+    await waitFor(() => controller.state.state === "online");
+    controller.setNodeState({ available: true, enabled: false });
+    controller.setNodeState({ available: true, enabled: false }, { force: true });
+    await waitFor(() => lines.filter((l) => l.includes("CONTROL ")).length === 2);
+    expect(new Set(lines.filter((l) => l.includes("CONTROL ")))).toEqual(
+      new Set(['[executor] CONTROL {"type":"node","available":true,"enabled":false}']),
+    );
+  });
+
   it("tells a restarted executor where the node switch is, right after the token", async () => {
     const entry = fakeEntry();
     writeFileSync(entry, `${FAKE_EXECUTOR}\nsetTimeout(() => process.exit(3), 300);`);

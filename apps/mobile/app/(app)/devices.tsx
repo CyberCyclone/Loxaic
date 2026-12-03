@@ -24,6 +24,7 @@ import {
   nodeStatusLine,
   orderDevices,
   otherDesktops,
+  ownDesktopId,
   SHARE_WARNING,
   sharingLine,
 } from '@/lib/devices';
@@ -49,10 +50,7 @@ export default function DevicesScreen() {
   // models of its own and offer them here.
   const { node, setEnabled } = useDeviceNode();
   const executor = useLocalExecutor();
-  const remoteDesktops = otherDesktops(
-    desktops ?? [],
-    executor.available && executor.executorId === null ? undefined : executor.executorId,
-  );
+  const remoteDesktops = otherDesktops(desktops ?? [], ownDesktopId(executor));
   const now = Date.now();
 
   // Above the list and whatever happened to it: switching this machine's own

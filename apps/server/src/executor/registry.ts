@@ -80,7 +80,7 @@ export interface ExecutorConnection extends Omit<ExecutorInfo, "connectedAt" | "
 export class RunModelsError extends Error {
   constructor(
     message: string,
-    readonly reason: "offline" | "unavailable" | "timeout",
+    readonly reason: "offline" | "unavailable" | "timeout" | "superseded",
   ) {
     super(message);
     this.name = "RunModelsError";
@@ -233,12 +233,21 @@ export function updateExecutorNode(executorId: string, state: NodeControlState):
   }
 }
 
+function supersededRequest(name: string, enabled: boolean): string {
+  return `A newer request turned "Run models" ${enabled ? "on" : "off"} on ${name}.`;
+}
+
 /**
  * The owner's remote "Run models on this device" (#371): ask the desktop to
  * turn its node on or off, and resolve once it reports the switch in that
  * position. The caller has already checked that `executorId` is the
  * requester's own machine. Only a desktop that says the switch is available
  * here (a client of this host) is asked.
+ *
+ * Requests reach the desktop in the order they arrive, and the last one wins:
+ * a newer request fails any still waiting for the other position, and while
+ * any is waiting the switch's last report says nothing about where it will
+ * end up, so the request is sent rather than answered from it.
  */
 export function setExecutorRunModels(
   executorId: string,
@@ -250,7 +259,11 @@ export function setExecutorRunModels(
   if (!entry.info.node?.available) {
     return Promise.reject(new RunModelsError(unavailableDesktop(entry.info.name), "unavailable"));
   }
-  if (entry.info.node.enabled === enabled) return Promise.resolve(snapshot(entry));
+  const inFlight = entry.nodeWaiters.size > 0;
+  for (const waiter of [...entry.nodeWaiters]) {
+    if (waiter.enabled !== enabled) waiter.settle(new RunModelsError(supersededRequest(entry.info.name, enabled), "superseded"));
+  }
+  if (!inFlight && entry.info.node.enabled === enabled) return Promise.resolve(snapshot(entry));
   return new Promise<ExecutorInfo>((resolve, reject) => {
     const waiter: NodeWaiter = {
       enabled,

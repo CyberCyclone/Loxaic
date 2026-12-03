@@ -29,6 +29,9 @@ export interface LocalExecutor {
   state: ExecutorState['state'] | null;
   reason: string | null;
   executorId: string | null;
+  /** In the desktop app, until the main process first answers or the ask
+   * fails; `executorId` means nothing yet. */
+  loading: boolean;
   name: string | null;
   roots: string[];
   /** Opens the native folder dialog; resolves with the new root, or null if
@@ -41,6 +44,7 @@ export interface LocalExecutor {
 export function useLocalExecutor(): LocalExecutor {
   const bridge = electronBridge();
   const [state, setState] = useState<ExecutorState | null>(null);
+  const [answered, setAnswered] = useState(false);
 
   const refresh = useCallback(async () => {
     if (!bridge) return;
@@ -48,13 +52,18 @@ export function useLocalExecutor(): LocalExecutor {
       setState(await bridge.executor.getState());
     } catch {
       setState(null);
+    } finally {
+      setAnswered(true);
     }
   }, [bridge]);
 
   useEffect(() => {
     if (!bridge) return;
     void refresh();
-    return bridge.executor.onState(setState);
+    return bridge.executor.onState((next) => {
+      setState(next);
+      setAnswered(true);
+    });
   }, [bridge, refresh]);
 
   const pickDirectory = useCallback(async () => {
@@ -77,6 +86,7 @@ export function useLocalExecutor(): LocalExecutor {
     state: state?.state ?? null,
     reason: state?.reason ?? null,
     executorId: state?.executorId ?? null,
+    loading: bridge !== null && !answered,
     name: state?.name ?? null,
     roots: state?.roots ?? [],
     pickDirectory,

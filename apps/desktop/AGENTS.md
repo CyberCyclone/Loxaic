@@ -27,6 +27,8 @@ The Electron app and its supervisor (`src/supervisor/`), which runs an embedded 
 - `LOXAIC_E2E_PICK_DIR` stands in for the dialog under test; read it only from the app's own env, with a loud one-time warning.
 - Pass the executor's session token only on stdin, first line — never env, argv, disk or logs. `supervisor/executor.js` builds the child env from scratch; `executor.test.js` checks the token is absent.
 - Change "Run models on this device" only through `setRunModels` in `main.js` (`withRunModels`); a request relayed by the executor goes through it with `remote: true`, which acts only when `remoteRunModelsAllowed`.
+- Any of the owner's signed-in sessions (or a stolen token) can turn the node on from afar, with nobody at the machine asked: show `notifyRemoteRunModels` when one does, and never widen what a remote request may do.
+- Answer every remote request (`pushNodeState({ force: true })`, past `setNodeState`'s dedup), and report the switch unavailable while suspended (`reportedNodeState`), or the owner waits for the server's timeout.
 
 ## Tailscale sidecar
 

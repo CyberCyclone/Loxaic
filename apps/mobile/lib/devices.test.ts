@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DesktopView, DeviceView } from '@loxaic/api-client';
-import { ago, desktopRunModelsLine, deviceStatus, noDevicesLine, nodeStatusLine, orderDevices, otherDesktops, sharingLine } from './devices';
+import { ago, desktopRunModelsLine, desktopsFrom, deviceStatus, noDevicesLine, nodeStatusLine, orderDevices, otherDesktops, ownDesktopId, sharingLine } from './devices';
 import type { DeviceNodeState } from './endpoint';
 
 const NOW = Date.parse('2026-11-29T12:00:00Z');
@@ -120,6 +120,18 @@ describe('your desktops (#371)', () => {
     expect(otherDesktops(list, null).map((d) => d.id)).toEqual(['pc-1', 'pc-2']);
     // On a desktop that has not said which it is yet: none, not itself.
     expect(otherDesktops(list, undefined)).toEqual([]);
+  });
+
+  it('drops the list when the latest ask failed, rather than keeping old switches', () => {
+    expect(desktopsFrom({ status: 'fulfilled', value: [desktop()] })).toEqual([desktop()]);
+    expect(desktopsFrom({ status: 'rejected', reason: new Error('503') })).toBeNull();
+  });
+
+  it('waits for the desktop to say which it is, but lists every desktop if it cannot', () => {
+    expect(ownDesktopId({ loading: true, executorId: null })).toBeUndefined();
+    expect(ownDesktopId({ loading: false, executorId: 'pc-1' })).toBe('pc-1');
+    // The ask failed, or this is not the desktop app: no id, so none is left out.
+    expect(ownDesktopId({ loading: false, executorId: null })).toBeNull();
   });
 
   it('says whether each runs models', () => {

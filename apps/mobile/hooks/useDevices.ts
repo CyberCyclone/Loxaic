@@ -12,6 +12,7 @@ import {
   type DeviceView,
 } from '@loxaic/api-client';
 import { describeRequestError, useServerReachable } from '@/lib/connection';
+import { desktopsFrom } from '@/lib/devices';
 import { createReadGate } from '@/lib/readGate';
 import { pollsIn } from '@/lib/sandboxAllocation';
 import { useToastHelper } from './useToastHelper';
@@ -39,6 +40,14 @@ export function useDevices(token: string | null, isAdmin: boolean) {
   const gate = useRef(createReadGate()).current;
   const { showToast } = useToastHelper();
 
+  // Another account's desktops are not this one's to switch: cleared when the
+  // token changes, and a read still on its way for the old one is dropped.
+  const tokenRef = useRef(token);
+  useEffect(() => {
+    tokenRef.current = token;
+    setDesktops(null);
+  }, [token]);
+
   const [foreground, setForeground] = useState(() => pollsIn(AppState.currentState));
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => { setForeground(pollsIn(state)); });
@@ -58,8 +67,8 @@ export function useDevices(token: string | null, isAdmin: boolean) {
         isAdmin ? getAdminDevices() : Promise.resolve(null),
         getDesktops(),
       ]);
-      if (!gate.landed(read)) return;
-      if (signedIn.status === 'fulfilled') setDesktops(signedIn.value);
+      if (!gate.landed(read) || tokenRef.current !== token) return;
+      setDesktops(desktopsFrom(signedIn));
       if (own.status === 'fulfilled') {
         setMine(own.value);
         setLoadError(null);

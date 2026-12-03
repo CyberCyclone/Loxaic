@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { nodeAvailable, nodeWanted, reapRecordedNode, remoteRunModelsAllowed, startNode, withRunModels } from "../node.js";
+import { nodeAvailable, nodeWanted, reapRecordedNode, remoteRunModelsAllowed, reportedNodeState, startNode, withRunModels } from "../node.js";
 
 /**
  * A stand-in for dist/node.js that reports what it was given, so the test can
@@ -273,5 +273,11 @@ describe("whether to act on the owner's remote switch (#371)", () => {
 
   it("does not act while a mode switch, detach or quit is under way", () => {
     expect(remoteRunModelsAllowed({ ...base, suspended: true })).toBe(false);
+  });
+
+  it("tells the server the switch is unavailable while suspended, so a request then is answered at once", () => {
+    expect(reportedNodeState({ available: true, enabled: true }, { suspended: false })).toEqual({ available: true, enabled: true });
+    expect(reportedNodeState({ available: true, enabled: true }, { suspended: true })).toEqual({ available: false, enabled: true });
+    expect(reportedNodeState({ available: false, enabled: false }, { suspended: false })).toEqual({ available: false, enabled: false });
   });
 });

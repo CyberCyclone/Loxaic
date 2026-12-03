@@ -13,7 +13,7 @@ import { adminCreds, apiToken, provisionAdmin, provisionUser, uniqueCreds } from
 import { shot } from '../helpers/screenshot.ts';
 import { startDesktopExecutor, type DesktopExecutor } from '../helpers/desktopExecutor.ts';
 import { isSwitchOn, tap, waitForAbsent, waitForFreshText, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
-import { myDesktops, openDevices, signIn, signOut } from '../helpers/app.ts';
+import { askDesktopRunModels, myDesktops, openDevices, signIn, signOut } from '../helpers/app.ts';
 
 const OFF_LINE = 'Off. Turn it on to run models on that desktop and use them here.';
 const ON_LINE = 'On. Its models are offered here once it has connected.';
@@ -97,6 +97,36 @@ describe('your desktops, from another device (#371)', () => {
       expect((await myDesktops(member)).find((d) => d.id === silent.id)?.run_models).toBe(false);
     } finally {
       await silent.stop();
+    }
+  });
+
+  it('lets the last of two quick requests win: both reach the desktop in order, and the first is told it was replaced', async function () {
+    this.timeout(60_000);
+    // A desktop that answers only when told to, so "on" is still on its way
+    // when "off" arrives, and the switch still reads off.
+    const slow = await startDesktopExecutor({
+      token: await apiToken(member),
+      name: 'E2E Slow PC',
+      node: { available: true, enabled: false },
+      apply: false,
+    });
+    try {
+      await browser.waitUntil(async () => (await myDesktops(member)).some((d) => d.id === slow.id), { timeout: 20_000 });
+      const first = askDesktopRunModels(member, slow.id, true);
+      await browser.waitUntil(() => slow.asked.length === 1, { timeout: 10_000, timeoutMsg: '"on" never reached the desktop' });
+      const second = askDesktopRunModels(member, slow.id, false);
+      await browser.waitUntil(() => slow.asked.length === 2, { timeout: 10_000, timeoutMsg: '"off" never reached the desktop' });
+      expect(slow.asked).toEqual([true, false]);
+      const replaced = await first;
+      expect(replaced.status).toBe(409);
+      expect(replaced.body.error).toContain('A newer request turned "Run models" off on E2E Slow PC.');
+      // The desktop applies them in the order they came; "off" is answered last.
+      slow.setNode({ available: true, enabled: true });
+      slow.setNode({ available: true, enabled: false });
+      expect(await second).toEqual({ status: 200, body: expect.objectContaining({ run_models: false }) as unknown });
+      expect((await myDesktops(member)).find((d) => d.id === slow.id)?.run_models).toBe(false);
+    } finally {
+      await slow.stop();
     }
   });
 

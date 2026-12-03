@@ -251,6 +251,30 @@ describe("the owner's remote node switch (#371)", () => {
     expect((await done).node).toEqual(on);
   });
 
+  it("lets the last of two quick opposite requests win, and fails the one it replaced", async () => {
+    // Off; "on" is on its way to the desktop when "off" arrives. The switch
+    // still reads off, but "off" must reach the desktop after "on" does.
+    const conn = fakeConnection({ node: off });
+    registerExecutor(conn);
+    const first = setExecutorRunModels("machine-a", true);
+    let settled = false;
+    const second = setExecutorRunModels("machine-a", false).then((info) => {
+      settled = true;
+      return info;
+    });
+    await expect(first).rejects.toMatchObject({ reason: "superseded", message: expect.stringMatching(/newer request turned "Run models" off/) as unknown });
+    expect(nodeSets(conn)).toEqual([
+      { type: "node.set", enabled: true },
+      { type: "node.set", enabled: false },
+    ]);
+    // The desktop applies them in order: "on" is no answer to "off".
+    updateExecutorNode("machine-a", on);
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    updateExecutorNode("machine-a", off);
+    expect((await second).node).toEqual(off);
+  });
+
   it("answers at once, asking nothing, when the switch is already there", async () => {
     const conn = fakeConnection({ node: on });
     registerExecutor(conn);

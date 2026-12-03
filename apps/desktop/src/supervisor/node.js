@@ -275,3 +275,12 @@ export function withRunModels(config, enabled) {
 export function remoteRunModelsAllowed({ suspended, instanceMode, config, apiBaseUrl, apiClient }) {
   return !suspended && nodeAvailable({ instanceMode, config, apiBaseUrl, apiClient });
 }
+
+/**
+ * What the server is told about the switch (`executor.setNodeState`): not
+ * available while suspended, since a remote request then is refused, and a
+ * server that knows it answers the owner at once instead of waiting.
+ */
+export function reportedNodeState({ available, enabled }, { suspended }) {
+  return { available: available === true && !suspended, enabled: enabled === true };
+}

@@ -1287,6 +1287,21 @@ export async function setDesktopRunModels(creds: Credentials, id: string, runMod
   if (!res.ok) throw new Error(`PATCH /v1/devices/desktops/${id} failed: ${String(res.status)} ${await res.text()}`);
 }
 
+/** The same request, answered as it came: its status and body, a refusal included. */
+export async function askDesktopRunModels(
+  creds: Credentials,
+  id: string,
+  runModels: boolean,
+): Promise<{ status: number; body: { run_models?: boolean; error?: string } }> {
+  const token = await apiToken(creds);
+  const res = await fetch(`${BASE_URL}/v1/devices/desktops/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ run_models: runModels }),
+  });
+  return { status: res.status, body: (await res.json()) as { run_models?: boolean; error?: string } };
+}
+
 /** As an admin: switch a device off for everyone, or back on. */
 export async function setDeviceDisabled(id: string, adminDisabled: boolean): Promise<void> {
   // adminApi caches the admin's token: a sign-in per call hits the rate limit.

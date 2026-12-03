@@ -155,10 +155,12 @@ export function startExecutor({
       child?.stdin.write(`${JSON.stringify({ type: "roots" })}\n`);
     },
     /** Tell the server, through the executor, where this desktop's node
-     * switch is. Sent only when it changed. */
-    setNodeState({ available, enabled }) {
+     * switch is. Sent only when it changed, unless `force`: the answer to a
+     * remote request must go out even when the switch did not move, or the
+     * server waits on it until it times out. */
+    setNodeState({ available, enabled }, { force = false } = {}) {
       const line = `${JSON.stringify({ type: "node", available: available === true, enabled: enabled === true })}\n`;
-      if (line === nodeLine) return;
+      if (line === nodeLine && !force) return;
       nodeLine = line;
       child?.stdin.write(line);
     },

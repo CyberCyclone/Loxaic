@@ -174,6 +174,35 @@ describe("PATCH /v1/devices/desktops/:id", () => {
     expect(desktop.sets).toEqual([]);
   });
 
+  it("lets the last of two quick requests win, sending both in order and refusing the one it replaced", async () => {
+    const desktop = await connectDesktop(OWNER, { node: { available: true, enabled: false } });
+    const first = request(OWNER, "PATCH", "/v1/devices/desktops/pc-1", { run_models: true });
+    await vi.waitFor(() => { expect(desktop.sets).toEqual([true]); });
+    const second = request(OWNER, "PATCH", "/v1/devices/desktops/pc-1", { run_models: false });
+    await vi.waitFor(() => { expect(desktop.sets).toEqual([true, false]); });
+    const replaced = await first;
+    expect(replaced.statusCode).toBe(409);
+    expect(replaced.json<{ error: string }>().error).toBe('A newer request turned "Run models" off on Gaming PC.');
+    // The desktop applies them in the order they came.
+    desktop.report({ available: true, enabled: true });
+    desktop.report({ available: true, enabled: false });
+    const last = await second;
+    expect(last.statusCode).toBe(200);
+    expect(last.json()).toMatchObject({ id: "pc-1", run_models: false });
+  });
+
+  it("answers at once when the desktop reports a refused request, its switch unmoved", async () => {
+    // The desktop refuses (mid mode-switch, say) and says where its switch
+    // still is; the owner hears that rather than waiting for the timeout.
+    const desktop = await connectDesktop(OWNER, { node: { available: true, enabled: false } });
+    const pending = request(OWNER, "PATCH", "/v1/devices/desktops/pc-1", { run_models: true });
+    await vi.waitFor(() => { expect(desktop.sets).toEqual([true]); });
+    desktop.report({ available: false, enabled: false });
+    const res = await pending;
+    expect(res.statusCode).toBe(409);
+    expect(res.json<{ error: string }>().error).toMatch(/can't run models for this server right now/);
+  });
+
   it("says so when the desktop leaves before it answers", async () => {
     const desktop = await connectDesktop(OWNER, { node: { available: true, enabled: false } });
     const pending = request(OWNER, "PATCH", "/v1/devices/desktops/pc-1", { run_models: true });

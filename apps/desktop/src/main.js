@@ -35,13 +35,13 @@ if (process.argv.includes("--headless")) {
 }
 
 async function runGui() {
-  const { app, BrowserWindow, dialog, ipcMain, powerMonitor, shell } = await import("electron");
+  const { app, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, shell } = await import("electron");
   const { existsSync, rmSync } = await import("node:fs");
   const { default: serve } = await import("electron-serve");
   const { startStack } = await import("./supervisor/index.js");
   const { defaultDataDir, resolveRuntimePaths, tsnetProxyPath } = await import("./supervisor/paths.js");
   const { startExecutor } = await import("./supervisor/executor.js");
-  const { nodeAvailable, nodeWanted, remoteRunModelsAllowed, startNode, withRunModels } = await import(
+  const { nodeAvailable, nodeWanted, remoteRunModelsAllowed, reportedNodeState, startNode, withRunModels } = await import(
     "./supervisor/node.js"
   );
   const { startTsnet } = await import("./supervisor/tsnet.js");
@@ -706,8 +706,7 @@ async function runGui() {
         // The owner, from another of their devices (#371).
         onRunModels: (enabled) => { void setRunModels(enabled, { remote: true }); },
       });
-      const { available, enabled } = nodeStateView();
-      executor.setNodeState({ available, enabled });
+      executor.setNodeState(reportedNodeState(nodeStateView(), { suspended: nodeSuspended }));
     }).catch((err) => {
       // Terminated here, or one throw — a roots-file write failing, say —
       // leaves `executorSync` a rejected promise that every later sync
@@ -752,18 +751,21 @@ async function runGui() {
     };
   }
 
-  function pushNodeState() {
+  /** `force`: send it to the server even if unchanged (an answer to a remote
+   * request, which the server is waiting on). */
+  function pushNodeState({ force = false } = {}) {
     const view = nodeStateView();
     mainWindow?.webContents.send("loxaic:nodeState", view);
     // And to the server, so the owner's other devices can show and set it.
-    executor?.setNodeState({ available: view.available, enabled: view.enabled });
+    executor?.setNodeState(reportedNodeState(view, { suspended: nodeSuspended }), { force });
   }
 
   /**
    * Turn "Run models on this device" on or off: the local switch, or the
    * owner's remote one relayed by the executor. A remote request is acted on
    * only where the local switch is offered; either way the server hears where
-   * the switch now is, which is what answers the owner.
+   * the switch now is, which is what answers the owner — sent even when it
+   * did not move, or the owner waits until the request times out.
    */
   async function setRunModels(enabled, { remote = false } = {}) {
     const config = loadConfig(dataDir());
@@ -772,15 +774,28 @@ async function runGui() {
       : true;
     const next = allowed ? withRunModels(config, enabled) : null;
     if (next) {
+      const wasOn = config?.client?.runModels === true;
       saveConfig(dataDir(), next);
       // Said before the node starts, which can take a while on a cold
       // Postgres: the switch has moved, and the status follows.
-      pushNodeState();
+      pushNodeState({ force: remote });
+      // Nobody at this machine asked: say so where they will see it.
+      if (remote && enabled && !wasOn) notifyRemoteRunModels();
       await syncNode();
     } else {
-      pushNodeState();
+      pushNodeState({ force: remote });
     }
     return nodeStateView();
+  }
+
+  /** Any of the owner's signed-in devices can turn the node on from afar
+   * (#371); whoever is at this one is told. */
+  function notifyRemoteRunModels() {
+    if (!Notification.isSupported()) return;
+    new Notification({
+      title: appVariant().productName,
+      body: "Run models on this device was turned on from another of your devices.",
+    }).show();
   }
 
   async function stopNode() {
@@ -795,6 +810,9 @@ async function runGui() {
    * sync queued meanwhile cannot start one on a database being handed on. */
   function suspendNode() {
     nodeSuspended = true;
+    // The server hears the switch is unavailable until this is over, and
+    // answers a request meanwhile itself instead of waiting on this one.
+    pushNodeState();
     nodeSync = nodeSync.then(stopNode);
     return nodeSync;
   }
@@ -819,6 +837,9 @@ async function runGui() {
         nodeSpawnedFor.token === sessionToken &&
         nodeSpawnedFor.apiBaseUrl === apiBaseUrl
       ) {
+        // Already running as wanted. Every sync still reports the switch, so
+        // a change in where it is offered never goes unsaid to the server.
+        pushNodeState();
         return;
       }
       await stopNode();

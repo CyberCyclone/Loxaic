@@ -89,6 +89,22 @@ export function otherDesktops(list: DesktopView[], ownExecutorId: string | null 
   return list.filter((d) => d.id !== ownExecutorId);
 }
 
+/** Your desktops from the latest ask: null when it failed, which hides the
+ * section rather than keeping switches for desktops that may have gone. */
+export function desktopsFrom(read: PromiseSettledResult<DesktopView[]>): DesktopView[] | null {
+  return read.status === 'fulfilled' ? read.value : null;
+}
+
+/**
+ * This desktop's executor id for `otherDesktops`: undefined only while the
+ * main process has not answered yet. One that could not say (an IPC error, an
+ * older preload) counts as no id, so every desktop is listed rather than
+ * none for the whole session.
+ */
+export function ownDesktopId(executor: { loading: boolean; executorId: string | null }): string | null | undefined {
+  return executor.loading ? undefined : executor.executorId;
+}
+
 /** The line under one of your desktops' "Run models on this desktop". */
 export function desktopRunModelsLine(d: DesktopView): string {
   return d.run_models

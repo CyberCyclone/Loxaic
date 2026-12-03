@@ -83,7 +83,7 @@ function startExecutor(apiUrl: string, containerSocket: string): { child: ChildP
     },
   });
   const stdout: string[] = [];
-  if (child.stdout) createInterface({ input: child.stdout }).on("line", (line) => stdout.push(line));
+  createInterface({ input: child.stdout }).on("line", (line) => stdout.push(line));
   cleanups.push(async () => {
     if (child.exitCode === null) {
       const exited = new Promise((r) => child.once("exit", r));
@@ -92,7 +92,7 @@ function startExecutor(apiUrl: string, containerSocket: string): { child: ChildP
     }
     rmSync(dir, { recursive: true, force: true });
   });
-  return { child, stdout, write: (line) => child.stdin?.write(`${line}\n`) };
+  return { child, stdout, write: (line) => child.stdin.write(`${line}\n`) };
 }
 
 async function until(check: () => boolean, what: string, timeoutMs = 15_000): Promise<void> {
