@@ -31,8 +31,10 @@ import {
   rowTarget,
   startWeightReports,
   weightBytesFor,
+  weightStatus,
   type FitWeights,
   type MeasureTarget,
+  type WeightStatus,
 } from "./weight-report.ts";
 import { availableMemory, refreshMemory } from "./memory.ts";
 
@@ -193,12 +195,16 @@ export async function queueDownload(input: QueueInput, userId: string | null): P
   }
 
   const sizeBytes = option.sizeBytes + (mmproj?.size ?? 0);
-  // Judged by llama.cpp's own figure when it can be had within the wait (the
+  // The file size is an upper bound on what llama.cpp puts on the GPU, so
+  // when it already fits there is nothing to wait for. When it does not,
+  // judged by llama.cpp's own figure if it can be had within the wait (the
   // details sheet has usually measured it already); by the file size, said
-  // to be an estimate, when not.
-  const status = await measureWeightsWithin(quantTarget(repo, files.revision, option), GUARD_WAIT_MS);
+  // to be an estimate, if not.
+  const target = quantTarget(repo, files.revision, option);
   await refreshMemory();
-  const fit = fitFor({ status, fileBytes: option.sizeBytes, projectorBytes: mmproj?.size ?? 0 }, {});
+  const weights = (status: WeightStatus) => ({ status, fileBytes: option.sizeBytes, projectorBytes: mmproj?.size ?? 0 });
+  let fit = fitFor(weights(weightStatus(target)), {});
+  if (fit.label === "wont-fit" && input.force !== true) fit = fitFor(weights(await measureWeightsWithin(target, GUARD_WAIT_MS)), {});
   if (fit.label === "wont-fit" && input.force !== true) {
     throw new DownloadError(
       fit.weightsBasis === "measured"

@@ -18,7 +18,7 @@
  * Those are info lines of libllama's, which llama-server prints only at
  * verbosity 4 (`log-verbosity` in the preset's globals, preset.ts); at the
  * default they are dropped. Confirmed against b11342 on Metal and on Pheonix's
- * Vulkan V620s. The router forwards each child's output as `[port] line`, and
+ * Vulkan V620s, and again against b12977 on Metal. The router forwards each child's output as `[port] line`, and
  * names the port when it spawns the child — the same two facts
  * `explainModelLoadFailure` reads.
  *

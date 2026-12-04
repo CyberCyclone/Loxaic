@@ -153,6 +153,8 @@ const EXITS = "It makes llama.cpp print something and exit instead of serving.";
 const RESERVED: ReadonlyMap<string, string> = new Map<string, string>([
   ...LOAD_SETTINGS.map((s): [string, string] => [s.flag, `Loxaic sets this from the model's "${s.label}" setting. Use that instead.`]),
   ["model", "Loxaic sets the model's file itself."],
+  // b12977: more parts of a model, from any path on the machine.
+  ...["shard", "ple"].map((k): [string, string] => [k, "Loxaic sets the model's files itself."]),
   ["mmproj", "Loxaic sets the vision projector itself. Use the model's Vision setting."],
   ["jinja", "Loxaic needs the model's own chat template for tool calls."],
   // Replacing the template leaves `jinja` on and breaks what it is reserved
@@ -172,7 +174,7 @@ const RESERVED: ReadonlyMap<string, string> = new Map<string, string>([
   ...["rope-scaling", "rope-scale", "yarn-orig-ctx", "yarn-ext-factor", "yarn-attn-factor", "yarn-beta-slow", "yarn-beta-fast"].map(
     (k): [string, string] => [k, "Loxaic sets this from the model's context stages. Use those instead."],
   ),
-  ...["host", "port", "models-preset", "models-max", "models-dir", "models-autoload", "api-key", "api-key-file", "alias", "api-prefix", "reuse-port"].map(
+  ...["host", "port", "models-preset", "models-max", "models-dir", "models-autoload", "api-key", "api-key-file", "alias", "api-prefix", "reuse-port", "models-memory-margin"].map(
     (k): [string, string] => [k, WIRING],
   ),
   ["embedding", "It would stop the model answering chats."],
@@ -203,6 +205,14 @@ const RESERVED: ReadonlyMap<string, string> = new Map<string, string>([
     "mcp-servers-json",
     "ui-mcp-proxy",
     "video-ffmpeg-dir",
+    // b12977: a peer-to-peer tunnel to the server, tools and MCP without a
+    // key, and media URLs that reach this machine's own network.
+    "connect",
+    "connect-code",
+    "allow-unauthenticated-tools",
+    "ui-agent",
+    "ui-mcp-proxy-allow-private-urls",
+    "media-allow-private-urls",
   ].map((k): [string, string] => [k, NETWORK]),
   ["verbose", LOG],
   ["verbosity", LOG],

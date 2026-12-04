@@ -77,6 +77,8 @@ const table = { name: "per_layer_token_embd.weight", bytes: 4000 * MIB };
 const single = model([embed, table, layers]);
 const splitFirst = model([embed, layers], [["split.count", { type: "u32", v: 2 }]]);
 const splitSecond = model([table], [["split.no", { type: "u32", v: 1 }]]);
+/** Small enough that its file size alone fits: 200 MiB of layers. */
+const small = model([embed, { name: "blk.0.ffn_up.weight", bytes: 200 * MIB }]);
 /** Too big for that GPU however it is placed: 6000 MiB of layers. */
 const tooBig = model([embed, { name: "blk.0.ffn_up.weight", bytes: 6000 * MIB }]);
 /** A header past the reader's cap: a vocabulary of 70 MiB. */
@@ -90,6 +92,7 @@ const files: Partial<Record<string, Partial<Record<string, { header: Buffer; siz
     "UD-Q4_K_XL/Tabled-UD-Q4_K_XL-00001-of-00002.gguf": splitFirst,
     "UD-Q4_K_XL/Tabled-UD-Q4_K_XL-00002-of-00002.gguf": splitSecond,
     "Tabled-F16.gguf": tooBig,
+    "Tabled-Q2_K.gguf": small,
   },
   [hugeRepo]: { "Hugehead-Q4_K_M.gguf": hugeHeader },
 };
@@ -445,6 +448,17 @@ describe("the routes", () => {
     expect(await search()).toMatchObject({ repo, fit: "wont-fit", fitBasis: "estimate" });
     await measureWeights(target(repo, ["Tabled-Q4_K_M.gguf"], "Q4_K_M"));
     expect(await search()).toMatchObject({ repo, fit: "will-fit", fitBasis: "measured" });
+  });
+
+  it("does not wait for llama.cpp when the file size already fits", async () => {
+    // The file size is an upper bound on what goes to the GPU: nothing a
+    // measurement says could turn a fit into a refusal.
+    readDelayMs = 5000;
+    const started = Date.now();
+    const ok = await app.inject({ method: "POST", url: "/v1/admin/local-models/downloads", payload: { repo, quant: "Q2_K" } });
+    expect(ok.statusCode, ok.body).toBe(201);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(reads.get(`${repo}/Tabled-Q2_K.gguf`)).toBeUndefined();
   });
 
   it("lets a download through on llama.cpp's figure, and refuses on the file size only as an estimate", async () => {

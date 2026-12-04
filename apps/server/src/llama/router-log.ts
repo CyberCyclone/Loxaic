@@ -156,7 +156,8 @@ export function lineSplitter(): (chunk: string) => string[] {
  * A llama.cpp debug line that carries a request's content: the HTTP logger's
  * `request:`/`response:` bodies, an endpoint's `converted request:`, and a
  * slot's `prompt token` dump. None prints at the verbosity Loxaic asks for
- * (4: debug is 5 in b11342, and the HTTP logger is not even installed), but a
+ * (4: debug is 5 in b11342 and b12977, and the HTTP logger is not even
+ * installed; b12977 checked with a marked prompt, which never reached the log), but a
  * later build may move one, and a prompt — an agent's whole system prompt,
  * a repository's AGENTS.md included — must not reach the router's log, the
  * tail admins read, or a load-failure sentence shown in a chat.
