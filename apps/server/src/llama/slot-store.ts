@@ -575,7 +575,9 @@ async function restoreLocked(
     // to restore into. Loaded here instead, making room as a request would.
     if ((await routerModelStatuses()).get(model)?.value !== "loaded") {
       const { loadWithRoom } = await import("./room.ts");
-      if (!(await loadWithRoom(model, signal ?? new AbortController().signal, LOAD_TIMEOUT_MS))) {
+      // Run inside the turn's own request (provider.ts), which is in flight
+      // on this model: a Stop still ends a load only that request wanted.
+      if (!(await loadWithRoom(model, signal ?? new AbortController().signal, LOAD_TIMEOUT_MS, 1))) {
         push({ step: "failed", ...base, bytesDone: 0, estimated: false });
         return;
       }

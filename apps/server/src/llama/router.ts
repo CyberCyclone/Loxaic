@@ -368,6 +368,26 @@ export function modelLoadFailureReason(id: string): string | null {
   return explainModelLoadFailure(logTail, routerModelName(id));
 }
 
+const KILLED_LINE = /unload: model name=(\S+) is still loading, force-killing/;
+
+/**
+ * Whether the router killed `routerName`'s newest load before it finished: an
+ * unload, or a reload that changed or dropped its section. After an unload
+ * b12930 lists the model as `failed` (exit code 99 on Windows), exactly as a
+ * load that failed by itself, and only this line tells the two apart.
+ */
+export function killedWhileLoading(lines: string[], routerName: string): boolean {
+  let from = -1;
+  for (let i = 0; i < lines.length; i++) if (SPAWN_LINE.exec(lines[i] ?? "")?.[1] === routerName) from = i;
+  if (from < 0) return false;
+  return lines.slice(from + 1).some((l) => KILLED_LINE.exec(l)?.[1] === routerName);
+}
+
+/** `killedWhileLoading` over what this process has seen the router print. */
+export function modelKilledWhileLoading(id: string): boolean {
+  return killedWhileLoading(logTail, routerModelName(id));
+}
+
 /** `lostDevice` over what this process has seen the router print. */
 export function lostDeviceFor(id: string): string | null {
   return lostDevice(logTail, routerModelName(id));

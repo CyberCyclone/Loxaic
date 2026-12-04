@@ -9,8 +9,8 @@ import { db, eq } from "@loxaic/db";
 import { localModels } from "@loxaic/db/schema";
 import { invalidateLocalModelCache } from "../catalog.ts";
 import { routerModelName } from "../preset.ts";
-import { __resetRoomForTest, trackRequest } from "../room.ts";
-import { __resetRouterForTest, __setHardwareForTest, ensureRuntime, loadModel, routerModelStatuses, runtimeView } from "../router.ts";
+import { __resetRoomForTest, loadWithRoom, trackRequest } from "../room.ts";
+import { __resetRouterForTest, __setHardwareForTest, ensureRuntime, loadModel, routerModelStatuses, runtimeView, unloadModel } from "../router.ts";
 import { acquireRunSlot } from "../../inference/scheduler.ts";
 import { __resetModelCachesForTest } from "../../inference/models.ts";
 
@@ -494,5 +494,76 @@ describe("a load that cannot finish, or is no longer wanted", () => {
     expect(Date.now() - started).toBeLessThan(5000);
     expect(await statusOf(b)).toBe("unloaded");
     expect((await modelOf(b)).loadError).toBeNull();
+  });
+
+  it("is not cancelled under a message that is waiting for it", async () => {
+    expect((await post("load", a)).status).toBe(202);
+    await loading(a);
+    // What a chat does for a model that is loading (provider.ts): counted in
+    // flight, then let through `ensureRoom` to wait on the same load.
+    const release = trackRequest(a);
+    try {
+      expect((await post("unload", a)).body.error).toMatch(/waiting for it to load/);
+      await new Promise((r) => setTimeout(r, 500));
+      expect(await statusOf(a)).toBe("loading");
+    } finally {
+      release();
+    }
+    await settle();
+  });
+
+  it("is not reported as failed when the router kills it", async () => {
+    expect((await post("load", a)).status).toBe(202);
+    await loading(a);
+    // An unload Loxaic did not ask for (another client of an attached
+    // router): the router lists the killed load as failed.
+    await unloadModel(a);
+    await waitFor(async () => (await modelOf(a)).runtimeStatus !== "loading", "A to stop loading", 3000);
+    expect(await statusOf(a)).toBe("unloaded");
+    expect((await modelOf(a)).loadError).toBeNull();
+  });
+
+  it("ends with the stop of a switch that started it", async () => {
+    const stop = new AbortController();
+    const switching = loadWithRoom(a, stop.signal, 60_000);
+    await loading(a);
+    stop.abort();
+    await expect(switching).rejects.toThrow(/aborted/);
+    await waitFor(async () => (await statusOf(a)) === "unloaded", "the stopped switch to unload A", 3000);
+    expect(events().at(-1)).toMatchObject({ event: "unload", model: routerModelName(a), reason: "while-loading" });
+  });
+
+  it("ends with a stopped turn that alone wanted it", async () => {
+    // A turn restoring its saved cache loads the model inside its own request.
+    const own = trackRequest(a);
+    try {
+      const stop = new AbortController();
+      const restoring = loadWithRoom(a, stop.signal, 60_000, 1);
+      await loading(a);
+      stop.abort();
+      await expect(restoring).rejects.toThrow(/aborted/);
+      await waitFor(async () => (await statusOf(a)) === "unloaded", "the stopped turn's load to end", 3000);
+    } finally {
+      own();
+    }
+  });
+
+  it("goes on after a stopped turn when another message waits on it", async () => {
+    // A turn restoring its saved cache loads the model inside its own request.
+    const own = trackRequest(a);
+    const other = trackRequest(a);
+    try {
+      const stop = new AbortController();
+      const restoring = loadWithRoom(a, stop.signal, 60_000, 1);
+      await loading(a);
+      stop.abort();
+      await expect(restoring).rejects.toThrow(/aborted/);
+      await new Promise((r) => setTimeout(r, 500));
+      expect(await statusOf(a)).toBe("loading");
+    } finally {
+      own();
+      other();
+    }
+    await settle();
   });
 });

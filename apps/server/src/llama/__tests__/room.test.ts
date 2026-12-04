@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { loadWaitVerdict, noRoomMessage, planRoom, type RoomCandidate } from "../room.ts";
+import { loadWaitVerdict, noRoomMessage, planRoom, ROUTER_SILENT_MS, type RoomCandidate } from "../room.ts";
 import type { RouterModelStatus } from "../router.ts";
 
 /**
@@ -100,7 +100,18 @@ describe("noRoomMessage", () => {
 describe("loadWaitVerdict", () => {
   const id = "test/m:Q4_K_M";
   const listed = (value: string, failed = false) => new Map<string, RouterModelStatus>([[id, { id, value, failed }]]);
-  const base = { id, statuses: listed("loading"), servable: true, restarted: false, cancelled: false, seenLoading: true, waitedMs: 1000, expired: false };
+  const base = {
+    id,
+    statuses: listed("loading"),
+    servable: true,
+    restarted: false,
+    cancelled: false,
+    seenLoading: true,
+    waitedMs: 1000,
+    silentMs: 0,
+    killed: false,
+    expired: false,
+  };
 
   it("waits while the router says it is loading", () => {
     expect(loadWaitVerdict(base)).toBeNull();
@@ -110,6 +121,22 @@ describe("loadWaitVerdict", () => {
     expect(loadWaitVerdict({ ...base, statuses: null })).toBeNull();
     expect(loadWaitVerdict({ ...base, statuses: null, expired: true })).toBe("timeout");
     expect(loadWaitVerdict({ ...base, expired: true })).toBe("timeout");
+  });
+
+  it("gives up on a router that stays silent, well before the deadline", () => {
+    // Long enough for a restart to start the next router, which ends the wait
+    // as "restarted" instead.
+    expect(loadWaitVerdict({ ...base, statuses: null, silentMs: ROUTER_SILENT_MS - 1 })).toBeNull();
+    expect(loadWaitVerdict({ ...base, statuses: null, silentMs: ROUTER_SILENT_MS })).toBe("unreachable");
+    expect(loadWaitVerdict({ ...base, statuses: null, silentMs: ROUTER_SILENT_MS, restarted: true })).toBe("restarted");
+    // Silence that has ended says nothing.
+    expect(loadWaitVerdict({ ...base, silentMs: 0, waitedMs: ROUTER_SILENT_MS * 2 })).toBeNull();
+  });
+
+  it("calls a load the router killed stopped, though the router lists it failed", () => {
+    // b12930: an unload reaching a load reads `failed` (exit 99), as a real failure does.
+    expect(loadWaitVerdict({ ...base, statuses: listed("unloaded", true), killed: true })).toBe("stopped");
+    expect(loadWaitVerdict({ ...base, statuses: listed("unloaded", true), killed: false })).toBe("failed");
   });
 
   it("ends when it loaded, or failed", () => {
