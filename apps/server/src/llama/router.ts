@@ -459,10 +459,17 @@ export interface RouterModelStatus {
  * the router uses — see routerModelName), or an empty map when it cannot be
  * asked. Never throws — a listing must not fail because the router is down. */
 export async function routerModelStatuses(): Promise<Map<string, RouterModelStatus>> {
+  // Router down or unreachable — callers show every model as not loaded.
+  return (await routerModelStatusesOrNull()) ?? new Map<string, RouterModelStatus>();
+}
+
+/** The router's statuses, or null when it did not answer — for a caller that
+ * must not read "no answer" as "not loaded" (room.ts waiting on a load). */
+export async function routerModelStatusesOrNull(): Promise<Map<string, RouterModelStatus> | null> {
   const out = new Map<string, RouterModelStatus>();
   try {
     const res = await routerFetch("/models", {}, 2000);
-    if (!res.ok) return out;
+    if (!res.ok) return null;
     const body = (await res.json()) as { data?: { id?: string; status?: { value?: string; failed?: boolean } }[] };
     for (const m of body.data ?? []) {
       if (typeof m.id !== "string") continue;
@@ -470,9 +477,16 @@ export async function routerModelStatuses(): Promise<Map<string, RouterModelStat
       out.set(id, { id, value: m.status?.value ?? "unloaded", failed: m.status?.failed === true });
     }
   } catch {
-    // Router down or unreachable — callers show every model as not loaded.
+    return null;
   }
   return out;
+}
+
+/** Counts router starts in managed mode. A load waiting on one router is over
+ * once another has started: the new one was never asked for it (room.ts). */
+let generation = 0;
+export function routerGeneration(): number {
+  return generation;
 }
 
 /** `/props` for one model. The router requires `?model=`; without it the
@@ -606,8 +620,12 @@ export async function waitForModelStatus(
 /** Ask the router to load a model now rather than on its first request — how
  * a pinned model is kept loaded. Throws with the router's own words when it
  * refuses outright; whether the load then succeeded is `waitForModelStatus`. */
-export async function loadModel(id: string): Promise<void> {
-  const res = await routerFetch("/models/load", { method: "POST", body: JSON.stringify({ model: routerModelName(id) }) }, 30_000);
+export async function loadModel(id: string, signal?: AbortSignal): Promise<void> {
+  const res = await routerFetch(
+    "/models/load",
+    { method: "POST", body: JSON.stringify({ model: routerModelName(id) }), ...(signal ? { signal } : {}) },
+    30_000,
+  );
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     let message = text;
@@ -965,6 +983,7 @@ function childEnv(bin: string, apiKey: string): NodeJS.ProcessEnv {
   if (process.env.LOXAIC_FAKE_HARDWARE) env.LOXAIC_FAKE_HARDWARE = process.env.LOXAIC_FAKE_HARDWARE;
   if (process.env.LOXAIC_FAKE_MODEL_MIB) env.LOXAIC_FAKE_MODEL_MIB = process.env.LOXAIC_FAKE_MODEL_MIB;
   if (process.env.LOXAIC_FAKE_LOAD_MS) env.LOXAIC_FAKE_LOAD_MS = process.env.LOXAIC_FAKE_LOAD_MS;
+  if (process.env.LOXAIC_FAKE_LOAD_HOLD) env.LOXAIC_FAKE_LOAD_HOLD = process.env.LOXAIC_FAKE_LOAD_HOLD;
   if (process.env.LOXAIC_FAKE_VRAM_STATE) env.LOXAIC_FAKE_VRAM_STATE = process.env.LOXAIC_FAKE_VRAM_STATE;
   if (process.env.LOXAIC_FAKE_RELOAD_FAIL) env.LOXAIC_FAKE_RELOAD_FAIL = process.env.LOXAIC_FAKE_RELOAD_FAIL;
   if (process.env.LOXAIC_FAKE_UNLOAD_STUCK) env.LOXAIC_FAKE_UNLOAD_STUCK = process.env.LOXAIC_FAKE_UNLOAD_STUCK;
@@ -1290,6 +1309,7 @@ async function spawnRouter(runtime: InstalledRuntime): Promise<void> {
     "--models-preset", presetPath(),
     "--models-max", "0",
   ];
+  generation += 1;
   st.state = "starting";
   st.reason = null;
   routerLog ??= openRouterLog(routerLogPath());

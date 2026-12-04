@@ -1,7 +1,18 @@
 import { listServableModels, type LocalModelRow } from "./catalog.ts";
 import { labelFor } from "./fit.ts";
 import { availableMemory, footprintBytes, loadedFootprints, refreshMemory, type LoadedFootprint } from "./memory.ts";
-import { getCacheIdentity, loadModel, modelLoadFailureReason, routerEndpoint, routerModelStatuses, unloadModel, waitForModelStatus } from "./router.ts";
+import {
+  getCacheIdentity,
+  loadModel,
+  modelLoadFailureReason,
+  routerEndpoint,
+  routerGeneration,
+  routerModelStatuses,
+  routerModelStatusesOrNull,
+  unloadModel,
+  waitForModelStatus,
+  type RouterModelStatus,
+} from "./router.ts";
 import { loadFailureMessage } from "./load-failure.ts";
 import { getLocalModelsSettings } from "./settings.ts";
 
@@ -233,6 +244,110 @@ async function isLoaded(id: string): Promise<boolean> {
   return s === "loaded" || s === "loading";
 }
 
+/** How a load this module asked the router for ended. */
+export type LoadOutcome =
+  | "loaded"
+  /** The router says it failed: the model's own output says why. */
+  | "failed"
+  /** Someone cancelled it (`requestUnload`). */
+  | "cancelled"
+  /** It is no longer servable: disabled, deleted, or no longer ready. */
+  | "withdrawn"
+  /** Another router has started since it was asked: nothing is loading it. */
+  | "restarted"
+  /** The router stopped it without failing it: a reload changed or dropped
+   * its section, or an unload reached it. */
+  | "stopped"
+  | "timeout";
+
+/**
+ * Whether a load the router was asked for is over, and how; null to go on
+ * waiting. Pure: every input is read by the caller.
+ *
+ * Called only after `/models/load` has answered, which the router does once the
+ * model reads `loading`. So a model seen loading that the router now lists as
+ * neither loading nor loaded has stopped, and nothing will finish it — waiting
+ * on it out to the deadline is what held the room lock for ten minutes. One
+ * never seen loading is given `STOP_GRACE_MS` first, in case a build answers
+ * before it says so. `statuses` null (the router did not answer) says nothing
+ * either way.
+ */
+export function loadWaitVerdict(input: {
+  id: string;
+  statuses: Map<string, RouterModelStatus> | null;
+  servable: boolean;
+  restarted: boolean;
+  cancelled: boolean;
+  seenLoading: boolean;
+  waitedMs: number;
+  expired: boolean;
+}): LoadOutcome | null {
+  if (input.cancelled) return "cancelled";
+  if (input.restarted) return "restarted";
+  if (!input.servable) return "withdrawn";
+  const s = input.statuses?.get(input.id);
+  if (s?.value === "loaded") return "loaded";
+  if (s?.failed && s.value !== "loading") return "failed";
+  if (input.statuses && s?.value !== "loading" && (input.seenLoading || input.waitedMs >= STOP_GRACE_MS)) return "stopped";
+  return input.expired ? "timeout" : null;
+}
+
+const STOP_GRACE_MS = 5000;
+
+/**
+ * Ask the router to load `id` and wait for the load to end, under the room
+ * lock. A cancel while the router is being asked still waits for the answer's
+ * verdict ("cancelled"), so the caller unloads whatever the router started.
+ */
+async function loadAndWait(
+  id: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<{ outcome: LoadOutcome; status: RouterModelStatus | undefined }> {
+  const generation = routerGeneration();
+  try {
+    await loadModel(id, signal);
+  } catch (err) {
+    // Cancelled, or the router went away under the request (a restart stops
+    // it before the next one starts): the verdict below says which. Anything
+    // else is the router refusing the load, in its own words.
+    const gone = routerGeneration() !== generation || (await routerModelStatusesOrNull()) === null;
+    if (!signal?.aborted && !gone) throw err;
+  }
+  return waitForLoad(id, timeoutMs, generation, signal);
+}
+
+/**
+ * Wait for a load this module asked the router for (`loadModel` has answered)
+ * to end, under the room lock: see `loadWaitVerdict`. `generation` is the
+ * router's when the load was asked; `signal`, a cancel.
+ */
+async function waitForLoad(
+  id: string,
+  timeoutMs: number,
+  generation: number,
+  signal?: AbortSignal,
+): Promise<{ outcome: LoadOutcome; status: RouterModelStatus | undefined }> {
+  const started = Date.now();
+  let seenLoading = false;
+  for (;;) {
+    const statuses = await routerModelStatusesOrNull();
+    const outcome = loadWaitVerdict({
+      id,
+      statuses,
+      servable: (await servableRow(id)) !== null,
+      restarted: routerGeneration() !== generation,
+      cancelled: signal?.aborted === true,
+      seenLoading,
+      waitedMs: Date.now() - started,
+      expired: Date.now() - started >= timeoutMs,
+    });
+    if (statuses?.get(id)?.value === "loading") seenLoading = true;
+    if (outcome) return { outcome, status: statuses?.get(id) };
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
+
 async function ensureRoomLocked(row: LocalModelRow, signal?: AbortSignal): Promise<void> {
   const required = footprintBytes(row);
   for (let i = 0; i <= MAX_EVICTIONS; i++) {
@@ -333,9 +448,13 @@ export async function loadWithRoom(id: string, signal: AbortSignal, timeoutMs: n
   if (!row) return false;
   return withRoomLock(async () => {
     await ensureRoomLocked(row, signal);
-    if (!(await isLoaded(id))) await loadModel(id);
-    const status = await waitForModelStatus(id, "loaded", timeoutMs);
-    return status?.value === "loaded";
+    // Already loading (a request's autoload): wait on that load, not a second.
+    const { outcome } = (await isLoaded(id))
+      ? await waitForLoad(id, timeoutMs, routerGeneration(), signal)
+      : await loadAndWait(id, timeoutMs, signal);
+    // A stopped switch ends as a stop, as the wait for the lock does.
+    if (outcome === "cancelled") throw abortError();
+    return outcome === "loaded";
   }, signal);
 }
 
@@ -383,33 +502,60 @@ async function loadPinnedOnce(): Promise<void> {
   for (const row of rows) {
     if (!row.pinned) continue;
     await withRoomLock(async () => {
+      // Unpinned while it loads, it can be cancelled (`requestUnload`).
+      const controller = new AbortController();
+      const { signal } = controller;
+      const done = loadPinnedLocked(row, signal);
+      const entry = { controller, done };
+      pinnedLoads.set(row.id, entry);
       try {
-        // Inside the try, so one failed read records why for this model and
-        // the pass goes on to the next pinned one rather than abandoning it.
-        if (await isLoaded(row.id)) {
-          pinErrors.delete(row.id);
-          return;
-        }
-        await ensureRoomLocked(row);
-        if (await isLoaded(row.id)) return;
-        console.log(`[llama] loading pinned model ${row.id}`);
-        await loadModel(row.id);
-        const status = await waitForModelStatus(row.id, "loaded", PIN_LOAD_WAIT_MS);
-        if (status?.value === "loaded") pinErrors.delete(row.id);
-        else {
-          // The same sentence a chat gets: why, from the model's own output.
-          const why = status?.failed ? loadFailureMessage(row, modelLoadFailureReason(row.id)) : null;
-          pinErrors.set(row.id, why ? `Pinned, but not loaded. ${why}` : "Pinned, but llama.cpp could not load it with its current settings.");
-        }
-      } catch (err) {
-        pinErrors.set(
-          row.id,
-          err instanceof NoRoomError
-            ? `Pinned, but not loaded: there isn't enough GPU memory while ${err.blockers.map((b) => `"${b.displayName}"`).join(", ")} ${err.blockers.length > 1 ? "are" : "is"} pinned too.`
-            : `Pinned, but not loaded: ${err instanceof Error ? err.message : String(err)}`,
-        );
+        await done;
+      } finally {
+        if (pinnedLoads.get(row.id) === entry) pinnedLoads.delete(row.id);
       }
     });
+  }
+}
+
+/** Pinned loads under way, for a cancel once the model has been unpinned. */
+const pinnedLoads = new Map<string, { controller: AbortController; done: Promise<void> }>();
+
+/** One pinned model's load, under the room lock. Never throws: why it did not
+ * load is kept for `pinErrorFor`. */
+async function loadPinnedLocked(row: LocalModelRow, signal: AbortSignal): Promise<void> {
+  try {
+    // Inside the try, so one failed read records why for this model and
+    // the pass goes on to the next pinned one rather than abandoning it.
+    if (await isLoaded(row.id)) {
+      pinErrors.delete(row.id);
+      return;
+    }
+    await ensureRoomLocked(row, signal);
+    if (await isLoaded(row.id)) return;
+    console.log(`[llama] loading pinned model ${row.id}`);
+    const { outcome, status } = await loadAndWait(row.id, PIN_LOAD_WAIT_MS, signal);
+    if (outcome === "cancelled") {
+      pinErrors.delete(row.id);
+      // The router force-kills a model it is still loading.
+      await unloadModel(row.id);
+      await waitForModelStatus(row.id, "unloaded", UNLOAD_WAIT_MS);
+    } else if (outcome === "loaded" || outcome === "stopped" || outcome === "restarted" || outcome === "withdrawn") {
+      // Stopped by a reload or a restart, each of which loads pinned models
+      // again (`keepPinnedLoaded`); unpinned or disabled, it is owed nothing.
+      pinErrors.delete(row.id);
+    } else {
+      // The same sentence a chat gets: why, from the model's own output.
+      const why = status?.failed ? loadFailureMessage(row, modelLoadFailureReason(row.id)) : null;
+      pinErrors.set(row.id, why ? `Pinned, but not loaded. ${why}` : "Pinned, but llama.cpp could not load it with its current settings.");
+    }
+  } catch (err) {
+    if (signal.aborted) return;
+    pinErrors.set(
+      row.id,
+      err instanceof NoRoomError
+        ? `Pinned, but not loaded: there isn't enough GPU memory while ${err.blockers.map((b) => `"${b.displayName}"`).join(", ")} ${err.blockers.length > 1 ? "are" : "is"} pinned too.`
+        : `Pinned, but not loaded: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
 }
 
@@ -419,10 +565,19 @@ async function loadPinnedOnce(): Promise<void> {
  * not happen, by id. Cleared when the model is asked for again, unloaded, or
  * seen loaded (`loadErrorFor`). */
 const loadErrors = new Map<string, string>();
+/** A load this module started and has not finished. */
+interface RequestedLoad {
+  /** Aborted by a cancel: ends the wait for the lock, or for the router. */
+  controller: AbortController;
+  /** Asked for again while it ran (a settings reload stopping it, say):
+   * started once more when it ends, unless it was cancelled. */
+  again: boolean;
+  done: Promise<void>;
+}
 /** Loads this module started and has not finished, so the list can say
  * "loading" from the moment Load is pressed rather than once the router has
  * been asked — which waits for the room lock. */
-const loadsRequested = new Set<string>();
+const loadsRequested = new Map<string, RequestedLoad>();
 
 /**
  * The failure to show for `id`, given what the router says of it now. A model
@@ -464,28 +619,69 @@ export async function requestLoad(id: string): Promise<void> {
 }
 
 function startLoad(row: LocalModelRow): void {
-  if (loadsRequested.has(row.id)) return;
-  loadsRequested.add(row.id);
+  const running = loadsRequested.get(row.id);
+  if (running) {
+    if (!running.controller.signal.aborted) running.again = true;
+    return;
+  }
   loadErrors.delete(row.id);
-  void withRoomLock(async () => {
+  const controller = new AbortController();
+  const { signal } = controller;
+  // Read through a call: after the check below the type checker takes
+  // `signal.aborted` to be false for good, and cannot see a cancel meanwhile.
+  const cancelled = () => signal.aborted;
+  const entry: RequestedLoad = { controller, again: false, done: Promise.resolve() };
+  loadsRequested.set(row.id, entry);
+  let started = false;
+  const job = withRoomLock(async () => {
+    // Cancelled while queued: it was already let go of (below).
+    if (signal.aborted) return;
+    started = true;
     try {
+      // Queued behind the lock, it may have been disabled meanwhile.
+      if (!(await servableRow(row.id))) return;
       if (await isLoaded(row.id)) return;
-      await ensureRoomLocked(row);
+      await ensureRoomLocked(row, signal);
       if (await isLoaded(row.id)) return;
       console.log(`[llama] loading ${row.id}`);
-      await loadModel(row.id);
-      const status = await waitForModelStatus(row.id, "loaded", REQUESTED_LOAD_WAIT_MS);
-      if (status?.value !== "loaded") {
-        const why = status?.failed ? loadFailureMessage(row, modelLoadFailureReason(row.id)) : null;
-        loadErrors.set(row.id, why ?? `${row.displayName} did not finish loading.`);
+      const { outcome } = await loadAndWait(row.id, REQUESTED_LOAD_WAIT_MS, signal);
+      if (outcome === "cancelled") {
+        // The router force-kills a model it is still loading.
+        await unloadModel(row.id);
+        await waitForModelStatus(row.id, "unloaded", UNLOAD_WAIT_MS);
+      } else if (outcome === "failed") {
+        loadErrors.set(row.id, loadFailureMessage(row, modelLoadFailureReason(row.id)));
+      } else if (outcome === "timeout") {
+        loadErrors.set(row.id, `${row.displayName} did not finish loading.`);
       }
+      // "stopped", "withdrawn", "restarted": ended on purpose, by a reload,
+      // a disable or a restart. Nothing to explain.
     } catch (err) {
+      if (cancelled()) return;
       loadErrors.set(
         row.id,
         err instanceof NoRoomError ? err.message : `${row.displayName} could not be loaded: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-  }).finally(() => { loadsRequested.delete(row.id); });
+  });
+  // A cancel lets go of a load still queued for the lock at once — the load
+  // ahead of it may take minutes — and of one under way once it has unloaded.
+  entry.done = new Promise<void>((resolve) => {
+    void job.catch(() => undefined).then(() => { resolve(); });
+    signal.addEventListener("abort", () => { if (!started) resolve(); }, { once: true });
+  }).finally(() => {
+    if (loadsRequested.get(row.id) === entry) loadsRequested.delete(row.id);
+    if (entry.again && !signal.aborted) {
+      void servableRow(row.id).then((r) => { if (r) startLoad(r); }).catch(() => undefined);
+    }
+  });
+}
+
+/** Cancel `id`'s load, queued or under way, and wait for it to end. */
+async function cancelLoad(entry: { controller: AbortController; done: Promise<void> }, id: string): Promise<void> {
+  console.log(`[llama] cancelling the load of ${id} (asked by an admin)`);
+  entry.controller.abort();
+  await entry.done;
 }
 
 /**
@@ -506,17 +702,39 @@ export function restoreModels(ids: string[]): void {
 }
 
 /**
- * Unload `id` now. Refused for a pinned model (it would only be loaded again)
- * and for one answering someone or still loading — an admin's tidy-up must
- * not cut a reply off.
+ * Unload `id` now, or cancel its load if it is still loading. Refused for a
+ * pinned model (it would only be loaded again) and for one answering someone,
+ * or loading for someone's message — an admin's tidy-up must not cut a reply
+ * off. Disabling the model stops even that load.
  */
 export async function requestUnload(id: string, pinned: boolean): Promise<void> {
   if (!routerEndpoint()) return;
   if (pinned) throw new UnloadRefusedError("It is kept loaded. Turn off Keep loaded to unload it.");
+  // A load this module runs holds the room lock until it ends, so it is
+  // cancelled from outside the lock, never queued behind it.
+  const running = loadsRequested.get(id) ?? pinnedLoads.get(id);
+  if (running) {
+    await cancelLoad(running, id);
+    loadErrors.delete(id);
+    return;
+  }
   await withRoomLock(async () => {
     const status = (await routerModelStatuses()).get(id)?.value;
-    if (status === "loading" || loadsRequested.has(id)) throw new UnloadRefusedError("It is still loading. Unload it once it has finished.");
-    if ((inFlight.get(id) ?? 0) > 0) throw new UnloadRefusedError("It is answering someone right now. Unload it once the reply ends.");
+    if ((inFlight.get(id) ?? 0) > 0) {
+      throw new UnloadRefusedError(
+        status === "loading"
+          ? "Someone's message is waiting for it to load. Disable it to stop the load anyway."
+          : "It is answering someone right now. Unload it once the reply ends.",
+      );
+    }
+    if (status === "loading") {
+      // A load nobody here is waiting on (its request was stopped): the
+      // router force-kills a model it is still loading.
+      console.log(`[llama] cancelling the load of ${id} (asked by an admin)`);
+      await unloadModel(id);
+      await waitForModelStatus(id, "unloaded", UNLOAD_WAIT_MS);
+      return;
+    }
     if (status !== "loaded") return;
     await saveBeforeUnload(id);
     // A reply may have started while its caches were saved: as before the
@@ -632,5 +850,6 @@ export function __resetRoomForTest(): void {
   pinErrors.clear();
   loadErrors.clear();
   loadsRequested.clear();
+  pinnedLoads.clear();
   stuckAfterLoss.clear();
 }

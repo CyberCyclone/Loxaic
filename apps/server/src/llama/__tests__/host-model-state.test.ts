@@ -68,6 +68,7 @@ function row(id: string, name: string, file: string, createdAt: Date, meta: Reco
 interface Event {
   event: string;
   model: string;
+  reason?: string;
   section?: Record<string, string>;
 }
 function events(): Event[] {
@@ -379,5 +380,119 @@ describe("restarting", () => {
 
   it("has nothing to say when nobody restarted it", () => {
     expect(runtimeView().restart).toBeNull();
+  });
+});
+
+describe("a load that cannot finish, or is no longer wanted", () => {
+  // Every load takes 12 s here: long enough that each case below ends it
+  // early, and that a load left to hold the room lock times the test out.
+  async function restartRouter(): Promise<void> {
+    await ensureRuntime({ restart: true });
+    await waitFor(() => runtimeView().state === "running" && runtimeView().restart === null, "the restart to finish");
+  }
+  async function loading(id: string): Promise<void> {
+    await waitFor(async () => (await statusOf(id)) === "loading", `${id} to start loading`);
+  }
+  /** Cancel whatever is still loading, so the next case starts clean. */
+  async function settle(): Promise<void> {
+    for (const id of [a, b]) {
+      if ((await modelOf(id)).runtimeStatus !== "unloaded") await post("unload", id);
+    }
+  }
+
+  beforeAll(async () => {
+    expect((await patchModel({ id: b, pinned: false })).status).toBe(200);
+    await post("unload", b);
+    await post("unload", table);
+    vi.stubEnv("LOXAIC_FAKE_LOAD_MS", "12000");
+    await restartRouter();
+  });
+
+  afterAll(async () => {
+    vi.stubEnv("LOXAIC_FAKE_LOAD_MS", "0");
+    await restartRouter();
+  });
+
+  it("is cancelled from the list, and the model stays unloaded", async () => {
+    expect((await post("load", a)).status).toBe(202);
+    await loading(a);
+    const started = Date.now();
+    const res = await post("unload", a);
+    expect(res.status).toBe(200);
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(await statusOf(a)).toBe("unloaded");
+    const view = await modelOf(a);
+    expect(view.runtimeStatus).toBe("unloaded");
+    expect(view.loadError).toBeNull();
+    expect(events().at(-1)).toMatchObject({ event: "unload", model: routerModelName(a), reason: "while-loading" });
+  });
+
+  it("lets go at once of a load still waiting its turn, and never starts it", async () => {
+    await post("load", a);
+    await loading(a);
+    const before = events().length;
+    expect((await post("load", b)).status).toBe(202);
+    expect((await modelOf(b)).runtimeStatus).toBe("loading");
+    const started = Date.now();
+    expect((await post("unload", b)).status).toBe(200);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect((await modelOf(b)).runtimeStatus).toBe("unloaded");
+    // The load ahead of it goes on.
+    expect(await statusOf(a)).toBe("loading");
+    await post("unload", a);
+    await new Promise((r) => setTimeout(r, 500));
+    expect(events().slice(before).some((e) => e.model === routerModelName(b))).toBe(false);
+    expect(await statusOf(b)).toBe("unloaded");
+  });
+
+  it("ends when the model is disabled, and the next load does not wait behind it", async () => {
+    await post("load", a);
+    await loading(a);
+    expect((await patchModel({ id: a, enabled: false })).status).toBe(200);
+    await waitFor(async () => (await modelOf(a)).runtimeStatus !== "loading", "A to stop loading", 3000);
+    expect((await modelOf(a)).loadError).toBeNull();
+    expect((await patchModel({ id: a, enabled: true })).status).toBe(200);
+    expect((await post("load", b)).status).toBe(202);
+    await loading(b);
+    await settle();
+  });
+
+  it("ends when llama.cpp restarts, and a load asked afterwards goes ahead", async () => {
+    await post("load", a);
+    await loading(a);
+    await restartRouter();
+    await waitFor(async () => (await modelOf(a)).runtimeStatus !== "loading", "A to stop loading", 3000);
+    expect((await modelOf(a)).loadError).toBeNull();
+    expect((await post("load", b)).status).toBe(202);
+    await loading(b);
+    await settle();
+  });
+
+  it("starts again with settings saved while it was loading", async () => {
+    await post("load", a);
+    await loading(a);
+    const before = events().length;
+    expect((await patchModel({ id: a, loadSettings: { ctxSize: 3072 } })).status).toBe(200);
+    // The reload stops the load under way; it is loaded again with the new section.
+    await waitFor(
+      () => events().slice(before).some((e) => e.event === "unload" && e.model === routerModelName(a) && e.reason === "while-loading"),
+      "the reload to stop A's load",
+      3000,
+    );
+    await loading(a);
+    expect((await modelOf(a)).runtimeStatus).toBe("loading");
+    await settle();
+  });
+
+  it("can be cancelled once a pinned model is unpinned", async () => {
+    expect((await patchModel({ id: b, pinned: true })).status).toBe(200);
+    await loading(b);
+    expect((await post("unload", b)).body.error).toMatch(/Keep loaded/);
+    expect((await patchModel({ id: b, pinned: false })).status).toBe(200);
+    const started = Date.now();
+    expect((await post("unload", b)).status).toBe(200);
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(await statusOf(b)).toBe("unloaded");
+    expect((await modelOf(b)).loadError).toBeNull();
   });
 });
