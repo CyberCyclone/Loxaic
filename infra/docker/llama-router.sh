@@ -36,7 +36,7 @@ BIN="${LLAMA_SERVER_BIN:-/app/llama-server}"
 FIT="${LLAMA_FIT_BIN:-$(dirname "$BIN")/$(basename "$BIN" | sed 's/llama-server/llama-fit-params/')}"
 REQS="$DIR/fit-requests"
 
-# `if`, not `&&`: under `set -e` a false test ending a group ends the loop.
+# A failed step answers (or skips) that one request; nothing may end the loop.
 answer() {
   {
     printf 'status %s\n' "$2"
@@ -45,23 +45,37 @@ answer() {
       printf '\n--- stderr\n'
       tail -n 50 "$4"
     fi
-  } > "$1.out.tmp"
-  mv "$1.out.tmp" "$1.out"
+  } > "$1.out.tmp" 2>/dev/null && mv "$1.out.tmp" "$1.out" 2>/dev/null
+  rm -f "$1.out.tmp" "$1.stdout" "$1.stderr" 2>/dev/null
+  return 0
+}
+
+# Under the server's own 60 s deadline where `timeout` exists (the llama.cpp
+# images are Ubuntu): a header that keeps the parser busy must not hold up
+# every request after it.
+run_fit() {
+  if command -v timeout >/dev/null 2>&1; then timeout 60 "$@"; else "$@"; fi
 }
 
 measure_loop() {
+  # The script runs under `set -eu`; this loop must outlive any one failure
+  # (a full volume, a request removed while read), or every later
+  # measurement waits out the server's deadline.
+  set +e
   mkdir -p "$REQS"
   while :; do
+    # Requests and answers past the server's 60 s deadline: nobody reads them.
+    find "$REQS" -type f -mmin +2 -delete 2>/dev/null
     for req in "$REQS"/*.req; do
       [ -e "$req" ] || continue
       id="${req%.req}"
-      rel="$(head -n 1 "$req")"
+      rel="$(head -n 1 "$req" 2>/dev/null)"
       rm -f "$req"
       case "$rel" in
         "" | /* | .. | ../* | */.. | */../* | *[!A-Za-z0-9._/@+=,-]*) answer "$id" invalid; continue ;;
       esac
       if [ ! -x "$FIT" ]; then answer "$id" missing; continue; fi
-      dev="$(sed -n 's/^device = //p' "$PRESET" | head -n 1)"
+      dev="$(sed -n 's/^device = //p' "$PRESET" 2>/dev/null | head -n 1)"
       if [ "$dev" = "none" ]; then
         set -- --device none --n-gpu-layers 0
       elif [ -n "$dev" ]; then
@@ -69,9 +83,8 @@ measure_loop() {
       else
         set -- --n-gpu-layers all
       fi
-      if "$FIT" -m "$DIR/$rel" --fit-print on -c 512 "$@" > "$id.stdout" 2> "$id.stderr"; then st=0; else st=$?; fi
-      answer "$id" "$st" "$id.stdout" "$id.stderr"
-      rm -f "$id.stdout" "$id.stderr"
+      run_fit "$FIT" -m "$DIR/$rel" --fit-print on -c 512 "$@" > "$id.stdout" 2> "$id.stderr"
+      answer "$id" "$?" "$id.stdout" "$id.stderr"
     done
     sleep 1
   done

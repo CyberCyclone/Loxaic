@@ -26,6 +26,7 @@ import { thinkingFromTemplate } from "../inference/thinking.ts";
 import { downloadErrorMessage, hfHeaders, isRepoId, repoFiles, resolveUrl, type MtpHeadFile, type QuantFile, type QuantOption } from "./hf.ts";
 import { llamaDir, modelFilePath, repoDir } from "./paths.ts";
 import {
+  forgetWeights,
   measureWeightsWithin,
   requestWeights,
   rowTarget,
@@ -204,7 +205,9 @@ export async function queueDownload(input: QueueInput, userId: string | null): P
   await refreshMemory();
   const weights = (status: WeightStatus) => ({ status, fileBytes: option.sizeBytes, projectorBytes: mmproj?.size ?? 0 });
   let fit = fitFor(weights(weightStatus(target)), {});
-  if (fit.label === "wont-fit" && input.force !== true) fit = fitFor(weights(await measureWeightsWithin(target, GUARD_WAIT_MS)), {});
+  // Starting a download is the admin's say-so to measure it even where there
+  // is no sandbox (weight-report.ts).
+  if (fit.label === "wont-fit" && input.force !== true) fit = fitFor(weights(await measureWeightsWithin(target, GUARD_WAIT_MS, { consent: true })), {});
   if (fit.label === "wont-fit" && input.force !== true) {
     throw new DownloadError(
       fit.weightsBasis === "measured"
@@ -664,7 +667,9 @@ async function run(row: LocalModelRow, entry: Active): Promise<void> {
 
   const meta = (await describeFile(row)) ?? {};
   await updateLocalModelRow(row.id, { status: "ready", bytesDone: row.sizeBytes, meta, error: null });
-  // Its own files now: measured where they are, not from a stub.
+  // Its own files now: measured where they are, not from a stub, and whatever
+  // failed for this quant before (a file missing mid-download) no longer holds.
+  forgetWeights(rowTarget(row));
   requestWeights(rowTarget(row));
   liveBytes.delete(row.id);
   log(`Downloaded ${row.id}`);

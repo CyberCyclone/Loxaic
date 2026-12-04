@@ -194,6 +194,10 @@ export const LLAMA_DIR = path.join(RUN_DIR, 'llama');
  * A spec rewrites it and presses Restart to show a machine without a GPU from
  * a server that was started with one. */
 export const FAKE_HARDWARE_FILE = path.join(RUN_DIR, 'fake-hardware');
+/** `skip` (the fake fit tool is a Node script, which the sandbox's one
+ * allowed executable cannot start) or `none` (a machine with no sandbox, so
+ * quants nobody downloaded wait for Measure); a spec may rewrite it. */
+export const FIT_SANDBOX_FILE = path.join(RUN_DIR, 'fit-sandbox');
 /** One JSON line per model the fake router loads (with the preset section it
  * loaded it with — how a spec proves an admin's settings reached the model) or
  * unloads (how a spec proves a model was unloaded to make room). */
@@ -479,6 +483,7 @@ async function ensureServer(): Promise<void> {
   writeFileSync(MOCK_LLAMA_RELEASES_FILE, JSON.stringify({ tags: llamaReleases.tags, fork: llamaReleases.fork, controlUrl: llamaReleases.controlUrl }), 'utf8');
   rmSync(LLAMA_DIR, { recursive: true, force: true });
   writeFileSync(FAKE_HARDWARE_FILE, 'gpu', 'utf8');
+  writeFileSync(FIT_SANDBOX_FILE, 'skip', 'utf8');
   rmSync(FAKE_ROUTER_LOG, { force: true });
   rmSync(FAKE_VRAM_STATE, { force: true });
 
@@ -559,6 +564,7 @@ async function ensureServer(): Promise<void> {
       // The mock releases serve their archives from loopback over plain http.
       LOXAIC_TEST_HTTP_BUILDS: '1',
       LOXAIC_FAKE_HARDWARE: FAKE_HARDWARE_FILE,
+      LOXAIC_TEST_FIT_SANDBOX: FIT_SANDBOX_FILE,
       LOXAIC_FAKE_ROUTER_LOG: FAKE_ROUTER_LOG,
       LOXAIC_AMDGPU_PARAMS_DIR: FAKE_AMDGPU_DIR,
       LOXAIC_FAKE_UNLOAD_STUCK: FAKE_UNLOAD_STUCK_FILE,

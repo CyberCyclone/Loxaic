@@ -392,7 +392,33 @@ function stripFrontMatter(text: string): string {
   return end < 0 ? text : text.slice(end + 4).replace(/^\s+/, "");
 }
 
-export async function repoDetails(repo: string): Promise<RepoDetails> {
+/** How long a repo's details answer for it. The quant sheet asks again every
+ * 1.5 s while quants are being measured; without this, each ask was four
+ * HuggingFace requests, enough over a long measurement to be rate-limited. */
+const DETAILS_FRESH_MS = 60_000;
+const detailsCache = new Map<string, { at: number; value: Promise<RepoDetails> }>();
+
+export function repoDetails(repo: string): Promise<RepoDetails> {
+  const hit = detailsCache.get(repo);
+  if (hit && Date.now() - hit.at < DETAILS_FRESH_MS) return hit.value;
+  const value = fetchRepoDetails(repo);
+  const entry = { at: Date.now(), value };
+  detailsCache.set(repo, entry);
+  // A failure is not kept: the next ask tries again.
+  value.catch(() => { if (detailsCache.get(repo) === entry) detailsCache.delete(repo); });
+  if (detailsCache.size > 200) {
+    const oldest = detailsCache.keys().next();
+    if (!oldest.done) detailsCache.delete(oldest.value);
+  }
+  return value;
+}
+
+/** Test seam. */
+export function __clearRepoDetailsCacheForTest(): void {
+  detailsCache.clear();
+}
+
+async function fetchRepoDetails(repo: string): Promise<RepoDetails> {
   if (!isRepoId(repo)) throw new HfError("That is not a HuggingFace repository name", 400);
   const params = new URLSearchParams();
   for (const e of EXPAND) params.append("expand[]", e);

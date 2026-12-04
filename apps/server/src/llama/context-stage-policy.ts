@@ -196,7 +196,12 @@ export async function stageInfo(input: { row: LocalModelRow; isAdmin: boolean; c
   const active = activeStageIndex(row);
   const fits = windows.map((_, i) => {
     const settings = settingsForStage(row, i);
-    return fitFor(rowWeights(row, { vision: settings.vision }), rowMeta(row), settings, row.id, mtpFitInput(row, settings));
+    const fit = fitFor(rowWeights(row, { vision: settings.vision }), rowMeta(row), settings, row.id, mtpFitInput(row, settings));
+    if (input.isAdmin) return fit;
+    // Why a model could not be measured is an admin's matter, and its words
+    // come from llama.cpp and partly from the model's own header.
+    const { weightsReason: _reason, weightsDetail: _detail, ...shown } = fit;
+    return shown;
   });
   const uses = await recentUses(row.id, input.conversationId);
   const tokens = input.conversationId ? await conversationTokens(input.conversationId) : null;

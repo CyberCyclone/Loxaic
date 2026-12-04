@@ -3,10 +3,10 @@ import { randomBytes } from "node:crypto";
 import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { listLocalModelRows, rowFiles, rowMmproj, type LocalModelRow } from "./catalog.ts";
-import { readHeaderSpan, type ByteSource } from "./gguf.ts";
+import { headerProblem, readHeaderSpan, type ByteSource } from "./gguf.ts";
 import { hfFetchRange } from "./hf.ts";
 import { fitCachePath, fitStubsDir, modelFilePath } from "./paths.ts";
-import { fitToolContext, runFitTool, type FitToolContext } from "./router.ts";
+import { fitSandboxNow, fitToolContext, probeFitSandbox, runFitTool, type FitToolContext } from "./router.ts";
 
 /**
  * Where a model's weights go, as llama.cpp itself says.
@@ -40,10 +40,21 @@ export interface WeightReport {
   /** In host memory or read from disk: input embeddings, lazy-read tables,
    * and everything when the backend is the CPU. */
   hostBytes: number;
+  /** Measured for no device at all (a CPU host, or a sidecar that sees no
+   * GPU): every byte is in RAM, whatever this server thinks it has. */
+  allOnHost?: boolean;
 }
 
 /** Why a model's weights could not be measured. */
-export type WeightReason = "no-runtime" | "no-fit-tool" | "cannot-load" | "no-sparse-files" | "header-too-large" | "measure-failed";
+export type WeightReason =
+  | "no-runtime"
+  | "no-fit-tool"
+  | "cannot-load"
+  | "not-sandboxed"
+  | "invalid-header"
+  | "no-sparse-files"
+  | "header-too-large"
+  | "measure-failed";
 
 export interface MeasureTarget {
   repo: string;
@@ -69,8 +80,11 @@ const MIB = 1024 * 1024;
 /** The largest header read. Real ones are tens of MB (a tokenizer of a few
  * hundred thousand tokens is most of it); past this the file is not measured. */
 export const MAX_HEADER_BYTES = 64 * MIB;
-/** HuggingFace is asked for this much at a time. */
-const CHUNK_BYTES = 4 * MIB;
+/** The first ranged read of a header: most parts' headers (a split model's
+ * later parts) are a few KB. Each read after asks for twice as much, up to
+ * `MAX_READ_BYTES`. */
+const FIRST_READ_BYTES = 64 * 1024;
+const MAX_READ_BYTES = 4 * MIB;
 /** At most this many measurements run at once (each one a header download and
  * a process). */
 const CONCURRENCY = 2;
@@ -115,6 +129,9 @@ interface Entry extends WeightReport {
 }
 
 const results = new Map<string, Entry>();
+/** Each repo revision's vision projector size, as its quant list gave it: what
+ * a search result adds, so it prices a quant as the details sheet does. */
+const projectors = new Map<string, number>();
 const failures = new Map<string, { reason: WeightReason; at: number; detail?: string }>();
 const inflight = new Map<string, Promise<WeightStatus>>();
 let loaded: Promise<void> | null = null;
@@ -135,7 +152,12 @@ function entryKey(t: Pick<MeasureTarget, "repo" | "revision" | "quant">, ctx: Fi
 export function loadWeightCache(): Promise<void> {
   loaded ??= (async () => {
     try {
-      const parsed = JSON.parse(await readFile(fitCachePath(), "utf8")) as { entries?: unknown };
+      const parsed = JSON.parse(await readFile(fitCachePath(), "utf8")) as { entries?: unknown; projectors?: unknown };
+      if (parsed.projectors && typeof parsed.projectors === "object") {
+        for (const [k, v] of Object.entries(parsed.projectors as Record<string, unknown>)) {
+          if (typeof v === "number" && Number.isFinite(v)) projectors.set(k, v);
+        }
+      }
       if (!Array.isArray(parsed.entries)) return;
       for (const e of parsed.entries as Partial<Entry>[]) {
         if (
@@ -145,7 +167,8 @@ export function loadWeightCache(): Promise<void> {
           Number.isFinite(e.hostBytes) &&
           Number.isFinite(e.measuredAt)
         ) {
-          results.set(`${e.target}|${e.ctx}`, e as Entry);
+          // Older entries carry no `allOnHost`: their context says it.
+          results.set(`${e.target}|${e.ctx}`, { ...(e as Entry), allOnHost: e.allOnHost ?? e.ctx.endsWith("|none") });
         }
       }
     } catch {
@@ -165,7 +188,7 @@ function saveCache(): Promise<void> {
     const file = fitCachePath();
     await mkdir(path.dirname(file), { recursive: true });
     const tmp = `${file}.${randomBytes(4).toString("hex")}.tmp`;
-    await writeFile(tmp, JSON.stringify({ version: 1, entries }));
+    await writeFile(tmp, JSON.stringify({ version: 1, entries, projectors: Object.fromEntries(projectors) }));
     await rename(tmp, file);
   }).catch(() => undefined);
   return saveChain;
@@ -176,19 +199,47 @@ function saveCache(): Promise<void> {
  * starting anything. `ctx` defaults to router.ts' current one; null there
  * means nothing can measure (`no-runtime`).
  */
-export function weightStatus(target: Pick<MeasureTarget, "repo" | "revision" | "quant">, ctx: FitToolContext | null = fitToolContext()): WeightStatus {
+export function weightStatus(
+  target: Pick<MeasureTarget, "repo" | "revision" | "quant"> & { local?: boolean },
+  ctx: FitToolContext | null = fitToolContext(),
+): WeightStatus {
   if (!ctx) return { report: null, pending: false, reason: "no-runtime" };
   const key = entryKey(target, ctx);
   const hit = results.get(key);
-  if (hit) return { report: { deviceBytes: hit.deviceBytes, hostBytes: hit.hostBytes }, pending: false, reason: null };
+  if (hit) return { report: reportOf(hit), pending: false, reason: null };
+  if (inflight.has(key)) return { report: null, pending: true, reason: null };
   const failed = failures.get(key);
-  return { report: null, pending: inflight.has(key), reason: failed?.reason ?? null, ...(failed?.detail ? { detail: failed.detail } : {}) };
+  if (failed) return { report: null, pending: false, reason: failed.reason, ...(failed.detail ? { detail: failed.detail } : {}) };
+  // Not measured, and not to be without an admin asking: no sandbox here.
+  if (target.local === false && fitSandboxNow() === null) return { report: null, pending: false, reason: "not-sandboxed" };
+  return { report: null, pending: false, reason: null };
+}
+
+function reportOf(e: Entry): WeightReport {
+  return { deviceBytes: e.deviceBytes, hostBytes: e.hostBytes, ...(e.allOnHost ? { allOnHost: true } : {}) };
+}
+
+/** Remember a repo revision's vision projector size (from its quant list). */
+export function rememberProjector(repo: string, revision: string, bytes: number): void {
+  if (projectors.get(`${repo}@${revision}`) === bytes) return;
+  projectors.set(`${repo}@${revision}`, bytes);
+  void saveCache();
+}
+
+/** Forget what is known about a target in every context: its files changed
+ * (a download finished), so neither an answer nor a failure still holds. */
+export function forgetWeights(target: Pick<MeasureTarget, "repo" | "revision" | "quant">): void {
+  const prefix = `${targetKey(target)}|`;
+  for (const k of [...failures.keys()]) if (k.startsWith(prefix)) failures.delete(k);
 }
 
 /** The measured quants of a repo in the current context, newest revision
  * first — what a search result is labelled by before its details are opened
  * again. */
-export function cachedReportsForRepo(repo: string, ctx: FitToolContext | null = fitToolContext()): { revision: string; quant: string; report: WeightReport }[] {
+export function cachedReportsForRepo(
+  repo: string,
+  ctx: FitToolContext | null = fitToolContext(),
+): { revision: string; quant: string; report: WeightReport; projectorBytes: number }[] {
   if (!ctx) return [];
   const suffix = `|${ctxKey(ctx)}`;
   const out: { revision: string; quant: string; report: WeightReport; at: number }[] = [];
@@ -196,10 +247,12 @@ export function cachedReportsForRepo(repo: string, ctx: FitToolContext | null = 
     if (!`${e.target}|${e.ctx}`.endsWith(suffix)) continue;
     const m = /^(.+)@([0-9a-f]+):(.+)$/.exec(e.target);
     if (m?.[1] !== repo) continue;
-    out.push({ revision: m[2], quant: m[3], report: { deviceBytes: e.deviceBytes, hostBytes: e.hostBytes }, at: e.measuredAt });
+    out.push({ revision: m[2], quant: m[3], report: reportOf(e), at: e.measuredAt });
   }
   const newest = out.reduce<{ revision: string; at: number } | null>((best, e) => (!best || e.at > best.at ? e : best), null);
-  return newest ? out.filter((e) => e.revision === newest.revision).map(({ revision, quant, report }) => ({ revision, quant, report })) : [];
+  if (!newest) return [];
+  const projectorBytes = projectors.get(`${repo}@${newest.revision}`) ?? 0;
+  return out.filter((e) => e.revision === newest.revision).map(({ revision, quant, report }) => ({ revision, quant, report, projectorBytes }));
 }
 
 // ── Measuring ───────────────────────────────────────────────────────────────
@@ -234,8 +287,15 @@ function failureStands(key: string): boolean {
  * runs shares the first one's promise, a cached result answers at once, and a
  * standing failure is not retried. Resolves to the status after the attempt;
  * never rejects.
+ *
+ * A quant nobody has downloaded is measured from a header a stranger wrote,
+ * so llama.cpp reads it only after this module's own reader has checked it
+ * (`headerProblem`), and only in a sandbox (router.ts `sandboxedCommand`) —
+ * or, on a machine without one, only when an admin asked (`consent`: the
+ * Measure button, or a download they started). A downloaded model was chosen
+ * and will be loaded anyway; it is measured in the sandbox where there is one.
  */
-export function measureWeights(target: MeasureTarget): Promise<WeightStatus> {
+export function measureWeights(target: MeasureTarget, opts: { consent?: boolean } = {}): Promise<WeightStatus> {
   const ctx = fitToolContext();
   if (!ctx) return Promise.resolve({ report: null, pending: false, reason: "no-runtime" });
   const key = entryKey(target, ctx);
@@ -243,7 +303,9 @@ export function measureWeights(target: MeasureTarget): Promise<WeightStatus> {
   if (current.report || failureStands(key)) return Promise.resolve(current);
   const existing = inflight.get(key);
   if (existing) return existing;
-  const job: Promise<WeightStatus> = loadWeightCache()
+  const unsandboxed = target.local || opts.consent === true ? "allowed" : "refused";
+  if (unsandboxed === "refused" && fitSandboxNow() === null) return Promise.resolve(current);
+  const job: Promise<WeightStatus> = Promise.all([startup, loadWeightCache()])
     .then(() => {
       const after = weightStatus(target, ctx);
       return after.report
@@ -255,7 +317,7 @@ export function measureWeights(target: MeasureTarget): Promise<WeightStatus> {
             // new build. Dropped, not failed; the new context asks for itself.
             const now = fitToolContext();
             if (!now || ctxKey(now) !== ctxKey(ctx)) return Promise.resolve<WeightStatus>({ report: null, pending: false, reason: null });
-            return measureOnce(target, ctx);
+            return measureOnce(target, ctx, unsandboxed);
           });
     })
     .catch((): WeightStatus => ({ report: null, pending: false, reason: "measure-failed" }))
@@ -268,22 +330,22 @@ export function measureWeights(target: MeasureTarget): Promise<WeightStatus> {
 }
 
 /** Start measuring without waiting for it. */
-export function requestWeights(target: MeasureTarget): void {
-  void measureWeights(target);
+export function requestWeights(target: MeasureTarget, opts: { consent?: boolean } = {}): void {
+  void measureWeights(target, opts);
 }
 
 /** As `measureWeights`, but gives up waiting (not measuring) after `ms`. */
-export async function measureWeightsWithin(target: MeasureTarget, ms: number): Promise<WeightStatus> {
+export async function measureWeightsWithin(target: MeasureTarget, ms: number, opts: { consent?: boolean } = {}): Promise<WeightStatus> {
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<null>((resolve) => { timer = setTimeout(() => { resolve(null); }, ms); });
   try {
-    return (await Promise.race([measureWeights(target), timeout])) ?? weightStatus(target);
+    return (await Promise.race([measureWeights(target, opts), timeout])) ?? weightStatus(target);
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function measureOnce(target: MeasureTarget, ctx: FitToolContext): Promise<WeightStatus> {
+async function measureOnce(target: MeasureTarget, ctx: FitToolContext, unsandboxed: "allowed" | "refused"): Promise<WeightStatus> {
   const key = entryKey(target, ctx);
   const fail = (reason: WeightReason, detail: string): WeightStatus => {
     const shown = reason === "cannot-load" ? detail : undefined;
@@ -297,20 +359,27 @@ async function measureOnce(target: MeasureTarget, ctx: FitToolContext): Promise<
     if (target.local) {
       first = modelFilePath(target.repo, target.revision, target.files[0].path);
     } else {
+      await probeFitSandbox();
+      if (unsandboxed === "refused" && fitSandboxNow() === null) return { report: null, pending: false, reason: "not-sandboxed" };
       if (!(await sparseFilesWork())) return fail("no-sparse-files", "this disk cannot hold sparse files");
       stubRoot = path.join(fitStubsDir(), randomBytes(8).toString("hex"));
       const built = await buildStubs(target, stubRoot);
       if (!built.ok) return fail(built.reason, built.detail);
       first = built.first;
     }
-    const outcome = await runFitTool(first, ctx);
+    const outcome = await runFitTool(first, ctx, { readDirs: [path.dirname(first)], unsandboxed });
     // Switched while this ran: which build answered is not known, so the
     // answer is kept under neither context.
     const now = fitToolContext();
     if (!now || ctxKey(now) !== ctxKey(ctx)) return { report: null, pending: false, reason: null };
-    if (!outcome.ok) return fail(outcome.reason, outcome.detail);
-    const report = parseFitPrint(outcome.stdout);
-    if (!report) return fail("measure-failed", "llama-fit-params printed no table");
+    if (!outcome.ok) {
+      // Not a failure of the model: the admin's say-so is what is missing.
+      if (outcome.reason === "not-sandboxed") return { report: null, pending: false, reason: "not-sandboxed" };
+      return fail(outcome.reason, outcome.detail);
+    }
+    const parsed = parseFitPrint(outcome.stdout);
+    if (!parsed) return fail("measure-failed", "llama-fit-params printed no table");
+    const report: WeightReport = ctx.devices === "none" ? { ...parsed, allOnHost: true } : parsed;
     failures.delete(key);
     results.set(key, { ...report, target: targetKey(target), ctx: ctxKey(ctx), measuredAt: Date.now() });
     void saveCache();
@@ -327,58 +396,40 @@ async function measureOnce(target: MeasureTarget, ctx: FitToolContext): Promise<
 class HeaderTooLarge extends Error {}
 
 /**
- * A remote file read through ranged requests, `CHUNK_BYTES` at a time, each
- * chunk fetched once. Reads past `MAX_HEADER_BYTES` are refused: only a header
+ * A remote file read from its start through ranged requests: the first asks
+ * for `FIRST_READ_BYTES`, each after for twice what is held (up to
+ * `MAX_READ_BYTES`), so a part whose header is a few KB costs one small
+ * request. A header is read front to back, so what is held is always one
+ * prefix of the file. Reads past `MAX_HEADER_BYTES` are refused: only a header
  * is ever wanted, and a file whose header runs past that is not measured.
  */
 export function remoteSource(repo: string, revision: string, filePath: string, size: number): ByteSource & { bytes(end: number): Promise<Buffer> } {
-  const chunks = new Map<number, Buffer>();
-  const chunk = async (index: number): Promise<Buffer> => {
-    const have = chunks.get(index);
-    if (have) return have;
-    const start = index * CHUNK_BYTES;
-    const end = Math.min(size, start + CHUNK_BYTES) - 1;
-    const got = await hfFetchRange(repo, revision, filePath, start, end);
-    if (got.start !== start) {
-      // The server ignored the range and sent the file from its start: keep
-      // every whole chunk it covered.
-      for (let i = 0; i * CHUNK_BYTES < got.bytes.length; i++) {
-        chunks.set(i, got.bytes.subarray(i * CHUNK_BYTES, Math.min(got.bytes.length, (i + 1) * CHUNK_BYTES)));
-      }
-      const mine = chunks.get(index);
-      if (!mine) throw new Error(`HuggingFace sent too little of ${filePath}`);
-      return mine;
+  let held: Buffer = Buffer.alloc(0);
+  const growTo = async (end: number): Promise<void> => {
+    while (held.length < end) {
+      const want = Math.min(size, MAX_HEADER_BYTES, Math.max(end, held.length + Math.min(MAX_READ_BYTES, Math.max(FIRST_READ_BYTES, held.length))));
+      if (want <= held.length) throw new HeaderTooLarge();
+      const got = await hfFetchRange(repo, revision, filePath, held.length, want - 1);
+      // A server that ignores the range sends the file from its start.
+      const next = got.start === held.length ? Buffer.concat([held, got.bytes]) : got.bytes;
+      if (next.length <= held.length) throw new Error(`HuggingFace sent too little of ${filePath}`);
+      held = next;
     }
-    if (got.bytes.length !== end - start + 1) throw new Error(`HuggingFace sent too little of ${filePath}`);
-    chunks.set(index, got.bytes);
-    return got.bytes;
   };
   const read = async (buf: Buffer, off: number, len: number, pos: number): Promise<number> => {
     if (pos >= size) return 0;
-    if (pos + len > MAX_HEADER_BYTES) {
-      len = MAX_HEADER_BYTES - pos;
-      if (len <= 0) throw new HeaderTooLarge();
-    }
-    let done = 0;
-    while (done < len && pos + done < size) {
-      const at = pos + done;
-      const c = await chunk(Math.floor(at / CHUNK_BYTES));
-      const from = at % CHUNK_BYTES;
-      const n = Math.min(len - done, c.length - from);
-      if (n <= 0) break;
-      c.copy(buf, off + done, from, from + n);
-      done += n;
-    }
-    return done;
+    if (pos >= MAX_HEADER_BYTES) throw new HeaderTooLarge();
+    const end = Math.min(size, MAX_HEADER_BYTES, pos + len);
+    await growTo(end);
+    return held.copy(buf, off, pos, end);
   };
   return {
     size,
     read,
     async bytes(end: number): Promise<Buffer> {
-      const out = Buffer.alloc(end);
-      const n = await read(out, 0, end, 0);
-      if (n !== end) throw new Error(`HuggingFace sent too little of ${filePath}`);
-      return out;
+      if (end > MAX_HEADER_BYTES) throw new HeaderTooLarge();
+      await growTo(end);
+      return held.subarray(0, end);
     },
   };
 }
@@ -397,6 +448,10 @@ async function buildStubs(target: MeasureTarget, root: string): Promise<StubOutc
     try {
       const span = await readHeaderSpan(src);
       if (span.dataStart > MAX_HEADER_BYTES) throw new HeaderTooLarge();
+      // Checked here, in a memory-safe reader, before llama.cpp's parser sees
+      // a byte of it.
+      const problem = headerProblem(span, file.size);
+      if (problem) return { ok: false, reason: "invalid-header", detail: `${file.path}: ${problem}` };
       header = await src.bytes(span.dataStart);
     } catch (err) {
       if (err instanceof HeaderTooLarge) return { ok: false, reason: "header-too-large", detail: `${file.path}'s header is over ${String(MAX_HEADER_BYTES / MIB)} MiB` };
@@ -436,7 +491,7 @@ function setSparseFlag(file: string): Promise<void> {
   });
 }
 
-let sparseProbe: Promise<boolean> | null = null;
+let sparseProbe: Promise<boolean | null> | null = null;
 /** How large the probe file is made. */
 const PROBE_BYTES = 64 * MIB;
 
@@ -447,13 +502,15 @@ const PROBE_BYTES = 64 * MIB;
  * block counts; there, the flag set before growing is what makes it sparse,
  * and a failure to set it fails that measurement.
  */
-export function sparseFilesWork(): Promise<boolean> {
-  sparseProbe ??= (async () => {
-    if (process.env.LOXAIC_TEST_NO_SPARSE === "1") return false;
+export async function sparseFilesWork(): Promise<boolean> {
+  if (process.env.LOXAIC_TEST_NO_SPARSE === "1") return false;
+  // Only a definite answer is kept: a probe that could not be made (a full
+  // disk, a permission, a directory removed under it) asks again next time.
+  sparseProbe ??= (async (): Promise<boolean | null> => {
     const dir = fitStubsDir();
-    await mkdir(dir, { recursive: true });
     const probe = path.join(dir, `probe-${randomBytes(4).toString("hex")}`);
     try {
+      await mkdir(dir, { recursive: true });
       if (process.platform === "win32") {
         await writeSparse(probe, Buffer.alloc(0), PROBE_BYTES);
         return true;
@@ -462,24 +519,36 @@ export function sparseFilesWork(): Promise<boolean> {
       const s = await stat(probe);
       return s.blocks * 512 < PROBE_BYTES / 2;
     } catch {
-      return false;
+      return null;
     } finally {
       await rm(probe, { force: true }).catch(() => undefined);
     }
   })();
-  return sparseProbe;
+  const answer = await sparseProbe;
+  if (answer === null) {
+    sparseProbe = null;
+    throw new Error("could not test whether this disk holds sparse files");
+  }
+  return answer;
 }
 
 let log: (m: string) => void = () => undefined;
+/** The boot cleanup; every measurement waits for it, so it never removes a
+ * stub a measurement is making. */
+let startup: Promise<void> = Promise.resolve();
 
 /**
- * Boot: remove stubs a crash left behind, read the cache, and log through the
- * server's logger from now on. Before anything measures.
+ * Boot: remove stubs a crash left behind, read the cache, find the sandbox,
+ * and log through the server's logger from now on. Measurements wait for it.
  */
-export async function startWeightReports(logger: (m: string) => void): Promise<void> {
+export function startWeightReports(logger: (m: string) => void): Promise<void> {
   log = logger;
-  await rm(fitStubsDir(), { recursive: true, force: true }).catch(() => undefined);
-  await loadWeightCache();
+  startup = (async () => {
+    await rm(fitStubsDir(), { recursive: true, force: true }).catch(() => undefined);
+    await loadWeightCache();
+    await probeFitSandbox();
+  })();
+  return startup;
 }
 
 /** Measure every downloaded model not yet measured in the current context —
@@ -505,7 +574,7 @@ export interface FitWeights {
 export function weightBytesFor(w: FitWeights, cpu: boolean): number {
   const r = w.status.report;
   if (!r) return w.fileBytes + w.projectorBytes;
-  return (cpu ? r.deviceBytes + r.hostBytes : r.deviceBytes) + w.projectorBytes;
+  return (cpu || r.allOnHost ? r.deviceBytes + r.hostBytes : r.deviceBytes) + w.projectorBytes;
 }
 
 /** A downloaded model's weights, its projector counted unless `vision` is off. */
@@ -527,6 +596,8 @@ export function __resetWeightReportForTest(): void {
   results.clear();
   failures.clear();
   inflight.clear();
+  projectors.clear();
   loaded = null;
   sparseProbe = null;
+  startup = Promise.resolve();
 }

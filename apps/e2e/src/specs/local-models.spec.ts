@@ -30,6 +30,7 @@ import {
   tap,
   testIdSelector,
   typeInto,
+  waitForAbsent,
   waitForGone,
   waitForTextIn,
   waitForVisible,
@@ -288,7 +289,7 @@ describe('local models', () => {
     await waitForFreshText('localModels.quant.fitNote.Q6_K', "cannot load it (unknown pre-tokenizer type: 'fake')");
     await shot('quant-list-measured');
     await tap('localModels.details.close');
-    await waitForGone('localModels.details', 5000);
+    await waitForAbsent('localModels.details', 5000);
     // Measured now, the search result is labelled by its best quant.
     await typeInto('localModels.search', '');
     await typeInto('localModels.search', ngram.split('/')[1] ?? '');

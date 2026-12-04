@@ -27,6 +27,7 @@ import {
   formatParams,
   isEstimate,
   listEstimateNote,
+  offersMeasure,
   weightsNote,
 } from '@/lib/localModels';
 import { defaultMtpHead, headName } from '@/lib/mtp';
@@ -122,6 +123,24 @@ export function RepoDetailsModal({ repo, onClose, onDownload }: RepoDetailsModal
       });
     } finally {
       setStarting(null);
+    }
+  };
+
+  // An admin's say-so to measure where there is no sandbox. The answer lands
+  // through the same poll as any measurement: the quants turn pending.
+  const [measuring, setMeasuring] = useState(false);
+  const measure = async () => {
+    if (!repo) return;
+    const mine = request.current;
+    setMeasuring(true);
+    try {
+      await api.measureHfRepo(repo);
+      const d = await api.getHfRepoDetails(repo);
+      if (mine === request.current) setDetails(d);
+    } catch {
+      // The button stays; pressing it again asks again.
+    } finally {
+      setMeasuring(false);
     }
   };
 
@@ -317,6 +336,18 @@ export function RepoDetailsModal({ repo, onClose, onDownload }: RepoDetailsModal
                   <Text testID="localModels.details.estimateNote" size="2xs" className="text-muted-foreground">
                     {estimateNote}
                   </Text>
+                )}
+                {offersMeasure(details.files.quants) && (
+                  <Pressable
+                    testID="localModels.details.measure"
+                    disabled={!reachable || measuring}
+                    onPress={() => { void measure(); }}
+                    className="self-start rounded-md border border-border px-3 py-1.5"
+                  >
+                    <Text testID="localModels.details.measure.label" size="xs" className="text-foreground">
+                      {measuring ? 'Measuring…' : 'Measure'}
+                    </Text>
+                  </Pressable>
                 )}
                 {details.files.quants.map((q) => (
                   <HStack

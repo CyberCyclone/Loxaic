@@ -12,6 +12,7 @@ import {
   gpuJobLimitWarning,
   isEstimate,
   listEstimateNote,
+  offersMeasure,
   parseNumericInput,
   pollIntervalMs,
   progressPercent,
@@ -241,6 +242,14 @@ describe('estimates and measurements', () => {
     expect(listEstimateNote([q({ weightsBasis: 'estimate', weightsReason: 'cannot-load' }), q({ weightsBasis: 'estimate', pending: true })])).toBeNull();
     expect(listEstimateNote([q({ weightsBasis: 'measured' })])).toBeNull();
     expect(listEstimateNote(undefined)).toBeNull();
+  });
+
+  it('offers to measure only quants left unmeasured for want of a sandbox, and says why', () => {
+    expect(offersMeasure([{ fit: { weightsReason: 'not-sandboxed' } }, { fit: {} }])).toBe(true);
+    expect(offersMeasure([{ fit: { weightsReason: 'measure-failed' } }])).toBe(false);
+    expect(offersMeasure(null)).toBe(false);
+    expect(weightsNote(fit({ weightsBasis: 'estimate', weightsReason: 'not-sandboxed' }))).toMatch(/no sandbox.*Measure does it anyway/);
+    expect(weightsNote(fit({ weightsBasis: 'estimate', weightsReason: 'invalid-header' }))).toMatch(/not a well-formed GGUF/);
   });
 
   it('asks again only while a quant is being measured', () => {

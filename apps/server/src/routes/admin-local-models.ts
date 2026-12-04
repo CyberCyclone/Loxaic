@@ -43,7 +43,7 @@ import { bestFit, type FitLabel } from "../llama/fit.ts";
 import { HfError, repoDetails, repoFiles, searchModels, type HfSort } from "../llama/hf.ts";
 import { checkMtpSetting, checkTableSetting, LOAD_SETTINGS, LoadSettingsError, normalizeLoadSettings } from "../llama/load-settings.ts";
 import { refreshMemory } from "../llama/memory.ts";
-import { cachedReportsForRepo, loadWeightCache, requestWeights, rowTarget, rowWeights, weightStatus } from "../llama/weight-report.ts";
+import { cachedReportsForRepo, loadWeightCache, rememberProjector, requestWeights, rowTarget, rowWeights, weightStatus } from "../llama/weight-report.ts";
 import { describePlacement, measuredFrom, type Placement } from "../llama/placement.ts";
 import { measuredForPort } from "../llama/residency.ts";
 import { loadErrorFor, loadRequested, NoRoomError, pinErrorFor, requestLoad, requestUnload, UnloadRefusedError } from "../llama/room.ts";
@@ -652,17 +652,21 @@ export function adminLocalModelRoutes(app: FastifyInstance, opts: { authorize?: 
           // quant. Otherwise a search result has no file list, so the label is
           // an estimate for a typical 4-bit quant of a model this size (~0.6
           // bytes a parameter), and says so.
-          const measured = cachedReportsForRepo(r.repo);
-          const fit: FitLabel =
-            measured.length > 0
-              ? bestFit(measured.map((m) => fitFor({ status: { report: m.report, pending: false, reason: null }, fileBytes: 0, projectorBytes: 0 }, {}).label))
-              : r.params
-                ? fitFor(r.params * 0.6, {}).label
-                : "unknown";
+          // The best of what is known: any measured quant, priced with the
+          // projector as the details sheet prices it, and the 4-bit estimate.
+          // Measured only when a measurement is what gives the best label;
+          // one big quant measured "won't fit" must not hide that a 4-bit
+          // one would.
+          const measured = cachedReportsForRepo(r.repo).map(
+            (m) => fitFor({ status: { report: m.report, pending: false, reason: null }, fileBytes: 0, projectorBytes: r.vision ? m.projectorBytes : 0 }, {}).label,
+          );
+          const estimate: FitLabel = r.params ? fitFor(r.params * 0.6, {}).label : "unknown";
+          const bestMeasured = measured.length > 0 ? bestFit(measured) : null;
+          const fit = bestMeasured ? bestFit([bestMeasured, estimate]) : estimate;
           return {
             ...r,
             fit,
-            fitBasis: measured.length > 0 ? ("measured" as const) : ("estimate" as const),
+            fitBasis: bestMeasured !== null && bestMeasured === fit ? ("measured" as const) : ("estimate" as const),
             downloaded: rows.filter((m) => m.repo === r.repo).map((m) => m.quant),
           };
         }),
@@ -697,6 +701,7 @@ export function adminLocalModelRoutes(app: FastifyInstance, opts: { authorize?: 
       await loadWeightCache();
       const meta = { nLayers: null };
       const mmprojSize = details.files.mmproj[0]?.size ?? 0;
+      if (details.summary.vision) rememberProjector(details.summary.repo, details.files.revision, mmprojSize);
       const quants = details.files.quants.map((q) => {
         const row = rows.find((m) => m.id === `${details.summary.repo}:${q.quant}`);
         // Measured in the order shown, without waiting: the sheet asks again
@@ -715,13 +720,32 @@ export function adminLocalModelRoutes(app: FastifyInstance, opts: { authorize?: 
         );
         return { ...q, fit, downloadStatus: row?.status ?? null };
       });
-      // Measured labels lead; an estimate counts only when nothing is measured.
-      const measured = quants.filter((q) => q.fit.weightsBasis === "measured");
+      // Over every quant: an estimate is an upper bound, so an estimated
+      // "will fit" is as true as a measured one.
       return {
         ...details,
         files: { ...details.files, quants },
-        bestFit: bestFit((measured.length > 0 ? measured : quants).map((q) => q.fit.label)),
+        bestFit: bestFit(quants.map((q) => q.fit.label)),
       };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  /**
+   * Measure a repo's quants where no sandbox is available: llama.cpp reads
+   * each quant's header outside one, which this machine does only when an
+   * admin asks (weight-report.ts). Answers at once; the sheet polls.
+   */
+  app.post("/v1/admin/local-models/hf/measure", async (request, reply) => {
+    await authorize(request, reply);
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    try {
+      const files = await repoFiles(typeof body.repo === "string" ? body.repo : "");
+      const repo = body.repo as string;
+      for (const q of files.quants) requestWeights(quantTarget(repo, files.revision, q), { consent: true });
+      reply.code(202);
+      return { ok: true };
     } catch (err) {
       return fail(reply, err);
     }

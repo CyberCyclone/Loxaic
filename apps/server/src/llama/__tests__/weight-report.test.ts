@@ -11,9 +11,11 @@ import { localModels, user } from "@loxaic/db/schema";
 import { invalidateLocalModelCache } from "../catalog.ts";
 import { estimateFit } from "../fit.ts";
 import { fitCachePath, fitStubsDir, modelFilePath } from "../paths.ts";
-import { __resetRouterForTest, __setHardwareForTest, ensureRuntime, fitToolContext, loadRefusal, sidecarOutcome } from "../router.ts";
+import { execFile } from "node:child_process";
+import { __resetRouterForTest, __setHardwareForTest, ensureRuntime, failedRun, fitToolContext, loadRefusal, sandboxedCommand, sidecarOutcome } from "../router.ts";
 import {
   __resetWeightReportForTest,
+  forgetWeights,
   loadWeightCache,
   MAX_HEADER_BYTES,
   measureWeights,
@@ -24,6 +26,8 @@ import {
   type MeasureTarget,
 } from "../weight-report.ts";
 import { open } from "node:fs/promises";
+import { stageInfo } from "../context-stage-policy.ts";
+import { __clearRepoDetailsCacheForTest } from "../hf.ts";
 import { fileSource, readHeaderSpan } from "../gguf.ts";
 import { buildGguf } from "./gguf-fixture.ts";
 
@@ -86,6 +90,14 @@ const hugeHeader = model([layers], [["tokenizer.ggml.tokens", { type: "strs", v:
 
 const repo = `tester/Tabled-${uuid().slice(0, 6)}-GGUF`;
 const hugeRepo = `tester/Hugehead-${uuid().slice(0, 6)}-GGUF`;
+const badRepo = `tester/Crafted-${uuid().slice(0, 6)}-GGUF`;
+/** A header that breaks the format's rules: a tensor whose data is not on the
+ * file's alignment. Never handed to llama.cpp. */
+const misaligned = (() => {
+  const raw = buildGguf([["general.architecture", { type: "str", v: "qwen3" }]], 0, [{ name: "blk.0.ffn_up.weight", offset: 7 }]);
+  const dataStart = Math.ceil(raw.length / 32) * 32;
+  return { header: Buffer.concat([raw, Buffer.alloc(dataStart - raw.length)]), size: dataStart + 64 * MIB };
+})();
 const files: Partial<Record<string, Partial<Record<string, { header: Buffer; size: number }>>>> = {
   [repo]: {
     "Tabled-Q4_K_M.gguf": single,
@@ -95,11 +107,18 @@ const files: Partial<Record<string, Partial<Record<string, { header: Buffer; siz
     "Tabled-Q2_K.gguf": small,
   },
   [hugeRepo]: { "Hugehead-Q4_K_M.gguf": hugeHeader },
+  [badRepo]: { "Crafted-Q4_K_M.gguf": misaligned },
 };
 
 let hf: Server;
 /** Ranged reads, by `repo/path`. */
 const reads = new Map<string, number>();
+/** Bytes sent, by `repo/path`. */
+const sent = new Map<string, number>();
+/** HuggingFace API asks, by path. */
+let apiAsks = 0;
+/** What the search result says the model's parameter count is. */
+let searchParams = 60e9;
 /** Answer 200 with the whole file instead of the range asked for. */
 let ignoreRange = false;
 /** Hold every ranged read this long. */
@@ -114,9 +133,10 @@ beforeAll(async () => {
     const url = new URL(req.url ?? "/", "http://x");
     if (url.pathname === "/api/models") {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify([{ id: repo, author: "tester", gguf: { total: 60e9 } }]));
+      res.end(JSON.stringify([{ id: repo, author: "tester", gguf: { total: searchParams } }]));
       return;
     }
+    if (url.pathname.startsWith("/api/models/")) apiAsks++;
     const info = /^\/api\/models\/([^/]+\/[^/]+)$/.exec(url.pathname);
     if (info && files[info[1]]) {
       res.writeHead(200, { "content-type": "application/json" });
@@ -168,6 +188,7 @@ beforeAll(async () => {
     const start = Number(m[1]);
     const end = Math.min(Number(m[2]), file.size - 1);
     setTimeout(() => {
+      sent.set(key, (sent.get(key) ?? 0) + end - start + 1);
       res.writeHead(206, { "content-range": `bytes ${String(start)}-${String(end)}/${String(file.size)}` });
       res.end(bytesAt(start, end));
     }, readDelayMs);
@@ -183,6 +204,9 @@ beforeAll(async () => {
   vi.stubEnv("LOXAIC_FAKE_DEVICES", DEVICES);
   vi.stubEnv("LOXAIC_FAKE_FIT", "");
   vi.stubEnv("LOXAIC_TEST_NO_SPARSE", "");
+  // The fake fit tool is a Node script, which the real sandbox (one allowed
+  // executable) cannot start; the sandbox itself is tested on its own below.
+  vi.stubEnv("LOXAIC_TEST_FIT_SANDBOX", "skip");
   await db.insert(user).values({ id: adminId, name: "Weights", email: `${adminId}@example.test`, emailVerified: true, createdAt: new Date(), updatedAt: new Date() });
   await app.ready();
   await __resetRouterForTest();
@@ -205,6 +229,9 @@ beforeEach(() => {
   __resetWeightReportForTest();
   rmSync(fitCachePath(), { force: true });
   reads.clear();
+  sent.clear();
+  searchParams = 60e9;
+  vi.stubEnv("LOXAIC_TEST_FIT_SANDBOX", "skip");
   ignoreRange = false;
   readDelayMs = 0;
   invalidateLocalModelCache();
@@ -329,7 +356,7 @@ describe("measuring a quant nobody has downloaded", () => {
     const t = target(hugeRepo, ["Hugehead-Q4_K_M.gguf"], "Q4_K_M");
     expect(hugeHeader.header.length).toBeGreaterThan(MAX_HEADER_BYTES);
     expect(await measureWeights(t)).toEqual({ report: null, pending: false, reason: "header-too-large" });
-    expect(reads.get(`${hugeRepo}/Hugehead-Q4_K_M.gguf`)).toBe(MAX_HEADER_BYTES / (4 * MIB));
+    expect(sent.get(`${hugeRepo}/Hugehead-Q4_K_M.gguf`)).toBeLessThanOrEqual(MAX_HEADER_BYTES);
   });
 
   it("does not make stubs on a disk that cannot hold holes", async () => {
@@ -364,6 +391,97 @@ describe("measuring a quant nobody has downloaded", () => {
   });
 });
 
+
+describe("a header nobody chose to download", () => {
+  it("is checked by Loxaic's own reader first, and a malformed one never reaches llama.cpp", async () => {
+    vi.stubEnv("LOXAIC_FAKE_FIT", "fail");
+    try {
+      const status = await measureWeights(target(badRepo, ["Crafted-Q4_K_M.gguf"], "Q4_K_M"));
+      // invalid-header, not the fake tool's measure-failed: it never ran.
+      expect(status).toMatchObject({ report: null, reason: "invalid-header" });
+    } finally {
+      vi.stubEnv("LOXAIC_FAKE_FIT", "");
+    }
+  });
+
+  it("asks for a small first read, so a table-only part costs a few KB", async () => {
+    const split = target(repo, ["UD-Q4_K_XL/Tabled-UD-Q4_K_XL-00001-of-00002.gguf", "UD-Q4_K_XL/Tabled-UD-Q4_K_XL-00002-of-00002.gguf"], "UD-Q4_K_XL");
+    await measureWeights(split);
+    expect(sent.get(`${repo}/UD-Q4_K_XL/Tabled-UD-Q4_K_XL-00002-of-00002.gguf`)).toBeLessThanOrEqual(64 * 1024);
+  });
+
+  it("is not measured where there is no sandbox until an admin asks", async () => {
+    vi.stubEnv("LOXAIC_TEST_FIT_SANDBOX", "none");
+    const t = target(repo, ["Tabled-Q4_K_M.gguf"], "Q4_K_M");
+    expect(weightStatus(t)).toEqual({ report: null, pending: false, reason: "not-sandboxed" });
+    expect(await measureWeights(t)).toEqual({ report: null, pending: false, reason: "not-sandboxed" });
+    expect(reads.size).toBe(0);
+    expect((await measureWeights(t, { consent: true })).report).toEqual({ deviceBytes: 1000 * MIB, hostBytes: 4020 * MIB });
+  });
+
+  it("is the admin's choice once downloaded: measured with no sandbox too", async () => {
+    vi.stubEnv("LOXAIC_TEST_FIT_SANDBOX", "none");
+    const t = target(repo, ["Tabled-F16.gguf"], "F16", true);
+    const file = modelFilePath(repo, REV, "Tabled-F16.gguf");
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, tooBig.header);
+    truncateSync(file, tooBig.size);
+    expect((await measureWeights(t)).report).toEqual({ deviceBytes: 6000 * MIB, hostBytes: 20 * MIB });
+  });
+
+  it("tries the sparse-file probe again after an error rather than keeping the error", async () => {
+    // A file where the stub directory should be: the probe cannot be made.
+    rmSync(fitStubsDir(), { recursive: true, force: true });
+    writeFileSync(fitStubsDir(), "in the way");
+    const t = target(repo, ["Tabled-Q4_K_M.gguf"], "Q4_K_M");
+    expect((await measureWeights(t)).reason).toBe("measure-failed");
+    rmSync(fitStubsDir(), { force: true });
+    __resetWeightReportForTest();
+    // Not "no sparse files" for the rest of the process: asked again, it works.
+    expect((await measureWeights(t)).report).toEqual({ deviceBytes: 1000 * MIB, hostBytes: 4020 * MIB });
+  });
+});
+
+describe("the sandbox", () => {
+  it("classifies a refusal about the file as a passing failure, and one about the model as the build's", () => {
+    expect(failedRun("E llama_model_load: error loading model: unknown model architecture: 'x'\n", "")).toMatchObject({ reason: "cannot-load" });
+    expect(failedRun("E gguf_init_from_file: failed to open GGUF file '/x' (No such file)\nE llama_model_load: error loading model: failed to open /x\n", "")).toMatchObject({ reason: "measure-failed" });
+    expect(failedRun("E llama_model_load: error loading model: tensor 'a' data is not within the file bounds\n", "")).toMatchObject({ reason: "measure-failed" });
+  });
+
+  it.runIf(process.platform === "darwin")("on macOS: no network, no writes, no other programs, nothing in the home directory but what it is given", async () => {
+    const run = (bin: string, args: string[], readDirs: string[]) => {
+      const c = sandboxedCommand("sandbox-exec", bin, args, readDirs);
+      return new Promise<{ code: number | null; out: string }>((resolve) => {
+        execFile(c.cmd, c.args, { timeout: 10_000 }, (err, stdout, stderr) => {
+          resolve({ code: err ? ((err as { code?: number }).code ?? 1) : 0, out: `${stdout}${stderr}` });
+        });
+      });
+    };
+    const allowed = mkdtempSync(path.join(os.tmpdir(), "loxaic-sbx-"));
+    writeFileSync(path.join(allowed, "f"), "x");
+    // Reading what it is given works.
+    expect((await run("/bin/cat", [path.join(allowed, "f")], [allowed])).out).toBe("x");
+    // Writing anywhere does not.
+    expect((await run("/usr/bin/touch", [path.join(allowed, "g")], [allowed])).code).not.toBe(0);
+    expect(existsSync(path.join(allowed, "g"))).toBe(false);
+    // Nor does listing the home directory.
+    expect((await run("/bin/ls", [os.homedir()], [allowed])).code).not.toBe(0);
+    // Nor reaching the network.
+    const server = createServer((_q, r) => { r.end("reached"); });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const port = (server.address() as { port: number }).port;
+    const net = await run("/usr/bin/curl", ["-s", "-m", "3", `http://127.0.0.1:${String(port)}/`], [allowed]);
+    server.close();
+    expect(net.out).not.toContain("reached");
+    rmSync(allowed, { recursive: true, force: true });
+  });
+
+  it("refuses a path it cannot quote into a profile", () => {
+    expect(() => sandboxedCommand("sandbox-exec", "/bin/cat", [], ['/tmp/a"b'])).toThrow(/quoted/);
+  });
+});
+
 describe("reading a header", () => {
   it("finds the same header and tensors over ranged reads as in the file itself", async () => {
     const file = path.join(dir, "local-copy.gguf");
@@ -390,8 +508,12 @@ describe("measuring a downloaded model", () => {
     writeFileSync(file, tooBig.header);
     // A file cut short is refused by llama.cpp's bounds check, as a real
     // truncated download would be — what a stub not grown to size would get.
-    expect(await measureWeights(t)).toMatchObject({ reason: "cannot-load", detail: expect.stringMatching(/not within the file bounds/) as unknown });
-    __resetWeightReportForTest();
+    // That is the file's trouble, not the build's: tried again, never "this
+    // build cannot load it".
+    expect(await measureWeights(t)).toMatchObject({ reason: "measure-failed" });
+    // A finished download clears what failed before.
+    forgetWeights(t);
+    expect(weightStatus(t).reason).toBeNull();
     truncateSync(file, tooBig.size);
     expect((await measureWeights(t)).report).toEqual({ deviceBytes: 6000 * MIB, hostBytes: 20 * MIB });
     expect(reads.size).toBe(0);
@@ -406,6 +528,9 @@ describe("the fit it gives", () => {
     expect(weightBytesFor(measured, true)).toBe(5070 * MIB);
     const unmeasured = { ...measured, status: { report: null, pending: true, reason: null } };
     expect(weightBytesFor(unmeasured, false)).toBe(single.size + 50 * MIB);
+    // Measured with no device (a sidecar that sees no GPU): all of it is in
+    // RAM, whatever this server thinks it has.
+    expect(weightBytesFor({ ...measured, status: { ...measured.status, report: { deviceBytes: 0, hostBytes: 5020 * MIB, allOnHost: true } } }, false)).toBe(5070 * MIB);
     const memory = 4096 * MIB;
     expect(estimateFit({ weightBytes: weightBytesFor(measured, false), memoryBytes: memory, cpu: false }).label).toBe("will-fit");
     expect(estimateFit({ weightBytes: weightBytesFor(unmeasured, false), memoryBytes: memory, cpu: false }).label).toBe("wont-fit");
@@ -417,7 +542,7 @@ describe("the routes", () => {
     const res = await app.inject({ method: "GET", url: `/v1/admin/local-models/hf/details?repo=${encodeURIComponent(repo)}` });
     expect(res.statusCode).toBe(200);
     return res.json<{
-      files: { quants: { quant: string; fit: { label: string; weightsBasis?: string; pending?: boolean } }[] };
+      files: { quants: { quant: string; fit: { label: string; weightsBasis?: string; pending?: boolean; weightsReason?: string } }[] };
       bestFit: string;
     }>();
   }
@@ -448,6 +573,63 @@ describe("the routes", () => {
     expect(await search()).toMatchObject({ repo, fit: "wont-fit", fitBasis: "estimate" });
     await measureWeights(target(repo, ["Tabled-Q4_K_M.gguf"], "Q4_K_M"));
     expect(await search()).toMatchObject({ repo, fit: "will-fit", fitBasis: "measured" });
+  });
+
+  it("asks HuggingFace for a repo's details once while the sheet polls", async () => {
+    __clearRepoDetailsCacheForTest();
+    apiAsks = 0;
+    await details();
+    const once = apiAsks;
+    expect(once).toBeGreaterThan(0);
+    await details();
+    await details();
+    expect(apiAsks).toBe(once);
+  });
+
+  it("tells only an admin why a model could not be measured, in llama.cpp's words", async () => {
+    vi.stubEnv("LOXAIC_FAKE_FIT", "cannot-load");
+    try {
+      const row = { id: `${repo}:F16`, repo, revision: REV, quant: "F16", files: [{ path: "Tabled-F16.gguf", size: tooBig.size, sha256: null }], mmproj: null, mtpHead: null, meta: {}, loadSettings: {}, contextStages: null, activeStage: 0 };
+      const file = modelFilePath(repo, REV, "Tabled-F16.gguf");
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, tooBig.header);
+      truncateSync(file, tooBig.size);
+      await measureWeights(target(repo, ["Tabled-F16.gguf"], "F16", true));
+      const admin = await stageInfo({ row: row as never, isAdmin: true });
+      expect(admin.stages[0].fit).toMatchObject({ weightsReason: "cannot-load", weightsDetail: "unknown pre-tokenizer type: 'fake'" });
+      const user = await stageInfo({ row: row as never, isAdmin: false });
+      expect(user.stages[0].fit.weightsReason).toBeUndefined();
+      expect(user.stages[0].fit.weightsDetail).toBeUndefined();
+      expect(user.stages[0].fit.weightsBasis).toBe("estimate");
+    } finally {
+      vi.stubEnv("LOXAIC_FAKE_FIT", "");
+    }
+  });
+
+  it("never lets one measured quant hide that the 4-bit estimate is better", async () => {
+    searchParams = 1e9;
+    await measureWeights(target(repo, ["Tabled-F16.gguf"], "F16"));
+    const r = (await app.inject({ method: "GET", url: "/v1/admin/local-models/hf/search?q=Tabled" })).json<{ results: { fit: string; fitBasis?: string }[] }>().results[0];
+    // Only the F16 is measured, and it does not fit; a 1B model's 4-bit
+    // quant does, and that is what the row says — as an estimate.
+    expect(r).toMatchObject({ fit: "will-fit", fitBasis: "estimate" });
+  });
+
+  it("measures a repo's quants on request where there is no sandbox", async () => {
+    vi.stubEnv("LOXAIC_TEST_FIT_SANDBOX", "none");
+    const first = await details();
+    const q4 = first.files.quants.find((q) => q.quant === "Q4_K_M");
+    expect(q4?.fit).toMatchObject({ weightsBasis: "estimate", weightsReason: "not-sandboxed" });
+    expect(reads.size).toBe(0);
+    const res = await app.inject({ method: "POST", url: "/v1/admin/local-models/hf/measure", payload: { repo } });
+    expect(res.statusCode).toBe(202);
+    const until = Date.now() + 15_000;
+    let latest = await details();
+    while (latest.files.quants.some((q) => q.fit.weightsBasis !== "measured") && Date.now() < until) {
+      await new Promise((r) => setTimeout(r, 100));
+      latest = await details();
+    }
+    expect(latest.files.quants.find((q) => q.quant === "Q4_K_M")?.fit).toMatchObject({ label: "will-fit", weightsBasis: "measured" });
   });
 
   it("does not wait for llama.cpp when the file size already fits", async () => {

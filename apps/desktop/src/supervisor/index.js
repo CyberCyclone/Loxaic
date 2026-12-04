@@ -35,6 +35,7 @@ export const PASSTHROUGH_ENV = [
   // llama.cpp on machines with no GPU. Each is inert without the others.
   "LOXAIC_LLAMA_SERVER_BIN",
   "LOXAIC_FAKE_HARDWARE",
+  "LOXAIC_TEST_FIT_SANDBOX",
   "HF_ENDPOINT",
   "LLAMA_RELEASES_API_URL",
   "LLAMA_RELEASES_URL",
