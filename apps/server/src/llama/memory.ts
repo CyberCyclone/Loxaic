@@ -56,7 +56,7 @@ export interface LoadedFootprint {
 export function footprintBytes(row: LocalModelRow): number {
   const settings = effectiveSettings(row);
   return estimateFit({
-    weightBytes: weightBytesFor(rowWeights(row, { vision: settings.vision }), false),
+    weightBytes: weightBytesFor(rowWeights(row, { vision: settings.vision }), offloadMemory().cpu),
     nLayers: rowMeta(row).nLayers ?? null,
     shape: rowMeta(row).shape ?? null,
     settings,

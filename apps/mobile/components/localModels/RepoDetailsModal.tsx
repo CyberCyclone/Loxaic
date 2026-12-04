@@ -87,7 +87,10 @@ export function RepoDetailsModal({ repo, onClose, onDownload }: RepoDetailsModal
   // While llama.cpp is still measuring any quant, ask again: each quant's
   // estimate gives way to its measured label as it lands. The same request
   // guard as the first load, so a refresh for repo A never lands under B.
+  // A refresh that fails (the server away for a moment) is tried again on the
+  // same beat, so a quant is never left reading "measuring" for good.
   const pollMs = detailsPollMs(details?.files.quants);
+  const [pollMisses, setPollMisses] = useState(0);
   useEffect(() => {
     if (pollMs === null || !repo) return;
     const mine = request.current;
@@ -97,11 +100,11 @@ export function RepoDetailsModal({ repo, onClose, onDownload }: RepoDetailsModal
           if (mine === request.current) setDetails(d);
         })
         .catch(() => {
-          // Kept as it was; the next open asks again.
+          if (mine === request.current) setPollMisses((n) => n + 1);
         });
     }, pollMs);
     return () => { clearTimeout(timer); };
-  }, [api, repo, details, pollMs]);
+  }, [api, repo, details, pollMs, pollMisses]);
 
   const mmproj = details?.files.mmproj.find((m) => /f16/i.test(m.path)) ?? details?.files.mmproj[0] ?? null;
   const mtpHead = defaultMtpHead(details?.files.mtpHeads);
