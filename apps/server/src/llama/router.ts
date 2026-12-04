@@ -1,6 +1,6 @@
 import { spawn, execFile, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -244,6 +244,8 @@ async function ensureAttachKey(): Promise<void> {
  * (infra/docker/llama-router.sh writes it into the shared volume). Until it
  * has, "no devices" means "not told", never "running on the CPU". */
 let attachDevicesKnown = false;
+/** The sidecar build's `--version`, which keys its weight measurements. */
+let attachVersion: string | null = null;
 let attachTimer: NodeJS.Timeout | null = null;
 
 // ── Log capture ─────────────────────────────────────────────────────────────
@@ -972,6 +974,7 @@ function childEnv(bin: string, apiKey: string): NodeJS.ProcessEnv {
   if (process.env.LOXAIC_FAKE_RESTORE_MS) env.LOXAIC_FAKE_RESTORE_MS = process.env.LOXAIC_FAKE_RESTORE_MS;
   if (process.env.LOXAIC_FAKE_SLOT_FAIL) env.LOXAIC_FAKE_SLOT_FAIL = process.env.LOXAIC_FAKE_SLOT_FAIL;
   if (process.env.LOXAIC_FAKE_SAVE_MS) env.LOXAIC_FAKE_SAVE_MS = process.env.LOXAIC_FAKE_SAVE_MS;
+  if (process.env.LOXAIC_FAKE_FIT) env.LOXAIC_FAKE_FIT = process.env.LOXAIC_FAKE_FIT;
   return env;
 }
 
@@ -1195,6 +1198,154 @@ async function doRemeasure(): Promise<void> {
     const now = byName.get(d.name);
     return now ? { ...d, freeBytes: now.freeBytes } : d;
   });
+}
+
+// ── Where a model's weights go, as llama.cpp says ───────────────────────────
+
+/**
+ * What a weight measurement depends on besides the files: the build that
+ * measures (llama.cpp decides which tensors stay on the host) and the devices
+ * it measures for. A measurement taken under another context is not shown as
+ * this one's (weight-report.ts keys its cache by `key`).
+ */
+export interface FitToolContext {
+  key: string;
+  devices: string[] | "none";
+}
+
+/** The context weights are measured in now, or null when nothing can measure
+ * them: no build installed or chosen, or a build that found no device to use. */
+export function fitToolContext(): FitToolContext | null {
+  const mode = getLlamaMode();
+  if (mode === "off") return null;
+  const devices = st.activeDevices;
+  if (devices !== "none" && devices.length === 0) return null;
+  if (mode === "attach") return attachVersion ? { key: `attach:${attachVersion}`, devices } : null;
+  const rt = st.runtime;
+  if (!rt) return null;
+  return { key: `${rt.key}@${rt.sha256 ?? rt.version ?? ""}`, devices };
+}
+
+export type FitToolOutcome =
+  | { ok: true; stdout: string }
+  | { ok: false; reason: "no-fit-tool" | "cannot-load" | "measure-failed"; detail: string };
+
+/**
+ * Why llama.cpp could not load a model, in its own words — `unknown
+ * pre-tokenizer type: 'qwen4'` from a build older than the model — or null
+ * when it said nothing of the kind. The words come partly from the model's
+ * header, so they are capped and stripped of control characters.
+ */
+export function loadRefusal(stderr: string): string | null {
+  const said = /error loading model: (.+)$/m.exec(stderr)?.[1];
+  if (!said) return null;
+  // eslint-disable-next-line no-control-regex
+  return said.replace(/^error loading model [a-z ]+: /, "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 160) || null;
+}
+
+const FIT_TOOL_TIMEOUT_MS = 60_000;
+const FIT_TOOL_MAX_BUFFER = 4 * 1024 * 1024;
+
+/** The arguments every measurement runs with. The context length is the
+ * smallest that loads: only the weight column is read, and KV comes from
+ * shape.ts. */
+function fitToolArgs(modelPath: string, devices: string[] | "none"): string[] {
+  const placement = devices === "none" ? ["--device", "none", "--n-gpu-layers", "0"] : ["--device", devices.join(","), "--n-gpu-layers", "all"];
+  return ["-m", modelPath, "--fit-print", "on", "-c", "512", ...placement];
+}
+
+/**
+ * Ask llama.cpp's own `llama-fit-params --fit-print on` where a model's
+ * weights go, per device. It loads the model in the no-alloc pass llama.cpp's
+ * `--fit` uses, reading the header and no tensor data, so the model can be a
+ * sparse stub of a file not downloaded (weight-report.ts). The tool ships
+ * beside `llama-server` in every release archive; a build without it is
+ * `no-fit-tool`. In attach mode the sidecar runs it (infra/docker/llama-router.sh).
+ */
+export async function runFitTool(modelPath: string, ctx: FitToolContext): Promise<FitToolOutcome> {
+  if (getLlamaMode() === "attach") return runFitToolInSidecar(modelPath);
+  const rt = st.runtime;
+  if (!rt) return { ok: false, reason: "no-fit-tool", detail: "No llama.cpp build is installed." };
+  // `llama-server` → `llama-fit-params`, `.exe` kept; the fake runtime's
+  // `fake-llama-server.mjs` → `fake-llama-fit-params.mjs` the same way.
+  const bin = path.join(path.dirname(rt.bin), path.basename(rt.bin).replace("llama-server", "llama-fit-params"));
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        bin,
+        fitToolArgs(modelPath, ctx.devices),
+        { timeout: FIT_TOOL_TIMEOUT_MS, maxBuffer: FIT_TOOL_MAX_BUFFER, windowsHide: true, env: childEnv(bin, "unused"), cwd: path.dirname(bin) },
+        (err, stdout, stderr) => {
+          const e = err as (Error & { code?: unknown; killed?: boolean }) | null;
+          if (e?.code === "ENOENT") resolve({ ok: false, reason: "no-fit-tool", detail: "This llama.cpp build has no llama-fit-params." });
+          else if (e) {
+            const refusal = loadRefusal(stderr);
+            resolve(refusal ? { ok: false, reason: "cannot-load", detail: refusal } : { ok: false, reason: "measure-failed", detail: (lastLine(stderr) ?? e.message).slice(0, 300) });
+          }
+          else resolve({ ok: true, stdout });
+        },
+      );
+    } catch (err) {
+      resolve({ ok: false, reason: "no-fit-tool", detail: notRunnable(err) });
+    }
+  });
+}
+
+function lastLine(text: string): string | null {
+  return text.split("\n").map((l) => l.trim()).filter((l) => l.length > 0).at(-1) ?? null;
+}
+
+/** Where the server and the sidecar exchange measurement requests: the shared
+ * volume, beside the preset. */
+export function fitRequestDir(): string {
+  return path.join(path.dirname(presetPath()), "fit-requests");
+}
+
+/**
+ * Attach mode: the sidecar holds the build, so the request goes through the
+ * shared volume. The request names only a path relative to that volume; the
+ * sidecar builds every argument itself (devices from the preset it reads), so
+ * nothing written here becomes a flag.
+ */
+async function runFitToolInSidecar(modelPath: string): Promise<FitToolOutcome> {
+  const root = path.dirname(presetPath());
+  const rel = path.relative(root, modelPath);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) return { ok: false, reason: "measure-failed", detail: "The model is outside the shared volume." };
+  const dir = fitRequestDir();
+  await mkdir(dir, { recursive: true });
+  const id = randomBytes(8).toString("hex");
+  const req = path.join(dir, `${id}.req`);
+  const out = path.join(dir, `${id}.out`);
+  await writeFile(`${req}.tmp`, `${rel.split(path.sep).join("/")}\n`);
+  await rename(`${req}.tmp`, req);
+  const deadline = Date.now() + FIT_TOOL_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    const text = await readFile(out, "utf8").catch(() => null);
+    if (text !== null) {
+      await rm(out, { force: true }).catch(() => undefined);
+      return sidecarOutcome(text);
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  await rm(req, { force: true }).catch(() => undefined);
+  return { ok: false, reason: "measure-failed", detail: "The llama.cpp sidecar did not answer. Is it running the full image (infra/docker/llama-router.sh)?" };
+}
+
+/** The sidecar's answer: `status <n>` on the first line (the tool's exit
+ * status, or `missing` when the image has no tool), then its stdout, then —
+ * after a `--- stderr` line — what it printed there. */
+export function sidecarOutcome(text: string): FitToolOutcome {
+  const [first, ...rest] = text.split("\n");
+  const status = /^status (\S+)$/.exec(first.trim())?.[1];
+  const body = rest.join("\n");
+  const cut = body.indexOf("\n--- stderr\n");
+  const stdout = cut >= 0 ? body.slice(0, cut) : body;
+  const stderr = cut >= 0 ? body.slice(cut + "\n--- stderr\n".length) : "";
+  if (status === "missing") return { ok: false, reason: "no-fit-tool", detail: "The llama.cpp sidecar's image has no llama-fit-params." };
+  if (status === "0") return { ok: true, stdout };
+  const refusal = loadRefusal(stderr);
+  if (refusal) return { ok: false, reason: "cannot-load", detail: refusal };
+  return { ok: false, reason: "measure-failed", detail: `llama-fit-params exited with status ${status ?? "unknown"} in the sidecar.` };
 }
 
 async function waitForHealth(port: number, child: ChildProcess, timeoutMs = 30_000): Promise<boolean> {
@@ -1612,6 +1763,9 @@ async function doEnsure(opts: { restart?: boolean }): Promise<void> {
   await syncPreset();
   await reapStaleRouter();
   await spawnRouter(runtime);
+  // A new build or device set is a new measuring context: measure the
+  // downloaded models in it now rather than when a screen first asks.
+  void import("./weight-report.ts").then((m) => m.measureReadyRows()).catch(() => undefined);
 }
 
 // ── Lifecycle ───────────────────────────────────────────────────────────────
@@ -1634,6 +1788,7 @@ export async function bootLocalRuntime(log: (m: string) => void): Promise<void> 
     attachTimer = setInterval(() => { void refreshAttachHealth(); }, 15_000);
     attachTimer.unref();
     await syncPreset().catch((e: unknown) => { log(`Could not write the llama.cpp preset: ${String(e)}`); });
+    void import("./weight-report.ts").then((m) => m.measureReadyRows()).catch(() => undefined);
     return;
   }
   // Under MOCK_INFERENCE the built-in provider is served by the mock, so a
@@ -1664,6 +1819,13 @@ async function refreshAttachHealth(): Promise<void> {
     attachDevicesKnown = true;
   } catch {
     attachDevicesKnown = false;
+  }
+  try {
+    // Written by infra/docker/llama-router.sh from the sidecar's own build.
+    const text = await readFile(path.join(path.dirname(presetPath()), "router-version.txt"), "utf8");
+    attachVersion = /^version:\s*(.+)$/m.exec(text)?.[1].trim().slice(0, 80) ?? null;
+  } catch {
+    attachVersion = null;
   }
   const before = options;
   try {
@@ -1857,6 +2019,7 @@ export async function __resetRouterForTest(): Promise<void> {
   lastReloadError = null;
   attachHealthy = null;
   attachDevicesKnown = false;
+  attachVersion = null;
   fastFails = 0;
   logTail.length = 0;
   options = null;

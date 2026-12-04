@@ -535,6 +535,24 @@ export async function waitForFreshText(id: string, text: string, timeout = 30_00
 }
 
 /**
+ * Wait for an element's whole text to be exactly `text`, looking it up afresh
+ * each time: for a label whose shorter form is a prefix of a longer one ("Will
+ * fit" and "Will fit (estimate)"), where a substring match passes on either.
+ */
+export async function waitForExactText(id: string, text: string, timeout = 30_000): Promise<void> {
+  let last = '';
+  await browser.waitUntil(
+    async () => {
+      const el = $(testIdSelector(id));
+      if (!(await el.isExisting())) return false;
+      last = (await el.getText()).trim();
+      return last === text;
+    },
+    { timeout, interval: 300, timeoutMsg: `expected [${id}] to read exactly "${text}" within ${String(timeout)}ms (last: "${last}")` },
+  );
+}
+
+/**
  * `waitForFreshText`, ignoring case: for text styled `uppercase` (the model
  * picker's group headers), which `getText()` returns as rendered.
  */

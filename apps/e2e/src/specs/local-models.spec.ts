@@ -33,6 +33,7 @@ import {
   waitForGone,
   waitForTextIn,
   waitForVisible,
+  waitForExactText,
   waitForFreshText,
 } from '../helpers/selectors.ts';
 import {
@@ -263,6 +264,38 @@ describe('local models', () => {
     await typeInto('localModels.search.publisher', '');
   });
 
+  it("labels a quant by where llama.cpp puts its weights, and marks a label it could not measure as an estimate", async () => {
+    // Qwen4's layout: 30 GiB of file, 22 GiB of it an n-gram table llama.cpp
+    // reads from disk. By file size it cannot fit the 24 GB GPU.
+    const ngram = hf.repos.ngram;
+    await typeInto('localModels.search', ngram.split('/')[1] ?? '');
+    await waitForVisible(`localModels.result.${ngram}`);
+    // Never opened: its search label is the 4-bit estimate, and says so.
+    await waitForExactText(`localModels.result.fit.${ngram}`, "Won't fit at 4-bit (estimate)");
+    await tap(`localModels.result.${ngram}`);
+    await waitForVisible('localModels.details');
+    // While llama.cpp reads the header (the mock takes three seconds), the
+    // file size stands in and the label says it is an estimate…
+    await waitForExactText('localModels.quant.fit.Q4_K_M', "Won't fit (estimate, measuring…)");
+    // …then measured: the table stays off the GPU, and it fits.
+    await waitForExactText('localModels.quant.fit.Q4_K_M', 'Will fit', 30_000);
+    // A quant whose header cannot be read keeps its estimate, and the list
+    // says why once.
+    await waitForExactText('localModels.quant.fit.Q8_0', "Won't fit (estimate)", 30_000);
+    await waitForFreshText('localModels.details.estimateNote', 'measuring it failed');
+    // One the build cannot load says so on its own row, in llama.cpp's words.
+    await waitForExactText('localModels.quant.fit.Q6_K', "Won't fit (estimate)", 30_000);
+    await waitForFreshText('localModels.quant.fitNote.Q6_K', "cannot load it (unknown pre-tokenizer type: 'fake')");
+    await shot('quant-list-measured');
+    await tap('localModels.details.close');
+    await waitForGone('localModels.details', 5000);
+    // Measured now, the search result is labelled by its best quant.
+    await typeInto('localModels.search', '');
+    await typeInto('localModels.search', ngram.split('/')[1] ?? '');
+    await waitForExactText(`localModels.result.fit.${ngram}`, 'Will fit');
+    await shot('search-result-measured');
+  });
+
   it("shows a model's description, stats, and every quant labelled will / might / won't fit", async () => {
     await typeInto('localModels.search', 'tiny');
     await tap(`localModels.result.${tiny}`);
@@ -318,9 +351,12 @@ describe('local models', () => {
       await expectTextAbsent('<div');
     }
     await waitForTextIn('localModels.details.stats', '12.3k');
-    await waitForTextIn(`localModels.quant.fit.${hf.quants.download}`, 'Will fit');
-    await waitForTextIn(`localModels.quant.fit.${hf.quants.mightFit}`, 'Might fit');
-    await waitForTextIn(`localModels.quant.fit.${hf.quants.wontFit}`, "Won't fit");
+    // Exactly, so measured: an estimate reads "Will fit (estimate)". The mock's
+    // quants are one layer tensor filling the file, so llama.cpp's figure is
+    // the file's size and each keeps the band its size was chosen for.
+    await waitForExactText(`localModels.quant.fit.${hf.quants.download}`, 'Will fit');
+    await waitForExactText(`localModels.quant.fit.${hf.quants.mightFit}`, 'Might fit');
+    await waitForExactText(`localModels.quant.fit.${hf.quants.wontFit}`, "Won't fit");
     // Every quant can be brought into view, not merely rendered below a fold.
     expect(await reachable(`localModels.quant.${hf.quants.wontFit}`)).toBe(true);
     // And the list has room to be read. Reachable alone passed while the

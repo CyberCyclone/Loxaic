@@ -22,7 +22,8 @@ Dockerfiles and container entrypoints (`docker/`), the Proxmox install scripts (
 
 - The server mints `router.key` (0600) in `LLAMA_DIR`; `llama-router.sh` waits for it before starting the router with it. Without the key the router answers any browser tab.
 - Compose publishes 4002 on loopback only (`127.0.0.1:4002`); never bind it to `0.0.0.0`.
-- The script writes `--list-devices` to `router-devices.txt` and `--help` to `router-help.txt` in the shared volume; the server reads both (CPU warning, extra-option checks). Keep the file names in step with the server.
+- The script writes `--list-devices` to `router-devices.txt`, `--help` to `router-help.txt` and `--version` to `router-version.txt` in the shared volume; the server reads all three (CPU warning, extra-option checks, the weight-measurement cache key). Keep the file names in step with the server.
+- Use llama.cpp's `full-*` images: `server-*` lack `llama-fit-params`, which the `fit-requests/` loop runs. That loop takes one relative path per request and builds every argument itself (devices from the preset); never let a request supply a flag.
 - The models volume is mounted at the same path in the server and the sidecar, because the preset names model files absolutely.
 
 ## Environments (`envs/compose.yml`)

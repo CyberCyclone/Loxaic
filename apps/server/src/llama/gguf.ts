@@ -71,16 +71,34 @@ const MAX_TENSORS = 1_000_000;
  * of its own (`nextn.pre_projection.weight`, Gemma 4's `gemma4-assistant`). */
 const NEXTN_TENSOR = /^(?:blk\.\d+\.)?nextn\./;
 
+/**
+ * Where header bytes come from: a local file, or a range-fetched remote one
+ * (weight-report.ts reads a quant's header from HuggingFace before anything is
+ * downloaded). `size` is the whole file's, which every skip is bounded by.
+ */
+export interface ByteSource {
+  readonly size: number;
+  /** Reads up to `len` bytes at `pos` into `buf` at `off`; 0 at the end. */
+  read(buf: Buffer, off: number, len: number, pos: number): Promise<number>;
+}
+
+export function fileSource(fh: FileHandle, size: number): ByteSource {
+  return {
+    size,
+    read: async (buf, off, len, pos) => (await fh.read(buf, off, len, pos)).bytesRead,
+  };
+}
+
 class Reader {
   private buf = Buffer.alloc(0);
   private pos = 0;
   private filePos = 0;
   private eof = false;
+  private readonly size: number;
 
-  constructor(
-    private readonly fh: FileHandle,
-    private readonly size: number,
-  ) {}
+  constructor(private readonly src: ByteSource) {
+    this.size = src.size;
+  }
 
   /** Where the next read lands in the file. A skip that runs past the end is
    * a count that outlived the data backing it. */
@@ -91,7 +109,7 @@ class Reader {
   private async fill(n: number): Promise<void> {
     while (this.buf.length - this.pos < n && !this.eof) {
       const chunk = Buffer.alloc(Math.max(64 * 1024, n));
-      const { bytesRead } = await this.fh.read(chunk, 0, chunk.length, this.filePos);
+      const bytesRead = await this.src.read(chunk, 0, chunk.length, this.filePos);
       if (bytesRead === 0) {
         this.eof = true;
         break;
@@ -243,7 +261,7 @@ export async function readGgufFacts(file: string): Promise<GgufFacts> {
   };
   const fh = await open(file, "r");
   try {
-    const r = new Reader(fh, (await fh.stat()).size);
+    const r = new Reader(fileSource(fh, (await fh.stat()).size));
     if ((await r.u32()) !== MAGIC) throw new Error("Not a GGUF file");
     const version = await r.u32();
     if (version < 2) throw new Error("GGUF v1 is not supported");
@@ -328,44 +346,61 @@ export async function findTensor(file: string, name: string): Promise<GgufTensor
   const fh = await open(file, "r");
   try {
     const size = (await fh.stat()).size;
-    const r = new Reader(fh, size);
-    if ((await r.u32()) !== MAGIC) throw new Error("Not a GGUF file");
-    if ((await r.u32()) < 2) throw new Error("GGUF v1 is not supported");
-    const tensorCount = Number(await r.u64());
-    const kvCount = Number(await r.u64());
-    if (kvCount > MAX_KV) throw new Error("GGUF key count too large");
-    if (tensorCount > MAX_TENSORS) throw new Error("GGUF tensor count too large");
-    let alignment = 32;
-    for (let i = 0; i < kvCount; i++) {
-      const key = await r.str();
-      const type = await r.u32();
-      if (key === "general.alignment" && type === 4) {
-        const a = await r.u32();
-        if (a > 0 && a <= 1 << 20) alignment = a;
-        continue;
-      }
-      await skipValue(r, type);
-    }
-    const offsets: number[] = [];
-    let target: number | null = null;
-    for (let i = 0; i < tensorCount; i++) {
-      const tensorName = await r.str();
-      const dims = await r.u32();
-      if (dims > 8) throw new Error("GGUF tensor has too many dimensions");
-      r.skip(8 * dims + 4);
-      const offset = Number(await r.u64());
-      offsets.push(offset);
-      if (tensorName === name) target = offset;
-    }
-    if (target === null) return null;
-    const dataStart = Math.ceil(r.offset() / alignment) * alignment;
-    const next = offsets.filter((o) => o > target).reduce((a, b) => Math.min(a, b), Infinity);
-    const end = Number.isFinite(next) ? next : size - dataStart;
+    const span = await readHeaderSpan(fileSource(fh, size));
+    const target = span.tensors.find((t) => t.name === name)?.offset;
+    if (target === undefined) return null;
+    const next = span.tensors.map((t) => t.offset).filter((o) => o > target).reduce((a, b) => Math.min(a, b), Infinity);
+    const end = Number.isFinite(next) ? next : size - span.dataStart;
     const bytes = end - target;
-    return bytes > 0 && dataStart + end <= size ? { name, bytes } : null;
+    return bytes > 0 && span.dataStart + end <= size ? { name, bytes } : null;
   } finally {
     await fh.close();
   }
+}
+
+export interface HeaderSpan {
+  /** Where tensor data begins: everything before it is the header. */
+  dataStart: number;
+  /** Each tensor's name and its offset from `dataStart`, in file order. */
+  tensors: { name: string; offset: number }[];
+}
+
+/**
+ * The extent of a GGUF header and its tensor list. Every key is skipped (the
+ * tensor infos follow the last), then the info list is walked, bounded like
+ * the MTP walk; the data starts at the next multiple of the file's alignment.
+ * Throws on anything malformed, and on a header that runs past the file
+ * (every skip is bounded by `src.size`). `dataStart` may still be past the end
+ * of a file with no data, which a caller that needs the data checks.
+ */
+export async function readHeaderSpan(src: ByteSource): Promise<HeaderSpan> {
+  const r = new Reader(src);
+  if ((await r.u32()) !== MAGIC) throw new Error("Not a GGUF file");
+  if ((await r.u32()) < 2) throw new Error("GGUF v1 is not supported");
+  const tensorCount = Number(await r.u64());
+  const kvCount = Number(await r.u64());
+  if (kvCount > MAX_KV) throw new Error("GGUF key count too large");
+  if (tensorCount > MAX_TENSORS) throw new Error("GGUF tensor count too large");
+  let alignment = 32;
+  for (let i = 0; i < kvCount; i++) {
+    const key = await r.str();
+    const type = await r.u32();
+    if (key === "general.alignment" && type === 4) {
+      const a = await r.u32();
+      if (a > 0 && a <= 1 << 20) alignment = a;
+      continue;
+    }
+    await skipValue(r, type);
+  }
+  const tensors: { name: string; offset: number }[] = [];
+  for (let i = 0; i < tensorCount; i++) {
+    const tensorName = await r.str();
+    const dims = await r.u32();
+    if (dims > 8) throw new Error("GGUF tensor has too many dimensions");
+    r.skip(8 * dims + 4);
+    tensors.push({ name: tensorName, offset: Number(await r.u64()) });
+  }
+  return { dataStart: Math.ceil(r.offset() / alignment) * alignment, tensors };
 }
 
 /** Whether one GGUF file (a part of a split model) holds a nextn tensor. Every
@@ -373,7 +408,7 @@ export async function findTensor(file: string, name: string): Promise<GgufTensor
 export async function hasNextnTensor(file: string): Promise<boolean> {
   const fh = await open(file, "r");
   try {
-    const r = new Reader(fh, (await fh.stat()).size);
+    const r = new Reader(fileSource(fh, (await fh.stat()).size));
     if ((await r.u32()) !== MAGIC) throw new Error("Not a GGUF file");
     if ((await r.u32()) < 2) throw new Error("GGUF v1 is not supported");
     const tensorCount = Number(await r.u64());

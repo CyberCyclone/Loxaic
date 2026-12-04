@@ -21,6 +21,61 @@ BIN="${LLAMA_SERVER_BIN:-/app/llama-server}"
 
 "$BIN" --list-devices > "$DIR/router-devices.txt" 2>&1 || true
 "$BIN" --help > "$DIR/router-help.txt" 2>&1 || true
+# The build's version keys the server's cache of weight measurements.
+"$BIN" --version > "$DIR/router-version.txt" 2>&1 || true
+
+# Weight measurements (apps/server/src/llama/weight-report.ts): the server asks
+# where a model's weights would go, and only this container has llama.cpp. It
+# drops `<id>.req` in fit-requests/, holding one path relative to $DIR — a
+# downloaded model, or a header-only stub of one not downloaded — and this
+# loop answers `<id>.out`: `status <exit code>` (or `missing`, `invalid`),
+# llama-fit-params' stdout, then `--- stderr` and its last lines. Every
+# argument is built here; the request supplies one path and nothing else, and
+# the devices come from the preset the server wrote. Needs the `full-*` image:
+# the `server-*` ones carry llama-server alone.
+FIT="${LLAMA_FIT_BIN:-$(dirname "$BIN")/$(basename "$BIN" | sed 's/llama-server/llama-fit-params/')}"
+REQS="$DIR/fit-requests"
+
+# `if`, not `&&`: under `set -e` a false test ending a group ends the loop.
+answer() {
+  {
+    printf 'status %s\n' "$2"
+    if [ -n "${3:-}" ]; then cat "$3"; fi
+    if [ -n "${4:-}" ]; then
+      printf '\n--- stderr\n'
+      tail -n 50 "$4"
+    fi
+  } > "$1.out.tmp"
+  mv "$1.out.tmp" "$1.out"
+}
+
+measure_loop() {
+  mkdir -p "$REQS"
+  while :; do
+    for req in "$REQS"/*.req; do
+      [ -e "$req" ] || continue
+      id="${req%.req}"
+      rel="$(head -n 1 "$req")"
+      rm -f "$req"
+      case "$rel" in
+        "" | /* | .. | ../* | */.. | */../* | *[!A-Za-z0-9._/@+=,-]*) answer "$id" invalid; continue ;;
+      esac
+      if [ ! -x "$FIT" ]; then answer "$id" missing; continue; fi
+      dev="$(sed -n 's/^device = //p' "$PRESET" | head -n 1)"
+      if [ "$dev" = "none" ]; then
+        set -- --device none --n-gpu-layers 0
+      elif [ -n "$dev" ]; then
+        set -- --device "$dev" --n-gpu-layers all
+      else
+        set -- --n-gpu-layers all
+      fi
+      if "$FIT" -m "$DIR/$rel" --fit-print on -c 512 "$@" > "$id.stdout" 2> "$id.stderr"; then st=0; else st=$?; fi
+      answer "$id" "$st" "$id.stdout" "$id.stderr"
+      rm -f "$id.stdout" "$id.stderr"
+    done
+    sleep 1
+  done
+}
 
 # The router never runs unauthenticated: llama.cpp allows every CORS origin,
 # so without a key any page in the operator's browser could unload models or
@@ -34,6 +89,8 @@ if [ -z "${LLAMA_API_KEY:-}" ]; then
   LLAMA_API_KEY="$(tr -d '[:space:]' < "$KEYFILE")"
   export LLAMA_API_KEY
 fi
+
+measure_loop &
 
 # Keep `--models-max 0`: Loxaic does all unloading (apps/server/src/llama/room.ts),
 # so llama.cpp must never evict a model by count.

@@ -5,7 +5,7 @@
 # one when ROCm is what the host is built around.
 services:
   inference:
-    image: ghcr.io/ggml-org/llama.cpp:server-rocm
+    image: ghcr.io/ggml-org/llama.cpp:full-rocm
     devices:
       - /dev/kfd:/dev/kfd
       - /dev/dri:/dev/dri

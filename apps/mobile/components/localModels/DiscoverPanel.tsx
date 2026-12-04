@@ -168,7 +168,14 @@ function ResultRow({ result, onOpen }: { result: HfSearchResult; onOpen: () => v
             {result.architecture ? ` · ${result.architecture}` : ''}
           </Text>
         </VStack>
-        <FitBadge label={result.fit} testID={`localModels.result.fit.${result.repo}`} suffix={result.fit === 'unknown' ? undefined : 'at 4-bit'} />
+        <FitBadge
+          label={result.fit}
+          testID={`localModels.result.fit.${result.repo}`}
+          // A measured label is the repo's best quant, so it needs no "at
+          // 4-bit"; the estimate is for a typical 4-bit quant, and says so.
+          suffix={result.fit === 'unknown' || result.fitBasis === 'measured' ? undefined : 'at 4-bit'}
+          estimate={result.fitBasis !== 'measured'}
+        />
       </HStack>
       <HStack space="md" className="mt-2 flex-wrap items-center">
         <HStack space="xs" className="items-center">

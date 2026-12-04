@@ -34,6 +34,7 @@ import {
   configFromDraft,
   describeFit,
   draftFromConfig,
+  isEstimate,
   parseNumericInput,
   setDraft,
   specMax,
@@ -277,7 +278,7 @@ export function ModelSettingsModal({ model, live, specs, hostMemory, onClose, on
         <ModalBody scrollEnabled keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
           <VStack space="lg">
             <HStack testID="localModels.settingsSheet.estimate" space="sm" className="items-center rounded-md bg-muted/50 p-2">
-              {fit && <FitBadge label={fit.label} testID="localModels.settingsSheet.fit" />}
+              {fit && <FitBadge label={fit.label} estimate={isEstimate(fit)} pending={fit.pending} testID="localModels.settingsSheet.fit" />}
               <Text size="xs" className="min-w-0 flex-1 text-muted-foreground">
                 {fit ? describeFit(fit) : 'Estimating…'}
               </Text>

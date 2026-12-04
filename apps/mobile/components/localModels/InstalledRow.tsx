@@ -10,7 +10,7 @@ import { Icon } from '@/components/ui/icon';
 import { Switch } from '@/components/ui/switch';
 import { FitBadge } from './FitBadge';
 import { PlacementBar } from './PlacementBar';
-import { etaSeconds, formatBytes, formatEta, LOAD_STATE_TEXT, modelLoadState, progressPercent, unloadBlockedReason } from '@/lib/localModels';
+import { etaSeconds, formatBytes, formatEta, isEstimate, LOAD_STATE_TEXT, modelLoadState, progressPercent, unloadBlockedReason } from '@/lib/localModels';
 import { mtpBadge } from '@/lib/mtp';
 import { useServerReachable } from '@/lib/connection';
 import { TRUNCATE_TEXT } from '@/lib/truncate';
@@ -92,7 +92,7 @@ export function InstalledRow({ model, audience, onToggle, onPin, onLoad, onUnloa
       </HStack>
 
       <HStack space="xs" className="mt-2 flex-wrap items-center">
-        <FitBadge label={model.fit.label} testID={`localModels.fit.${model.id}`} />
+        <FitBadge label={model.fit.label} estimate={isEstimate(model.fit)} pending={model.fit.pending} testID={`localModels.fit.${model.id}`} />
         {model.hasVision && (
           <HStack space="xs" className="items-center rounded-full bg-muted px-2 py-0.5">
             <Icon as={Eye} size="2xs" className="text-muted-foreground" />

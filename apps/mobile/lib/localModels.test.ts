@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import type { LoadSettingSpec, LocalRuntimeView } from '@loxaic/api-client';
+import type { FitEstimate, LoadSettingSpec, LocalRuntimeView } from '@loxaic/api-client';
 import {
   configFromDraft,
   cpuWarning,
   describeFit,
+  detailsPollMs,
   draftFactor,
   draftFromConfig,
   etaSeconds,
+  fitBadgeText,
   gpuJobLimitWarning,
+  isEstimate,
+  listEstimateNote,
   parseNumericInput,
   pollIntervalMs,
   progressPercent,
@@ -17,6 +21,7 @@ import {
   standardCtx,
   stageErrors,
   suggestStages,
+  weightsNote,
 } from './localModels';
 
 const rt = (over: Partial<LocalRuntimeView>): LocalRuntimeView => ({
@@ -165,6 +170,7 @@ describe('describing a fit', () => {
       requiredBytes: 20 * GB,
       availableBytes: 34 * GB,
       target: 'gpu',
+      weightsBasis: 'measured',
       breakdown: { freeBytes: 34 * GB, reclaimableBytes: 0, pinnedBytes: 0, otherBytes: 26 * GB, totalBytes: 60 * GB, deviceCount: 2 },
     });
     expect(text).toBe('Needs about 20.0 GB of 34.0 GB available on 2 GPUs (60.0 GB in all). Other programs are using 26.0 GB.');
@@ -176,6 +182,7 @@ describe('describing a fit', () => {
       requiredBytes: 20 * GB,
       availableBytes: 22 * GB,
       target: 'gpu',
+      weightsBasis: 'measured',
       breakdown: { freeBytes: 10 * GB, reclaimableBytes: 12 * GB, pinnedBytes: 8 * GB, otherBytes: 0, totalBytes: 30 * GB, deviceCount: 1 },
     });
     expect(text).toContain('available on the GPU');
@@ -185,10 +192,61 @@ describe('describing a fit', () => {
   });
 
   it('falls back to a plain sentence without a breakdown', () => {
-    expect(describeFit({ label: 'will-fit', requiredBytes: GB, availableBytes: 8 * GB, target: 'cpu' })).toBe(
+    expect(describeFit({ label: 'will-fit', requiredBytes: GB, availableBytes: 8 * GB, target: 'cpu', weightsBasis: 'measured' })).toBe(
       'Needs about 1.0 GB of 8.0 GB RAM.',
     );
     expect(describeFit({ label: 'unknown', requiredBytes: GB, availableBytes: null, target: 'gpu' })).toBe('Needs about 1.0 GB');
+  });
+});
+
+describe('estimates and measurements', () => {
+  const GB = 1024 ** 3;
+  const fit = (extra: Partial<FitEstimate>): FitEstimate => ({ label: 'wont-fit', requiredBytes: 40 * GB, availableBytes: 27 * GB, target: 'gpu', ...extra });
+
+  it('marks a label worked out from the file size, and says when it is being measured', () => {
+    expect(fitBadgeText('wont-fit', { estimate: true })).toBe("Won't fit (estimate)");
+    expect(fitBadgeText('wont-fit', { estimate: true, pending: true })).toBe("Won't fit (estimate, measuring…)");
+    expect(fitBadgeText('will-fit', { estimate: false, pending: true })).toBe('Will fit');
+    expect(fitBadgeText('might-fit', { suffix: 'at 4-bit', estimate: true })).toBe('Might fit at 4-bit (estimate)');
+    expect(fitBadgeText('will-fit')).toBe('Will fit');
+    // "Fit unknown" has no figure behind it to call an estimate.
+    expect(fitBadgeText('unknown', { estimate: true })).toBe('Fit unknown');
+  });
+
+  it('takes a label from an older server, which sends no basis, as an estimate', () => {
+    expect(isEstimate(fit({}))).toBe(true);
+    expect(isEstimate(fit({ weightsBasis: 'estimate' }))).toBe(true);
+    expect(isEstimate(fit({ weightsBasis: 'measured' }))).toBe(false);
+  });
+
+  it('says why a label is an estimate, and nothing when it was measured', () => {
+    expect(weightsNote(fit({ weightsBasis: 'measured' }))).toBeNull();
+    expect(weightsNote(fit({ weightsBasis: 'estimate', pending: true }))).toBe('Estimated from the file size while llama.cpp works out where its weights go.');
+    expect(weightsNote(fit({ weightsBasis: 'estimate', weightsReason: 'cannot-load', weightsDetail: "unknown pre-tokenizer type: 'qwen4'" }))).toBe(
+      "Estimated from the file size: this llama.cpp build cannot load it (unknown pre-tokenizer type: 'qwen4'). A newer build may.",
+    );
+    expect(weightsNote(fit({ weightsBasis: 'estimate', weightsReason: 'no-runtime' }))).toMatch(/not running here yet/);
+    expect(weightsNote(fit({}))).toBe('Estimated from the file size.');
+    expect(describeFit(fit({ weightsBasis: 'estimate', weightsReason: 'no-sparse-files' }))).toBe(
+      'Needs about 40.0 GB of 27.0 GB GPU memory. Estimated from the file size: this disk cannot hold the header-only stand-in files used to measure it.',
+    );
+  });
+
+  it('says once over the list why its labels are estimates, when the reason is the machine\'s', () => {
+    const q = (f: Partial<FitEstimate>) => ({ fit: fit(f) });
+    expect(listEstimateNote([q({ weightsBasis: 'measured' }), q({ weightsBasis: 'estimate', weightsReason: 'no-runtime' })])).toBe(
+      'Labels marked (estimate) are estimated from the file size: llama.cpp is not running here yet to measure it.',
+    );
+    // A model's own reason is said on its row; a quant being measured says nothing yet.
+    expect(listEstimateNote([q({ weightsBasis: 'estimate', weightsReason: 'cannot-load' }), q({ weightsBasis: 'estimate', pending: true })])).toBeNull();
+    expect(listEstimateNote([q({ weightsBasis: 'measured' })])).toBeNull();
+    expect(listEstimateNote(undefined)).toBeNull();
+  });
+
+  it('asks again only while a quant is being measured', () => {
+    expect(detailsPollMs([{ fit: { pending: true } }, { fit: {} }])).toBe(1500);
+    expect(detailsPollMs([{ fit: {} }, { fit: { pending: false } }])).toBeNull();
+    expect(detailsPollMs(null)).toBeNull();
   });
 });
 

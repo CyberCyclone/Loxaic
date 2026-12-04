@@ -1,5 +1,6 @@
 import type { LoadSettings } from "./load-settings.ts";
 import type { MemoryBreakdown } from "./memory.ts";
+import type { WeightReason } from "./weight-report.ts";
 import { CACHE_BYTES, DEFAULT_DRAFT_MAX, DEFAULT_SLOTS, DEFAULT_UBATCH, mtpCost, mtpKvBytes, shapeCost, type ModelShape } from "./shape.ts";
 
 /**
@@ -35,6 +36,16 @@ export interface FitEstimate {
   /** `shape` when priced from the model's own attention layout, `rough` when
    * the file did not describe it (search results, older downloads). */
   basis?: "shape" | "rough";
+  /** `measured` when llama.cpp said where the weights go (weight-report.ts),
+   * `estimate` when the whole file size stood in for them — an upper bound,
+   * since llama.cpp may keep tensors off the GPU. Absent from an older server. */
+  weightsBasis?: "measured" | "estimate";
+  /** A measurement is under way; the estimate stands until it lands. */
+  pending?: boolean;
+  /** Why the weights could not be measured, when they could not. */
+  weightsReason?: WeightReason;
+  /** For `cannot-load`, llama.cpp's own words. */
+  weightsDetail?: string;
 }
 
 export interface FitInput {

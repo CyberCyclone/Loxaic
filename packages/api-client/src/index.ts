@@ -481,7 +481,20 @@ export interface FitEstimate {
   /** `shape` when priced from the model's own attention layout, `rough` when
    * its file did not describe one. */
   basis?: "shape" | "rough";
+  /** `measured` when llama.cpp said where the weights go; `estimate` when the
+   * whole file size stood in for them. Absent from an older server, whose
+   * labels were all estimates. */
+  weightsBasis?: "measured" | "estimate";
+  /** A measurement is under way; ask again for the measured label. */
+  pending?: boolean;
+  /** Why the weights could not be measured, when they could not. */
+  weightsReason?: WeightsReason;
+  /** For `cannot-load`: llama.cpp's own words, from the model's header in
+   * part. Render as text. */
+  weightsDetail?: string;
 }
+
+export type WeightsReason = "no-runtime" | "no-fit-tool" | "cannot-load" | "no-sparse-files" | "header-too-large" | "measure-failed";
 
 export interface MemoryBreakdown {
   /** Free on the GPUs in use, measured now. */
@@ -870,8 +883,11 @@ export interface HfModelSummary {
 }
 
 export interface HfSearchResult extends HfModelSummary {
-  /** For a typical 4-bit quant of a model this size. */
+  /** The best of its quants llama.cpp has measured (`fitBasis: "measured"`),
+   * or an estimate for a typical 4-bit quant of a model this size. */
   fit: FitLabel;
+  /** Absent from an older server, whose label was always the estimate. */
+  fitBasis?: "measured" | "estimate";
   /** Quants of this repo already in the download list. */
   downloaded: string[];
 }

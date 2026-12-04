@@ -39,7 +39,10 @@ const CHAT_TEMPLATE = [
  * marks a head that borrows the main model's tensors. `drafter` is a head
  * that is a small model of its own, with top-level `nextn.` projections
  * (Gemma 4's `gemma4-assistant` layout). */
-function buildGguf(padTo: number, opts: { arch?: string; mtp?: boolean; shared?: boolean; table?: boolean; drafter?: boolean } = {}): Buffer {
+function buildGguf(
+  padTo: number,
+  opts: { arch?: string; mtp?: boolean; shared?: boolean; table?: boolean; drafter?: boolean; tensors?: [string, number][] } = {},
+): Buffer {
   const arch = opts.arch ?? 'llama';
   const u32 = (n: number) => {
     const b = Buffer.alloc(4);
@@ -67,13 +70,16 @@ function buildGguf(padTo: number, opts: { arch?: string; mtp?: boolean; shared?:
   // server sizes it from the gap to the next tensor's data, so it sits between
   // two others with that much padding behind it.
   const TABLE = 2 * 1024 * 1024;
-  const tensors: [string, number][] = opts.drafter
+  // A plain model is one layer tensor filling the file, so llama.cpp's weight
+  // figure (the fake `llama-fit-params`, which puts `blk.*` on the GPU) is the
+  // file's size and each quant keeps the fit band its size was chosen for.
+  const tensors: [string, number][] = opts.tensors ?? (opts.drafter
     ? [['token_embd.weight', 0], ['blk.0.attn_q.weight', 0], ['output_norm.weight', 0], ['nextn.post_projection.weight', 0], ['nextn.pre_projection.weight', 0]]
     : opts.mtp
     ? [['token_embd.weight', 0], ['blk.22.nextn.eh_proj.weight', 0], ['blk.22.nextn.enorm.weight', 0]]
     : opts.table
       ? [['token_embd.weight', 0], ['per_layer_token_embd.weight', 4096], ['output.weight', 4096 + TABLE]]
-      : [];
+      : [['blk.0.ffn_up.weight', 0]]);
   const out = Buffer.concat([
     Buffer.from('GGUF', 'ascii'),
     u32(3),
@@ -110,6 +116,12 @@ export interface MockHfRepos {
    * model file named "LostAtLoad"), as a fresh child after an amdgpu reset
    * can, and loads it the next time. */
   lostAtLoad: string;
+  /** Qwen4's layout, headers only: its Q4_K_M is a 30 GiB file of which 22
+   * GiB is an n-gram table llama.cpp keeps off the GPU — "Won't fit" by file
+   * size, "Will fit" measured. Its Q8_0 has no header to read, so it stays an
+   * estimate. Opened by one spec only, so its search label is an estimate
+   * until that spec opens it. */
+  ngram: string;
 }
 
 export interface MockHf {
@@ -158,6 +170,7 @@ export async function startMockHf(): Promise<MockHf> {
     mtpCrashy: `e2e-org/Crashy-${run}-GGUF`,
     table: `e2e-org/Tabled-${run}-GGUF`,
     lostAtLoad: `e2e-org/LostAtLoad-${run}-GGUF`,
+    ngram: `e2e-org/Ngram-${run}-GGUF`,
   };
   const sha = createHash('sha1').update(run).digest('hex');
   // 12 MB served at ~1.5 MB/s: about eight seconds, long enough to see
@@ -188,7 +201,19 @@ export async function startMockHf(): Promise<MockHf> {
     drafter: 'MTP/mtp-Sidecar-Drafter-BF16.gguf',
   };
 
-  interface File { path: string; size: number; sha: string; body?: Buffer }
+  // Qwen4 in miniature: a 256 MiB embedding, a 22 GiB n-gram table and 8 GiB
+  // of layers, back to back after the header. Only the header exists; the
+  // rest reads as zeros and is never downloaded.
+  const ngramHeader = buildGguf(0, {
+    arch: 'qwen4exp',
+    tensors: [['token_embd.weight', 0], ['per_layer_token_embd.weight', 256 * 1024 * 1024], ['blk.0.ffn_up.weight', 256 * 1024 * 1024 + 22 * GiB]],
+  });
+  const ngramSize = Math.ceil(ngramHeader.length / 32) * 32 + 256 * 1024 * 1024 + 30 * GiB;
+  // A quant with no body still has a header to read: what llama.cpp is asked
+  // about before anything is downloaded. Its one tensor fills the declared size.
+  const plainHeader = buildGguf(0);
+
+  interface File { path: string; size: number; sha: string; body?: Buffer; header?: Buffer }
   const tree: Record<string, File[]> = {
     [repos.tiny]: [
       // Unsloth's naming, deliberately: the real router rewrites a "UD-" quant
@@ -196,12 +221,12 @@ export async function startMockHf(): Promise<MockHf> {
       // unusable because every quant here was already in the router's form.
       { path: 'Tiny-UD-Q4_K_XL.gguf', size: tinyBody.length, sha: tinySha, body: tinyBody },
       { path: 'Tiny-Q5_K_M.gguf', size: cancelBody.length, sha: cancelSha, body: cancelBody },
-      { path: 'Tiny-Q8_0.gguf', size: Math.round(21 * GiB), sha: 'c'.repeat(64) },
-      { path: 'Tiny-F16.gguf', size: 40 * GiB, sha: 'd'.repeat(64) },
+      { path: 'Tiny-Q8_0.gguf', size: Math.round(21 * GiB), sha: 'c'.repeat(64), header: plainHeader },
+      { path: 'Tiny-F16.gguf', size: 40 * GiB, sha: 'd'.repeat(64), header: plainHeader },
     ],
-    [repos.huge]: [{ path: 'Huge-Q4_K_M.gguf', size: 120 * GiB, sha: 'e'.repeat(64) }],
+    [repos.huge]: [{ path: 'Huge-Q4_K_M.gguf', size: 120 * GiB, sha: 'e'.repeat(64), header: plainHeader }],
     [repos.vision]: [
-      { path: 'Vision-Q4_K_M.gguf', size: 3 * GiB, sha: 'f'.repeat(64) },
+      { path: 'Vision-Q4_K_M.gguf', size: 3 * GiB, sha: 'f'.repeat(64), header: plainHeader },
       { path: 'mmproj-F16.gguf', size: 600 * 1024 * 1024, sha: 'a'.repeat(64) },
     ],
     [repos.mtpEmbedded]: [{ path: 'Drafty-Q4_K_M.gguf', size: draftyBody.length, sha: hash(draftyBody), body: draftyBody }],
@@ -209,8 +234,8 @@ export async function startMockHf(): Promise<MockHf> {
       { path: 'Sidecar-Q4_K_M.gguf', size: sidecarBody.length, sha: hash(sidecarBody), body: sidecarBody },
       // A split quant beside the heads: `MTP/mtp-…-Q8_0.gguf` once joined it
       // as quant "Q8_0" and made it vanish from the list.
-      { path: 'Q8_0/Sidecar-Q8_0-00001-of-00002.gguf', size: 2 * GiB, sha: 'b'.repeat(64) },
-      { path: 'Q8_0/Sidecar-Q8_0-00002-of-00002.gguf', size: GiB, sha: 'b'.repeat(64) },
+      { path: 'Q8_0/Sidecar-Q8_0-00001-of-00002.gguf', size: 2 * GiB, sha: 'b'.repeat(64), header: plainHeader },
+      { path: 'Q8_0/Sidecar-Q8_0-00002-of-00002.gguf', size: GiB, sha: 'b'.repeat(64), header: plainHeader },
       { path: mtpHeads.good, size: headBody.length, sha: hash(headBody), body: headBody },
       { path: mtpHeads.shared, size: 3 * 1024 * 1024, sha: 'c'.repeat(64) },
       { path: mtpHeads.otherArch, size: otherArchHead.length, sha: hash(otherArchHead), body: otherArchHead },
@@ -219,6 +244,13 @@ export async function startMockHf(): Promise<MockHf> {
     [repos.mtpCrashy]: [{ path: 'Crashy-Q4_K_M.gguf', size: crashyBody.length, sha: hash(crashyBody), body: crashyBody }],
     [repos.table]: [{ path: 'Table-Splitty-Q4_K_M.gguf', size: tableBody.length, sha: hash(tableBody), body: tableBody }],
     [repos.lostAtLoad]: [{ path: 'LostAtLoad-Q4_K_M.gguf', size: lostAtLoadBody.length, sha: hash(lostAtLoadBody), body: lostAtLoadBody }],
+    [repos.ngram]: [
+      { path: 'Ngram-Q4_K_M.gguf', size: ngramSize, sha: '1'.repeat(64), header: ngramHeader },
+      { path: 'Ngram-Q8_0.gguf', size: 40 * GiB, sha: '2'.repeat(64) },
+      // A file the fake `llama-fit-params` cannot load (named "Unloadable"):
+      // Qwen4 under a llama.cpp build older than it.
+      { path: 'Ngram-Unloadable-Q6_K.gguf', size: ngramSize, sha: '3'.repeat(64), header: ngramHeader },
+    ],
   };
   const summaries = [
     {
@@ -255,6 +287,10 @@ export async function startMockHf(): Promise<MockHf> {
     {
       id: repos.lostAtLoad, author: 'e2e-org', downloads: 80, likes: 1, pipeline_tag: 'text-generation',
       cardData: { license: 'apache-2.0' }, gguf: { total: 1_000_000_000, architecture: 'llama', context_length: 32768 },
+    },
+    {
+      id: repos.ngram, author: 'e2e-org', downloads: 70, likes: 1, pipeline_tag: 'image-text-to-text',
+      cardData: { license: 'apache-2.0' }, gguf: { total: 56_000_000_000, architecture: 'qwen4exp', context_length: 1048576 },
     },
     // Not a chat model: the server must drop it from results.
     { id: `e2e-org/Image-${run}-GGUF`, author: 'e2e-org', pipeline_tag: 'text-to-image' },
@@ -329,6 +365,28 @@ export async function startMockHf(): Promise<MockHf> {
         return;
       }
       const f = (tree[repo] ?? []).find((x) => x.path === decodeURIComponent(file));
+      // A closed range is a header read (the server measuring a quant before
+      // it is downloaded): answered at once, from the body, or from the
+      // header with zeros after it, and only as much as was asked for.
+      const closed = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? '');
+      const head = f?.body ?? f?.header;
+      if (closed && f && head) {
+        const answer = () => {
+          if (res.destroyed) return;
+          const from = Number(closed[1]);
+          const to = Math.min(Number(closed[2]), f.size - 1);
+          const out = Buffer.alloc(Math.max(0, to - from + 1));
+          if (from < head.length) head.copy(out, 0, from, Math.min(head.length, to + 1));
+          res.writeHead(206, { 'content-range': `bytes ${String(from)}-${String(to)}/${String(f.size)}`, 'content-length': String(out.length) });
+          res.end(out);
+        };
+        // The n-gram repo's headers take three seconds, as a large header
+        // from real HuggingFace can: long enough to see a label marked as an
+        // estimate while llama.cpp measures, before the measured one lands.
+        if (repo === repos.ngram) setTimeout(answer, 3000);
+        else answer();
+        return;
+      }
       if (!f?.body) {
         send(404, { error: 'not found' });
         return;

@@ -11,6 +11,11 @@ Fixtures for server tests and the e2e lane: the fake llama.cpp router (`fake-lla
 - `--help` comes from `PRESET_KEYS` plus `keep`/`metrics`/`cont-batching`; a non-integer `keep` fails the load. `parseHelp` is held to `llama-help-b11342.txt` (real output); do not edit that file.
 - Slots imitate a hybrid model (b11457): a slot ending in a generated reply is reused up to its prompt only while live, never after a restore. Never let a restored slot match a request that does not extend it exactly; that is what proves the warm-up before a save.
 
+## Fake fit tool (`fake-llama-fit-params.mjs`)
+
+- Found beside the fake router by renaming `llama-server` in its file name, as router.ts finds the real one. It reads the GGUF it is given and refuses a tensor outside its file, as llama.cpp does; keep that check, it is what proves stubs are grown to size.
+- `blk.*`/`output*` go on the `--device` list, everything else on `Host`. `LOXAIC_FAKE_FIT=fail|cannot-load`, or a model file named `Unloadable`, makes it fail.
+
 ## Triggers by file name and prompt
 
 - Model files named `Crashy` (fails with MTP on), `Table` (2 MiB lookup table), `Splitty` (17 graph splits on automatic GPU layers), `LostAtLoad` (device lost on first load).
@@ -28,4 +33,4 @@ Fixtures for server tests and the e2e lane: the fake llama.cpp router (`fake-lla
 - `LOXAIC_FAKE_RELOAD_FAIL` / `LOXAIC_FAKE_UNLOAD_STUCK`: while the named file exists, reloads are refused / unloads never take.
 - `LOXAIC_FAKE_LOAD_MS`: make a load take time.
 - `LOXAIC_FAKE_RESTORE_MS`: a slot restore reads over that long (and its save reports it as its time). `LOXAIC_FAKE_SAVE_MS`: a save takes that long. `LOXAIC_FAKE_SLOT_FAIL=save|restore|drift`: that slot action fails, or a save reports a different size (another request took the slot). A warm-up whose last user message says "fail my warm-up" is refused.
-- Server side: `LOXAIC_SLOT_FREE_FILE` names a file whose number, while it exists, is the free disk saved prompt caches see; `LLAMA_DISCARD_WAIT_MS` shortens discard waits; `LOXAIC_AMDGPU_PARAMS_DIR` (plus a `modinfo` file) stands in for sysfs; `LOXAIC_TEST_HTTP_BUILDS=1` allows loopback http builds.
+- Server side: `LOXAIC_TEST_NO_SPARSE=1` makes the sparse-file probe fail (weight-report.ts). `LOXAIC_SLOT_FREE_FILE` names a file whose number, while it exists, is the free disk saved prompt caches see; `LLAMA_DISCARD_WAIT_MS` shortens discard waits; `LOXAIC_AMDGPU_PARAMS_DIR` (plus a `modinfo` file) stands in for sysfs; `LOXAIC_TEST_HTTP_BUILDS=1` allows loopback http builds.
