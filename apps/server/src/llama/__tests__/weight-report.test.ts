@@ -99,6 +99,8 @@ let hf: Server;
 const reads = new Map<string, number>();
 /** Answer 200 with the whole file instead of the range asked for. */
 let ignoreRange = false;
+/** Hold every ranged read this long. */
+let readDelayMs = 0;
 
 function target(r: string, p: string[], quant: string, local = false): MeasureTarget {
   return { repo: r, revision: REV, quant, files: p.map((f) => ({ path: f, size: files[r]?.[f]?.size ?? 0 })), local };
@@ -162,8 +164,10 @@ beforeAll(async () => {
     }
     const start = Number(m[1]);
     const end = Math.min(Number(m[2]), file.size - 1);
-    res.writeHead(206, { "content-range": `bytes ${String(start)}-${String(end)}/${String(file.size)}` });
-    res.end(bytesAt(start, end));
+    setTimeout(() => {
+      res.writeHead(206, { "content-range": `bytes ${String(start)}-${String(end)}/${String(file.size)}` });
+      res.end(bytesAt(start, end));
+    }, readDelayMs);
   });
   await new Promise<void>((r) => hf.listen(0, "127.0.0.1", r));
   const addr = hf.address();
@@ -199,6 +203,7 @@ beforeEach(() => {
   rmSync(fitCachePath(), { force: true });
   reads.clear();
   ignoreRange = false;
+  readDelayMs = 0;
   invalidateLocalModelCache();
 });
 
@@ -280,6 +285,41 @@ describe("measuring a quant nobody has downloaded", () => {
     expect(ctx).not.toBeNull();
     if (ctx) expect(weightStatus(t, { ...ctx, devices: ["FAKE0", "FAKE1"] }).report).toBeNull();
     if (ctx) expect(weightStatus(t, { ...ctx, key: "another-build" }).report).toBeNull();
+  });
+
+  it("files nothing under a build or device set that changed while it waited or ran", async () => {
+    readDelayMs = 300;
+    const quants = [
+      target(repo, ["Tabled-Q4_K_M.gguf"], "Q4_K_M"),
+      target(repo, ["UD-Q4_K_XL/Tabled-UD-Q4_K_XL-00001-of-00002.gguf", "UD-Q4_K_XL/Tabled-UD-Q4_K_XL-00002-of-00002.gguf"], "UD-Q4_K_XL"),
+      target(repo, ["Tabled-F16.gguf"], "F16"),
+    ];
+    const before = fitToolContext();
+    // Two run at once; the third waits its turn.
+    const jobs = quants.map((q) => measureWeights(q));
+    // Another device set while they read: the router restarts on it.
+    vi.stubEnv("LOXAIC_FAKE_DEVICES", `${DEVICES};FAKE1: Fake GPU (4096 MiB, 4096 MiB free)`);
+    try {
+      await __resetRouterForTest();
+      __setHardwareForTest(HW_GPU);
+      await ensureRuntime();
+      expect(fitToolContext()?.devices).toEqual(["FAKE0", "FAKE1"]);
+      for (const status of await Promise.all(jobs)) expect(status).toEqual({ report: null, pending: false, reason: null });
+      for (const q of quants) {
+        if (before) expect(weightStatus(q, before).report).toBeNull();
+        expect(weightStatus(q).report).toBeNull();
+      }
+      // The one that waited never read a byte for the old context.
+      expect(reads.get(`${repo}/Tabled-F16.gguf`)).toBeUndefined();
+      // Asked again in the new context, it measures there.
+      readDelayMs = 0;
+      expect((await measureWeights(quants[0])).report).toEqual({ deviceBytes: 1000 * MIB, hostBytes: 4020 * MIB });
+    } finally {
+      vi.stubEnv("LOXAIC_FAKE_DEVICES", DEVICES);
+      await __resetRouterForTest();
+      __setHardwareForTest(HW_GPU);
+      await ensureRuntime();
+    }
   });
 
   it("does not measure a header past the cap, and does not read past it", async () => {

@@ -246,7 +246,17 @@ export function measureWeights(target: MeasureTarget): Promise<WeightStatus> {
   const job: Promise<WeightStatus> = loadWeightCache()
     .then(() => {
       const after = weightStatus(target, ctx);
-      return after.report ? after : slot(() => measureOnce(target, ctx));
+      return after.report
+        ? after
+        : slot(() => {
+            // The build or devices changed while this waited its turn (an
+            // admin switched versions with a quant list open): the answer is
+            // no longer this context's, and the tool that would run is the
+            // new build. Dropped, not failed; the new context asks for itself.
+            const now = fitToolContext();
+            if (!now || ctxKey(now) !== ctxKey(ctx)) return Promise.resolve<WeightStatus>({ report: null, pending: false, reason: null });
+            return measureOnce(target, ctx);
+          });
     })
     .catch((): WeightStatus => ({ report: null, pending: false, reason: "measure-failed" }))
     .finally(() => {
@@ -294,6 +304,10 @@ async function measureOnce(target: MeasureTarget, ctx: FitToolContext): Promise<
       first = built.first;
     }
     const outcome = await runFitTool(first, ctx);
+    // Switched while this ran: which build answered is not known, so the
+    // answer is kept under neither context.
+    const now = fitToolContext();
+    if (!now || ctxKey(now) !== ctxKey(ctx)) return { report: null, pending: false, reason: null };
     if (!outcome.ok) return fail(outcome.reason, outcome.detail);
     const report = parseFitPrint(outcome.stdout);
     if (!report) return fail("measure-failed", "llama-fit-params printed no table");
