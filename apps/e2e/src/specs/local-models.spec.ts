@@ -48,7 +48,7 @@ import {
   signUp,
   startNewThread,
 } from '../helpers/app.ts';
-import { BASE_URL, FAKE_HARDWARE_FILE, FAKE_ROUTER_LOG, LLAMA_DIR, mockHf } from '../../scripts/standup.ts';
+import { BASE_URL, FAKE_HARDWARE_FILE, FAKE_ROUTER_LOG, FIT_SANDBOX_FILE, LLAMA_DIR, mockHf } from '../../scripts/standup.ts';
 
 interface ApiModel {
   id: string;
@@ -295,6 +295,28 @@ describe('local models', () => {
     await typeInto('localModels.search', ngram.split('/')[1] ?? '');
     await waitForExactText(`localModels.result.fit.${ngram}`, 'Will fit');
     await shot('search-result-measured');
+  });
+
+  it('on a machine with no sandbox, measures a model nobody downloaded only when an admin presses Measure', async () => {
+    // No sandbox to run llama.cpp on a stranger's header in: the quant keeps
+    // its estimate, and the sheet says why and offers to measure.
+    writeFileSync(FIT_SANDBOX_FILE, 'none', 'utf8');
+    try {
+      const vision = hf.repos.vision;
+      await typeInto('localModels.search', vision.split('/')[1] ?? '');
+      await tap(`localModels.result.${vision}`);
+      await waitForVisible('localModels.details');
+      await waitForExactText('localModels.quant.fit.Q4_K_M', 'Will fit (estimate)');
+      await waitForFreshText('localModels.details.estimateNote', 'no sandbox');
+      await shot('quant-list-not-sandboxed');
+      await tap('localModels.details.measure');
+      await waitForExactText('localModels.quant.fit.Q4_K_M', 'Will fit', 30_000);
+      await waitForAbsent('localModels.details.measure', 10_000);
+      await tap('localModels.details.close');
+      await waitForAbsent('localModels.details', 5000);
+    } finally {
+      writeFileSync(FIT_SANDBOX_FILE, 'skip', 'utf8');
+    }
   });
 
   it("shows a model's description, stats, and every quant labelled will / might / won't fit", async () => {
