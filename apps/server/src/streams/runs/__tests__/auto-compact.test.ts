@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   AUTO_COMPACT_MIN_MESSAGES,
   AUTO_COMPACT_THRESHOLD,
-  CANNOT_FIT_REASON,
+  cannotFitReason,
   fillDecision,
   replyReserveTokens,
   type FillInput,
@@ -96,13 +96,13 @@ describe("fillDecision", () => {
     expect(decide({ messagesSinceSummary: 2, estimatedTokens: over })).toEqual({ action: "compact" });
     expect(decide({ messagesSinceSummary: 2, estimatedTokens: over, compactedThisRun: true })).toEqual({
       action: "cannot",
-      reason: CANNOT_FIT_REASON,
+      reason: cannotFitReason(WINDOW),
     });
   });
 
   it("refuses a single message too large for the window: there is nothing else to summarise", () => {
     const over = WINDOW - replyReserveTokens(WINDOW) + 1;
-    expect(decide({ messagesSinceSummary: 1, estimatedTokens: over })).toEqual({ action: "cannot", reason: CANNOT_FIT_REASON });
+    expect(decide({ messagesSinceSummary: 1, estimatedTokens: over })).toEqual({ action: "cannot", reason: cannotFitReason(WINDOW) });
   });
 
   it("with the threshold off, still compacts, extends or refuses a request that would not fit", () => {
@@ -118,7 +118,15 @@ describe("fillDecision", () => {
       action: "extend",
       target: 1,
     });
-    expect(off({ estimatedTokens: fits + 1, messagesSinceSummary: 1 })).toEqual({ action: "cannot", reason: CANNOT_FIT_REASON });
+    expect(off({ estimatedTokens: fits + 1, messagesSinceSummary: 1 })).toEqual({ action: "cannot", reason: cannotFitReason(WINDOW) });
+  });
+
+  it("names the window when refusing, and where a host model's is set", () => {
+    // A one-line first message refused by a 4,096-token window is a setting to
+    // change, not a conversation to shorten.
+    const reason = cannotFitReason(4096);
+    expect(reason).toContain("(4,096 tokens)");
+    expect(reason).toContain("Context length in Settings > Host models");
   });
 
   it("keeps a reply's worth of room, never more than 1K tokens", () => {

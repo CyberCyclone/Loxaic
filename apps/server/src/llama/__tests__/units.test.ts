@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { bestFit, estimateFit } from "../fit.ts";
+import { bestFit, defaultFitCtx, estimateFit } from "../fit.ts";
 import { hasNextnTensor, readGgufFacts } from "../gguf.ts";
 import { cudaFlavourForDriver, defaultDevices, parseDeviceList, resolveFlavour } from "../hardware.ts";
 import { groupQuants, isMtpHeadFile, isProjectorFile, isRepoId, quantOf } from "../hf.ts";
@@ -12,6 +12,8 @@ import { explainRouterExit, helpOutcome, listDevicesOutcome } from "../router.ts
 import { buildGguf, denseModel } from "./gguf-fixture.ts";
 
 const GiB = 1024 ** 3;
+/** What a model with no context length set is written with. */
+const FLOOR = "fit-ctx = 32768";
 
 describe("load settings", () => {
   it("refuses an unknown key rather than dropping it — one unknown preset key stops the whole router", () => {
@@ -51,13 +53,22 @@ describe("load settings", () => {
     expect(lines).toEqual(["ctx-size = 8192", "n-gpu-layers = all", "kv-offload = false", "load-mode = mmap+mlock", "temp = 0.6"]);
   });
 
+  it("gives a model with no context length a floor llama.cpp's --fit may not shrink it below", () => {
+    // Without it, a model too big for the GPU loaded with 4096 tokens, too few
+    // for Loxaic's own system prompt and tools; with it, --fit moves weights to
+    // system RAM instead. A set length is the admin's and needs no floor.
+    expect(presetLines({}, { mmprojPath: null })).toEqual([FLOOR]);
+    expect(presetLines({ gpuLayers: 20, cacheTypeK: "q8_0" }, { mmprojPath: null })).toContain(FLOOR);
+    expect(presetLines({ ctxSize: 4096 }, { mmprojPath: null })).toEqual(["ctx-size = 4096"]);
+  });
+
   it("writes the vision projector unless vision was switched off", () => {
-    expect(presetLines({}, { mmprojPath: "/m/mmproj.gguf" })).toEqual(["mmproj = /m/mmproj.gguf"]);
-    expect(presetLines({ vision: false }, { mmprojPath: "/m/mmproj.gguf" })).toEqual([]);
+    expect(presetLines({}, { mmprojPath: "/m/mmproj.gguf" })).toEqual([FLOOR, "mmproj = /m/mmproj.gguf"]);
+    expect(presetLines({ vision: false }, { mmprojPath: "/m/mmproj.gguf" })).toEqual([FLOOR]);
   });
 
   it("a stored value that no longer validates falls back to defaults instead of reaching the file", () => {
-    expect(presetLines({ bogus: 1 }, { mmprojPath: null })).toEqual([]);
+    expect(presetLines({ bogus: 1 }, { mmprojPath: null })).toEqual([FLOOR]);
   });
 
   describe("multi-token prediction", () => {
@@ -68,14 +79,14 @@ describe("load settings", () => {
       ]);
       expect(
         presetLines({ mtp: true, mtpDraftMax: 2 }, { mmprojPath: null, mtp: { draftModelPath: "/m/MTP/mtp-x-Q8_0.gguf" } }),
-      ).toEqual(["spec-type = draft-mtp", "spec-draft-model = /m/MTP/mtp-x-Q8_0.gguf", "spec-draft-n-max = 2"]);
+      ).toEqual([FLOOR, "spec-type = draft-mtp", "spec-draft-model = /m/MTP/mtp-x-Q8_0.gguf", "spec-draft-n-max = 2"]);
     });
 
     it("writes nothing for MTP while the head is not ready — and keeps every other setting", () => {
       // A head mid-download, or deleted after MTP was turned on, must cost the
       // model its MTP lines only: the fallback for an invalid row drops all.
       expect(presetLines({ ctxSize: 8192, mtp: true, mtpDraftMax: 2 }, { mmprojPath: null, mtp: null })).toEqual(["ctx-size = 8192"]);
-      expect(presetLines({ mtp: false }, { mmprojPath: null, mtp: { draftModelPath: null } })).toEqual([]);
+      expect(presetLines({ mtp: false }, { mmprojPath: null, mtp: { draftModelPath: null } })).toEqual([FLOOR]);
     });
 
     it("refuses MTP for a model with no head, and a draft length without MTP", () => {
@@ -236,10 +247,21 @@ describe("fit", () => {
   });
 
   it("follows the settings: a long context costs memory, a partial offload saves it", () => {
-    const base = { weightBytes: 14 * GiB, memoryBytes: 24 * GiB, cpu: false, nLayers: 48 };
+    const base = { weightBytes: 14 * GiB, memoryBytes: 24 * GiB, cpu: false, nLayers: 48, nCtxTrain: 4096 };
     expect(estimateFit(base).label).toBe("will-fit");
     expect(estimateFit({ ...base, settings: { ctxSize: 131072 } }).label).toBe("wont-fit");
     expect(estimateFit({ ...base, weightBytes: 30 * GiB, settings: { gpuLayers: 20 } }).label).toBe("will-fit");
+  });
+
+  it("judges a model with no context length at the floor --fit keeps, or its trained length when shorter", () => {
+    expect(defaultFitCtx(262144)).toBe(32768);
+    expect(defaultFitCtx(8192)).toBe(8192);
+    expect(defaultFitCtx(null)).toBe(32768);
+    const model = { weightBytes: 10 * GiB, memoryBytes: 16 * GiB, cpu: false, nLayers: 48 };
+    const at = (ctxSize: number) => estimateFit({ ...model, settings: { ctxSize } }).requiredBytes;
+    expect(estimateFit({ ...model, nCtxTrain: 262144 }).requiredBytes).toBe(at(32768));
+    expect(estimateFit({ ...model, nCtxTrain: 8192 }).requiredBytes).toBe(at(8192));
+    expect(estimateFit(model).requiredBytes).toBe(at(32768));
   });
 
   it("the best of several quants", () => {

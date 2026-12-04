@@ -104,7 +104,9 @@ describe("context stages", () => {
     const standard = renderPreset([row()], { devices: null });
     expect(standard).not.toContain("rope-scaling");
     expect(standard).not.toContain("ctx-size");
+    expect(standard).toContain("fit-ctx = 32768");
     const million = renderPreset([row({ activeStage: 3 })], { devices: null });
+    expect(million).not.toContain("fit-ctx");
     expect(million).toContain("ctx-size = 1048576\ncache-type-k = q8_0\ncache-type-v = q8_0\nrope-scaling = yarn\nrope-scale = 4\nyarn-orig-ctx = 262144");
   });
 });

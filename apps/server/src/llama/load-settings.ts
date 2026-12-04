@@ -326,6 +326,23 @@ function checkValue(spec: LoadSettingSpec, value: unknown, facts: ModelFacts): L
 }
 
 /**
+ * The smallest context llama.cpp's `--fit` may give a model whose context
+ * length is left blank, written as `fit-ctx`.
+ *
+ * Blank means the model's trained length when it fits. When it does not,
+ * `--fit` (on by default) shrinks the context before it moves any weights to
+ * system RAM, down to its own floor of 4096 — too small for Loxaic's system
+ * prompt and tools, so even a one-line first message was refused. Checked with
+ * b12930's `llama-fit-params` on a 16 GB card: Nemotron 3 Nano 30B-A3B got
+ * `-c 4096` alone and `-c 32768` with this floor, with the same experts on the
+ * CPU either way; a real router load read the key from the preset and kept
+ * 32768 where it had given 4096. `--fit` never raises a context past the
+ * model's trained length (Gemma 4 12B with a 1M floor stayed at 262144), so one
+ * figure serves every model.
+ */
+export const FIT_CTX_FLOOR = 32768;
+
+/**
  * Render validated settings as preset lines, `flag = value`.
  *
  * `vision` is the one setting that is not a flag value: it decides whether the
@@ -361,6 +378,7 @@ export function presetLines(
     if (value === undefined) continue;
     lines.push(`${spec.flag} = ${String(value)}`);
   }
+  if (valid.ctxSize === undefined) lines.push(`fit-ctx = ${String(FIT_CTX_FLOOR)}`);
   // The lookup table, measured against b11342 on Pheonix: `lazy-mode = on`
   // reads its rows from the mapped file on demand (llama.cpp's own choice for
   // a tensor over 4 GiB), `off` with `load-mode = none` copies it into the

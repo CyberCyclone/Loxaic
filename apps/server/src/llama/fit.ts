@@ -1,4 +1,4 @@
-import type { LoadSettings } from "./load-settings.ts";
+import { FIT_CTX_FLOOR, type LoadSettings } from "./load-settings.ts";
 import type { MemoryBreakdown } from "./memory.ts";
 import { CACHE_BYTES, DEFAULT_DRAFT_MAX, DEFAULT_SLOTS, DEFAULT_UBATCH, mtpCost, mtpKvBytes, shapeCost, type ModelShape } from "./shape.ts";
 
@@ -41,6 +41,8 @@ export interface FitInput {
   /** Weights plus, when used, the vision projector. */
   weightBytes: number;
   nLayers?: number | null;
+  /** The context length the model was trained for, when known. */
+  nCtxTrain?: number | null;
   /** The attention layout from the GGUF header, when known. */
   shape?: ModelShape | null;
   settings?: LoadSettings;
@@ -67,10 +69,13 @@ export interface MtpFitInput {
   drafterShape?: ModelShape | null;
 }
 
-/** When no context length is set, llama.cpp's `--fit` shrinks the context down
- * to this before giving up (its `--fit-ctx` default), so it is the context a
- * default-settings model is judged at. */
-const FIT_MIN_CTX = 4096;
+/** The context a model with no context length set is judged at: the least
+ * llama.cpp's `--fit` may shrink it to (`FIT_CTX_FLOOR`, the preset's
+ * `fit-ctx`), or its trained length when that is shorter. */
+export function defaultFitCtx(nCtxTrain: number | null | undefined): number {
+  return typeof nCtxTrain === "number" && nCtxTrain > 0 ? Math.min(nCtxTrain, FIT_CTX_FLOOR) : FIT_CTX_FLOOR;
+}
+
 /** A typical grouped-query KV width (8 heads × 128), for a model whose file
  * did not describe its attention. Wrong for some models in either direction;
  * right enough to tell 4k of context from 128k. */
@@ -87,7 +92,7 @@ export function kvCacheBytes(ctx: number, nLayers: number, settings: LoadSetting
 export function estimateFit(input: FitInput): FitEstimate {
   const settings = input.settings ?? {};
   const nLayers = input.shape?.nLayers ?? input.nLayers ?? DEFAULT_LAYERS;
-  const ctx = typeof settings.ctxSize === "number" ? settings.ctxSize : FIT_MIN_CTX;
+  const ctx = typeof settings.ctxSize === "number" ? settings.ctxSize : defaultFitCtx(input.nCtxTrain);
 
   let contextBytes: number;
   let kv: number;

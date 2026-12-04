@@ -151,6 +151,9 @@ const PRESET_KEYS = new Set([
   // Saved slots (slot-store.ts), confirmed against b11457 on Pheonix: a `[*]`
   // key, which the router hands every child.
   "slot-save-path",
+  // The least context `--fit` may give a model with no `ctx-size`, confirmed
+  // against b12930 (`llama-fit-params`, and a router load reading it).
+  "fit-ctx",
 ]);
 
 if (args.includes("--help")) {

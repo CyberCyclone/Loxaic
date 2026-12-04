@@ -116,6 +116,8 @@ describe("what may not be set", () => {
     ["jinja", /chat template/],
     ["no-jinja", /chat template/],
     ["rope-scale", /context stages/],
+    ["fit-ctx", /Context length/],
+    ["fitc", /Context length/],
     ["dev", /GPUs to use/],
     ["help", /exit/],
     ["draft-max", /removed/],

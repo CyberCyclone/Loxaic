@@ -62,10 +62,17 @@ export function replyReserveTokens(windowTokens: number): number {
   return Math.min(1024, Math.floor(windowTokens * 0.05));
 }
 
-/** Said when a request will not fit and nothing more can make room. */
-export const CANNOT_FIT_REASON =
-  "This doesn't fit the model's context, and compacting the conversation can't make it fit. " +
-  "Shorten the message, extend the context, or start a new conversation.";
+/**
+ * Said when a request will not fit and nothing more can make room. The window
+ * is named: a tiny one (a host model llama.cpp had to squeeze into its GPU) is
+ * a setting to change, not a conversation to shorten.
+ */
+export function cannotFitReason(windowTokens: number): string {
+  return (
+    `This doesn't fit the model's context (${windowTokens.toLocaleString("en-US")} tokens), and compacting the conversation can't make it fit. ` +
+    "Shorten the message, start a new conversation, or give the model a longer context (for a host model, its Context length in Settings > Host models)."
+  );
+}
 
 export interface FillInput {
   /**
@@ -139,5 +146,5 @@ export function fillDecision(input: FillInput): FillDecision {
   if (estimatedTokens + replyReserveTokens(windowTokens) <= windowTokens) return { action: "none" };
   return input.messagesSinceSummary >= 2 && !input.compactedThisRun
     ? { action: "compact" }
-    : { action: "cannot", reason: CANNOT_FIT_REASON };
+    : { action: "cannot", reason: cannotFitReason(windowTokens) };
 }
