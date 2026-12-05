@@ -1,10 +1,5 @@
-import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, rename, rm, stat, statfs, truncate } from "node:fs/promises";
+import { mkdir, rename, rm, stat, statfs } from "node:fs/promises";
 import path from "node:path";
-import { Readable, Transform } from "node:stream";
-import { pipeline } from "node:stream/promises";
-import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import {
   deleteLocalModelRow,
   getLocalModelRow,
@@ -23,7 +18,8 @@ import {
 import { estimateFit, type FitEstimate, type MtpFitInput } from "./fit.ts";
 import { findTensor, hasNextnTensor, LOOKUP_TABLE_TENSOR, readGgufFacts, type GgufFacts } from "./gguf.ts";
 import { thinkingFromTemplate } from "../inference/thinking.ts";
-import { downloadErrorMessage, hfHeaders, isRepoId, repoFiles, resolveUrl, type MtpHeadFile, type QuantFile, type QuantOption } from "./hf.ts";
+import { downloadErrorMessage, isRepoId, repoFiles, resolveUrl, type MtpHeadFile, type QuantFile, type QuantOption } from "./hf.ts";
+import { HttpStatusError, OversizeError, rangesPath, ShortError, StallError, transfer } from "./hf-transfer.ts";
 import { llamaDir, modelFilePath, repoDir } from "./paths.ts";
 import {
   forgetWeights,
@@ -42,11 +38,11 @@ import { availableMemory, refreshMemory } from "./memory.ts";
 /**
  * Downloading GGUFs from HuggingFace.
  *
- * An in-process queue, two at a time. Each file streams to `<file>.part`,
- * resumes with a `Range` request after a pause or a restart, is checked
- * against the sha256 HuggingFace records for it (its LFS object id), and only
- * then renamed into place — so a file with its final name is always a whole,
- * verified one.
+ * An in-process queue, two at a time. Each file is fetched into `<file>.part`
+ * (`hf-transfer.ts`: a large one over several connections), resumes with
+ * `Range` requests after a pause or a restart, is checked against the sha256
+ * HuggingFace records for it (its LFS object id), and only then renamed into
+ * place — so a file with its final name is always a whole, verified one.
  *
  * Progress lives in memory and is flushed to the row every few seconds; the
  * admin screen polls. A download that was running when the server stopped
@@ -375,6 +371,7 @@ async function removeHeadFile(row: LocalModelRow, head: MtpHead): Promise<void> 
   const full = modelFilePath(row.repo, head.revision, head.path);
   await rm(full, { force: true });
   await rm(`${full}.part`, { force: true });
+  await rm(rangesPath(`${full}.part`), { force: true });
 }
 
 function gib(bytes: number): string {
@@ -441,6 +438,7 @@ export async function removeFiles(row: LocalModelRow): Promise<void> {
     const full = modelFilePath(row.repo, row.revision, f.path);
     await rm(full, { force: true });
     await rm(`${full}.part`, { force: true });
+    await rm(rangesPath(`${full}.part`), { force: true });
   }
   if (others.length === 0) await rm(repoDir(row.repo), { recursive: true, force: true });
 }
@@ -676,15 +674,6 @@ async function run(row: LocalModelRow, entry: Active): Promise<void> {
   log(`Downloaded ${row.id}`);
 }
 
-async function hashExisting(file: string, hash: ReturnType<typeof createHash>): Promise<void> {
-  await pipeline(createReadStream(file), new Transform({
-    transform(chunk: Buffer, _enc, cb) {
-      hash.update(chunk);
-      cb();
-    },
-  }));
-}
-
 async function downloadFile(
   repo: string,
   revision: string,
@@ -694,80 +683,29 @@ async function downloadFile(
   onBytes: (fileBytes: number) => void,
 ): Promise<void> {
   const part = `${target}.part`;
-  let offset = (await stat(part).catch(() => null))?.size ?? 0;
-  if (offset > file.size) {
-    await truncate(part, 0);
-    offset = 0;
-  }
-  // The user's cancel, plus a stall timer re-armed by every chunk: a transfer
-  // that goes quiet is aborted rather than holding a queue slot for ever.
+  const name = path.basename(file.path);
+  // Checked before queueing; a file without one never reaches here.
+  const sha256 = file.sha256 ?? "";
   const STALL_MS = stallMs();
-  const stall = new AbortController();
-  let stallTimer = setTimeout(() => { stall.abort(new Error("stalled")); }, STALL_MS);
-  const touch = () => {
-    clearTimeout(stallTimer);
-    stallTimer = setTimeout(() => { stall.abort(new Error("stalled")); }, STALL_MS);
-  };
-  const combined = AbortSignal.any([signal, stall.signal]);
-  let res: Response;
+  let actual: string;
   try {
-    res = await fetch(resolveUrl(repo, revision, file.path), {
-      signal: combined,
-      headers: { ...hfHeaders(), ...(offset > 0 ? { Range: `bytes=${String(offset)}-` } : {}) },
-    });
+    actual = await transfer({ url: resolveUrl(repo, revision, file.path), part, size: file.size, sha256, signal, stallMs: STALL_MS, onBytes });
   } catch (err) {
-    clearTimeout(stallTimer);
-    if (stall.signal.aborted) throw new Error(`${path.basename(file.path)} sent nothing for ${String(STALL_MS / 1000)} s. Resume to try again.`);
+    if (err instanceof StallError) throw new Error(`${name} sent nothing for ${String(STALL_MS / 1000)} s. Resume to try again.`);
+    if (err instanceof OversizeError) throw new Error(`${name} is larger than HuggingFace said it was; discarded.`);
+    if (err instanceof ShortError) throw new Error(`${name} ended after ${err.message} of ${String(file.size)} bytes. Resume to continue.`);
+    if (err instanceof HttpStatusError) throw new Error(downloadErrorMessage(err.status, repo));
     throw err;
-  }
-  if (!res.ok || !res.body) throw new Error(downloadErrorMessage(res.status, repo));
-  // A server that ignores Range answers 200 with the whole file: start over
-  // rather than appending the beginning to the middle.
-  if (offset > 0 && res.status !== 206) {
-    await truncate(part, 0);
-    offset = 0;
-  }
-  const hash = createHash("sha256");
-  if (offset > 0) await hashExisting(part, hash);
-  let written = offset;
-  onBytes(written);
-  const body = Readable.fromWeb(res.body as unknown as WebReadableStream<Uint8Array>);
-  const counter = new Transform({
-    transform(chunk: Buffer, _enc, cb) {
-      touch();
-      written += chunk.length;
-      // A response that keeps sending past the declared size is stopped here,
-      // before it writes past the disk margin reserved for that size — not
-      // after the pipeline has finished.
-      if (written > file.size) {
-        cb(new Error(`${path.basename(file.path)} is larger than HuggingFace said it was; discarded.`));
-        return;
-      }
-      hash.update(chunk);
-      onBytes(written);
-      cb(null, chunk);
-    },
-  });
-  try {
-    await pipeline(body, counter, createWriteStream(part, { flags: offset > 0 ? "a" : "w" }), { signal: combined });
-  } catch (err) {
-    if (stall.signal.aborted) throw new Error(`${path.basename(file.path)} sent nothing for ${String(STALL_MS / 1000)} s. Resume to try again.`);
-    if (written > file.size) await rm(part, { force: true });
-    throw err;
-  } finally {
-    clearTimeout(stallTimer);
-  }
-  if (written !== file.size) {
-    throw new Error(`${path.basename(file.path)} ended after ${String(written)} of ${String(file.size)} bytes. Resume to continue.`);
   }
   // Never conditional: a file without a checksum was refused before this
   // point, so every file that reaches its final name was verified.
-  const actual = hash.digest("hex");
-  if (actual !== file.sha256) {
+  if (actual !== sha256) {
     await rm(part, { force: true });
-    throw new Error(`${path.basename(file.path)} did not match HuggingFace's checksum and was discarded. Retry to download it again.`);
+    await rm(rangesPath(part), { force: true });
+    throw new Error(`${name} did not match HuggingFace's checksum and was discarded. Retry to download it again.`);
   }
   await rename(part, target);
+  await rm(rangesPath(part), { force: true });
 }
 
 /** The facts a downloaded file's header gives, or null when it could not be
