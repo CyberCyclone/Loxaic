@@ -592,6 +592,12 @@ export function rowTarget(row: Pick<LocalModelRow, "repo" | "revision" | "quant"
 }
 
 /** Test seam: forget everything measured, and the sparse probe. */
+/** Test seam: the cache writes queued so far, done. A write still under way
+ * when a test removes the file would put the last test's results back. */
+export function __weightCacheSavedForTest(): Promise<void> {
+  return saveChain;
+}
+
 export function __resetWeightReportForTest(): void {
   results.clear();
   failures.clear();

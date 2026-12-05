@@ -15,6 +15,7 @@ import { execFile } from "node:child_process";
 import { __resetRouterForTest, __setHardwareForTest, ensureRuntime, failedRun, fitToolContext, loadRefusal, sandboxedCommand, sidecarOutcome } from "../router.ts";
 import {
   __resetWeightReportForTest,
+  __weightCacheSavedForTest,
   forgetWeights,
   loadWeightCache,
   MAX_HEADER_BYTES,
@@ -73,8 +74,9 @@ function model(tensors: { name: string; bytes: number }[], kvs: Parameters<typeo
 
 /** Qwen4's shape in miniature: 1000 MiB of layers, a 20 MiB input embedding,
  * and a 4000 MiB lookup table that llama.cpp keeps off the GPU. 5020 MiB of
- * file against a GPU with 4096 MiB free: the file size says it cannot fit. */
-const DEVICES = "FAKE0: Fake GPU (4096 MiB, 4096 MiB free)";
+ * file, and a blank context priced at 32k (4 GiB of KV), against a GPU with
+ * 8192 MiB free: the file size says it cannot fit. */
+const DEVICES = "FAKE0: Fake GPU (8192 MiB, 8192 MiB free)";
 const layers = { name: "blk.0.ffn_up.weight", bytes: 1000 * MIB };
 const embed = { name: "token_embd.weight", bytes: 20 * MIB };
 const table = { name: "per_layer_token_embd.weight", bytes: 4000 * MIB };
@@ -225,7 +227,10 @@ afterAll(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-beforeEach(() => {
+beforeEach(async () => {
+  // The last test's cache write, finished before the file goes: one still
+  // under way would put its results back.
+  await __weightCacheSavedForTest();
   __resetWeightReportForTest();
   rmSync(fitCachePath(), { force: true });
   reads.clear();
@@ -540,7 +545,7 @@ describe("the fit it gives", () => {
     // Measured with no device (a sidecar that sees no GPU): all of it is in
     // RAM, whatever this server thinks it has.
     expect(weightBytesFor({ ...measured, status: { ...measured.status, report: { deviceBytes: 0, hostBytes: 5020 * MIB, allOnHost: true } } }, false)).toBe(5070 * MIB);
-    const memory = 4096 * MIB;
+    const memory = 8192 * MIB;
     expect(estimateFit({ weightBytes: weightBytesFor(measured, false), memoryBytes: memory, cpu: false }).label).toBe("will-fit");
     expect(estimateFit({ weightBytes: weightBytesFor(unmeasured, false), memoryBytes: memory, cpu: false }).label).toBe("wont-fit");
   });
@@ -578,7 +583,7 @@ describe("the routes", () => {
     const search = async () =>
       (await app.inject({ method: "GET", url: "/v1/admin/local-models/hf/search?q=Tabled" })).json<{ results: { repo: string; fit: string; fitBasis?: string }[] }>()
         .results[0];
-    // 60e9 parameters at ~0.6 bytes each against 4096 MiB: the estimate says no.
+    // 60e9 parameters at ~0.6 bytes each against 8192 MiB: the estimate says no.
     expect(await search()).toMatchObject({ repo, fit: "wont-fit", fitBasis: "estimate" });
     await measureWeights(target(repo, ["Tabled-Q4_K_M.gguf"], "Q4_K_M"));
     expect(await search()).toMatchObject({ repo, fit: "will-fit", fitBasis: "measured" });
