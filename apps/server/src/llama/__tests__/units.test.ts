@@ -57,18 +57,33 @@ describe("load settings", () => {
     // Without it, a model too big for the GPU loaded with 4096 tokens, too few
     // for Loxaic's own system prompt and tools; with it, --fit moves weights to
     // system RAM instead. A set length is the admin's and needs no floor.
-    expect(presetLines({}, { mmprojPath: null })).toEqual([FLOOR]);
-    expect(presetLines({ gpuLayers: 20, cacheTypeK: "q8_0" }, { mmprojPath: null })).toContain(FLOOR);
-    expect(presetLines({ ctxSize: 4096 }, { mmprojPath: null })).toEqual(["ctx-size = 4096"]);
+    const knows = { mmprojPath: null, fitCtx: true };
+    expect(presetLines({}, knows)).toEqual([FLOOR]);
+    expect(presetLines({ cacheTypeK: "q8_0", parallel: 4 }, knows)).toContain(FLOOR);
+    expect(presetLines({ ctxSize: 4096 }, knows)).toEqual(["ctx-size = 4096"]);
+  });
+
+  it("writes the floor only for a build that knows it: one unknown key stops the router", () => {
+    expect(presetLines({}, { mmprojPath: null, fitCtx: false })).toEqual([]);
+    expect(presetLines({}, { mmprojPath: null })).toEqual([]);
+  });
+
+  it("writes no floor where --fit gives up: set GPU layers or MoE layers on the CPU", () => {
+    // b12930: "n_gpu_layers already set by user, abort"; such a model loads at
+    // its trained length whatever fit-ctx says.
+    const knows = { mmprojPath: null, fitCtx: true };
+    expect(presetLines({ gpuLayers: 20 }, knows)).toEqual(["n-gpu-layers = 20"]);
+    expect(presetLines({ gpuLayers: 0 }, knows)).toEqual(["n-gpu-layers = 0"]);
+    expect(presetLines({ cpuMoeLayers: 4 }, knows)).toEqual(["n-cpu-moe = 4"]);
   });
 
   it("writes the vision projector unless vision was switched off", () => {
-    expect(presetLines({}, { mmprojPath: "/m/mmproj.gguf" })).toEqual([FLOOR, "mmproj = /m/mmproj.gguf"]);
-    expect(presetLines({ vision: false }, { mmprojPath: "/m/mmproj.gguf" })).toEqual([FLOOR]);
+    expect(presetLines({}, { mmprojPath: "/m/mmproj.gguf" })).toEqual(["mmproj = /m/mmproj.gguf"]);
+    expect(presetLines({ vision: false }, { mmprojPath: "/m/mmproj.gguf" })).toEqual([]);
   });
 
   it("a stored value that no longer validates falls back to defaults instead of reaching the file", () => {
-    expect(presetLines({ bogus: 1 }, { mmprojPath: null })).toEqual([FLOOR]);
+    expect(presetLines({ bogus: 1 }, { mmprojPath: null })).toEqual([]);
   });
 
   describe("multi-token prediction", () => {
@@ -79,14 +94,14 @@ describe("load settings", () => {
       ]);
       expect(
         presetLines({ mtp: true, mtpDraftMax: 2 }, { mmprojPath: null, mtp: { draftModelPath: "/m/MTP/mtp-x-Q8_0.gguf" } }),
-      ).toEqual([FLOOR, "spec-type = draft-mtp", "spec-draft-model = /m/MTP/mtp-x-Q8_0.gguf", "spec-draft-n-max = 2"]);
+      ).toEqual(["spec-type = draft-mtp", "spec-draft-model = /m/MTP/mtp-x-Q8_0.gguf", "spec-draft-n-max = 2"]);
     });
 
     it("writes nothing for MTP while the head is not ready — and keeps every other setting", () => {
       // A head mid-download, or deleted after MTP was turned on, must cost the
       // model its MTP lines only: the fallback for an invalid row drops all.
       expect(presetLines({ ctxSize: 8192, mtp: true, mtpDraftMax: 2 }, { mmprojPath: null, mtp: null })).toEqual(["ctx-size = 8192"]);
-      expect(presetLines({ mtp: false }, { mmprojPath: null, mtp: { draftModelPath: null } })).toEqual([FLOOR]);
+      expect(presetLines({ mtp: false }, { mmprojPath: null, mtp: { draftModelPath: null } })).toEqual([]);
     });
 
     it("refuses MTP for a model with no head, and a draft length without MTP", () => {
@@ -262,6 +277,25 @@ describe("fit", () => {
     expect(estimateFit({ ...model, nCtxTrain: 262144 }).requiredBytes).toBe(at(32768));
     expect(estimateFit({ ...model, nCtxTrain: 8192 }).requiredBytes).toBe(at(8192));
     expect(estimateFit(model).requiredBytes).toBe(at(32768));
+  });
+
+  it("counts the floor once per sequence, as --fit does when the KV cache is not unified", () => {
+    // b12930 with four slots: -c 16384 without the floor, -c 131072 with it.
+    expect(defaultFitCtx(262144, { parallel: 4 })).toBe(4 * 32768);
+    expect(defaultFitCtx(8192, { parallel: 4 })).toBe(4 * 8192);
+    expect(defaultFitCtx(262144, { parallel: 4, kvUnified: true })).toBe(32768);
+    expect(defaultFitCtx(262144, { parallel: 1 })).toBe(32768);
+  });
+
+  it("judges a model --fit leaves alone at its trained length: GPU layers set, MoE layers on the CPU, or the CPU", () => {
+    // A real router load with n-gpu-layers = 10 and no context read n_ctx_slot = 262144.
+    expect(defaultFitCtx(262144, { gpuLayers: 10 })).toBe(262144);
+    expect(defaultFitCtx(262144, { cpuMoeLayers: 4 })).toBe(262144);
+    expect(defaultFitCtx(262144, {}, true)).toBe(262144);
+    expect(defaultFitCtx(null, { gpuLayers: 10 })).toBe(32768);
+    const model = { weightBytes: 10 * GiB, memoryBytes: 16 * GiB, nLayers: 48, nCtxTrain: 131072 };
+    const at = (ctxSize: number, cpu: boolean) => estimateFit({ ...model, cpu, settings: { ctxSize } }).requiredBytes;
+    expect(estimateFit({ ...model, cpu: true }).requiredBytes).toBe(at(131072, true));
   });
 
   it("the best of several quants", () => {

@@ -545,9 +545,12 @@ by an admin and **apply every time the model loads, for everyone**. A live
 estimate says whether the model still fits with what has been chosen. Blank
 means llama.cpp's own default. A blank context length is the model's full
 trained length when it fits on the GPU; when it does not, llama.cpp shortens it,
-but never below 32,768 tokens (or the trained length, if shorter): past that it
-moves weights to system RAM instead, which is slower but keeps the context
-long enough for Loxaic's tools.
+but never below 32,768 tokens for each conversation it serves at once (or the
+trained length, if shorter): past that it moves weights to system RAM instead,
+which is slower but keeps the context long enough for Loxaic's tools. Setting
+GPU layers or MoE layers on the CPU turns that adjustment off: llama.cpp then
+loads a blank context at the full trained length, as it does on the CPU. A
+llama.cpp version too old to know the 32,768 floor shrinks to its own 4,096.
 
 ### Vision models
 

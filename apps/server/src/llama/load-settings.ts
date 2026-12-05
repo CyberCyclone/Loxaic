@@ -338,9 +338,29 @@ function checkValue(spec: LoadSettingSpec, value: unknown, facts: ModelFacts): L
  * CPU either way; a real router load read the key from the preset and kept
  * 32768 where it had given 4096. `--fit` never raises a context past the
  * model's trained length (Gemma 4 12B with a 1M floor stayed at 262144), so one
- * figure serves every model.
+ * figure serves every model. It is a floor per sequence: with four slots and no
+ * unified KV cache, b12930 fitted `-c 131072` (`-c 16384` without it).
  */
 export const FIT_CTX_FLOOR = 32768;
+
+/**
+ * Whether llama.cpp's `--fit` sizes this model at all. It gives up on a model
+ * whose GPU layers or tensor placement are set (b12930: "n_gpu_layers already
+ * set by user, abort", and the same for `n-cpu-moe`'s tensor overrides), which
+ * then loads at its trained length whatever `fit-ctx` says: a real router load
+ * with `n-gpu-layers = 10` and a blank context read `n_ctx_slot = 262144`.
+ */
+export function fitSizes(settings: LoadSettings): boolean {
+  return settings.gpuLayers === undefined && settings.cpuMoeLayers === undefined;
+}
+
+/** How many sequences share the context: llama-server splits `ctx-size`
+ * between its slots unless the KV cache is unified (`perRequestWindow`). */
+export function kvSequences(settings: LoadSettings): number {
+  const parallel = typeof settings.parallel === "number" ? settings.parallel : null;
+  const unified = typeof settings.kvUnified === "boolean" ? settings.kvUnified : parallel === null;
+  return unified || parallel === null || parallel <= 1 ? 1 : parallel;
+}
 
 /**
  * Render validated settings as preset lines, `flag = value`.
@@ -360,6 +380,9 @@ export function presetLines(
      * head. Null while there is none, or while a separate one is still
      * downloading — then MTP writes nothing and every other setting stands. */
     mtp?: { draftModelPath: string | null } | null;
+    /** The build reading the preset lists `fit-ctx` in its `--help`. One it
+     * does not know would stop the router, and every model with it. */
+    fitCtx?: boolean;
   },
 ): string[] {
   let valid: LoadSettings;
@@ -378,7 +401,7 @@ export function presetLines(
     if (value === undefined) continue;
     lines.push(`${spec.flag} = ${String(value)}`);
   }
-  if (valid.ctxSize === undefined) lines.push(`fit-ctx = ${String(FIT_CTX_FLOOR)}`);
+  if (valid.ctxSize === undefined && opts.fitCtx === true && fitSizes(valid)) lines.push(`fit-ctx = ${String(FIT_CTX_FLOOR)}`);
   // The lookup table, measured against b11342 on Pheonix: `lazy-mode = on`
   // reads its rows from the mapped file on demand (llama.cpp's own choice for
   // a tensor over 4 GiB), `off` with `load-mode = none` copies it into the
@@ -416,8 +439,5 @@ export function presetLines(
  * across 4 non-unified slots reads 2048), and that figure wins.
  */
 export function perRequestWindow(settings: LoadSettings, loadedCtx: number): number {
-  const parallel = typeof settings.parallel === "number" ? settings.parallel : null;
-  const unified = typeof settings.kvUnified === "boolean" ? settings.kvUnified : parallel === null;
-  if (unified || parallel === null || parallel <= 1) return loadedCtx;
-  return Math.floor(loadedCtx / parallel);
+  return Math.floor(loadedCtx / kvSequences(settings));
 }

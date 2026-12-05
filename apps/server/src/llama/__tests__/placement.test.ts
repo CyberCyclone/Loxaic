@@ -225,13 +225,11 @@ describe("the lookup table", () => {
 
   it("is placed by the setting: SSD on demand, or copied into RAM", () => {
     const facts = { lookupTable: { bytes: TABLE_BYTES } };
-    // With no context length set, every section also carries the --fit floor.
-    const floor = "fit-ctx = 32768";
-    expect(presetLines({ tablePlacement: "ssd" }, { mmprojPath: null, facts })).toEqual([floor, "lazy-mode = on"]);
-    expect(presetLines({ tablePlacement: "ram" }, { mmprojPath: null, facts })).toEqual([floor, "lazy-mode = off", "load-mode = none"]);
+    expect(presetLines({ tablePlacement: "ssd" }, { mmprojPath: null, facts })).toEqual(["lazy-mode = on"]);
+    expect(presetLines({ tablePlacement: "ram" }, { mmprojPath: null, facts })).toEqual(["lazy-mode = off", "load-mode = none"]);
     // An admin's own memory mapping choice stands.
-    expect(presetLines({ tablePlacement: "ram", loadMode: "mlock" }, { mmprojPath: null, facts })).toEqual(["load-mode = mlock", floor, "lazy-mode = off"]);
-    expect(presetLines({ tablePlacement: "auto" }, { mmprojPath: null, facts })).toEqual([floor]);
+    expect(presetLines({ tablePlacement: "ram", loadMode: "mlock" }, { mmprojPath: null, facts })).toEqual(["load-mode = mlock", "lazy-mode = off"]);
+    expect(presetLines({ tablePlacement: "auto" }, { mmprojPath: null, facts })).toEqual([]);
     // A model without a table writes nothing for it, and keeps its other settings.
     expect(presetLines({ tablePlacement: "ram", ctxSize: 4096 }, { mmprojPath: null, facts: { lookupTable: null } })).toEqual(["ctx-size = 4096"]);
   });

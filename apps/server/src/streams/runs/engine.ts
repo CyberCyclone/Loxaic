@@ -1078,7 +1078,7 @@ export async function runToolLoop(ctx: {
       // ETA can account for it, and the request's timing must not become a
       // prefill-rate sample); and whether to ask the backend for prompt
       // progress — see modelRunInfo.
-      const readModel = async (): Promise<{ windowTokens: number | null; loadingModel: boolean; reportProgress: boolean }> => {
+      const readModel = async (): Promise<{ windowTokens: number | null; loadingModel: boolean; reportProgress: boolean; hostModel: boolean }> => {
         try {
           // This model's own provider, never the whole fan-out: searching every
           // provider's list here would put an unreachable one's timeout in front
@@ -1090,13 +1090,14 @@ export async function runToolLoop(ctx: {
             windowTokens: info?.windowTokens ?? null,
             loadingModel: !!info && !info.loaded,
             reportProgress: info?.nativeRuntime ?? false,
+            hostModel: info?.hostModel ?? false,
           };
         } catch {
           // Best-effort — fall back to the generic "thinking" indicator.
-          return { windowTokens: null, loadingModel: false, reportProgress: false };
+          return { windowTokens: null, loadingModel: false, reportProgress: false, hostModel: false };
         }
       };
-      let { windowTokens, loadingModel, reportProgress } = await readModel();
+      let { windowTokens, loadingModel, reportProgress, hostModel } = await readModel();
 
       // Snapshot what this iteration is actually sending. `chatMessages` grows
       // as tool calls and results are appended, so it has to be measured here
@@ -1144,6 +1145,7 @@ export async function runToolLoop(ctx: {
           stages: extensionFailed ? null : stages,
           phase: "mid_run",
           compactedThisRun,
+          hostModel,
         });
         if (decision.action === "none") break;
 
@@ -1156,7 +1158,7 @@ export async function runToolLoop(ctx: {
             // A reload: the window is the new stage's, and the backend's cache
             // of this conversation is gone (the next request re-reads it).
             invalidateBackendModels(providerId);
-            ({ windowTokens, loadingModel, reportProgress } = await readModel());
+            ({ windowTokens, loadingModel, reportProgress, hostModel } = await readModel());
             stages = await stagesForFill(model).catch(() => null);
           } else {
             extensionFailed = true;
@@ -1594,6 +1596,7 @@ export async function runToolLoop(ctx: {
             messagesSinceSummary: sinceSummary,
             stages,
             phase: "after_turn",
+            hostModel,
           }),
           canCompact: sinceSummary >= AUTO_COMPACT_MIN_MESSAGES,
         };

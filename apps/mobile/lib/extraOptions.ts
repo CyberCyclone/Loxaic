@@ -37,6 +37,16 @@ export function optionFor(key: string, options: LlamaOptionInfo[] | null): Llama
 }
 
 /**
+ * The stored keys the server left out (`skipped`) because the build running
+ * now does not know them. One it does know was left out for a reason its row
+ * gives (`rowProblems`): Loxaic sets it itself, a key reserved since it was
+ * stored, say. That one is not "unknown to this version".
+ */
+export function unknownSkipped(skipped: string[], options: LlamaOptionInfo[] | null): string[] {
+  return skipped.filter((k) => optionFor(k, options) === null);
+}
+
+/**
  * What is wrong with each row, or null. A blank row is fine (it is dropped).
  * With no option list nothing is judged here: the section says why options
  * cannot be set, and the server refuses.

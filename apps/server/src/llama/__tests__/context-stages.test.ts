@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   activeStageIndex,
@@ -9,6 +10,7 @@ import {
   yarnLines,
 } from "../context-stages.ts";
 import { LoadSettingsError } from "../load-settings.ts";
+import { parseHelp } from "../extra-options.ts";
 import { renderPreset } from "../preset.ts";
 
 const meta = { nCtxTrain: 262144, nLayers: 64 };
@@ -101,11 +103,20 @@ describe("context stages", () => {
   });
 
   it("renders the active stage into the model's preset section", () => {
-    const standard = renderPreset([row()], { devices: null });
+    // The pinned build's own --help, which lists --fit-ctx.
+    const help = readFileSync(new URL("../../../test-fixtures/llama-help-b11342.txt", import.meta.url), "utf8");
+    const options = parseHelp(help);
+    const standard = renderPreset([row()], { devices: null, options });
     expect(standard).not.toContain("rope-scaling");
     expect(standard).not.toContain("ctx-size");
     expect(standard).toContain("fit-ctx = 32768");
-    const million = renderPreset([row({ activeStage: 3 })], { devices: null });
+    // A build that does not list it is never given it: one unknown key stops
+    // the router, and every model with it.
+    const older = parseHelp(help.split("\n").filter((l) => !l.includes("--fit-ctx")).join("\n"));
+    expect(older.byName.has("fit-ctx")).toBe(false);
+    expect(renderPreset([row()], { devices: null, options: older })).not.toContain("fit-ctx");
+    expect(renderPreset([row()], { devices: null })).not.toContain("fit-ctx");
+    const million = renderPreset([row({ activeStage: 3 })], { devices: null, options });
     expect(million).not.toContain("fit-ctx");
     expect(million).toContain("ctx-size = 1048576\ncache-type-k = q8_0\ncache-type-v = q8_0\nrope-scaling = yarn\nrope-scale = 4\nyarn-orig-ctx = 262144");
   });
@@ -113,15 +124,14 @@ describe("context stages", () => {
 
 describe("the fake router's preset keys", () => {
   it("accept every key the server can write, and so fail on any new one nobody added", async () => {
-    const { readFileSync } = await import("node:fs");
     const { LOAD_SETTINGS, presetLines } = await import("../load-settings.ts");
     const fake = readFileSync(new URL("../../../test-fixtures/fake-llama-server.mjs", import.meta.url), "utf8");
     const listed = new Set(fake.slice(fake.indexOf("PRESET_KEYS = new Set"), fake.indexOf("]);", fake.indexOf("PRESET_KEYS"))).match(/"[a-z-]+"/g)?.map((k) => k.slice(1, -1)));
     const written = [
       ...LOAD_SETTINGS.map((s) => s.flag),
       // Keys written by presetLines itself rather than as a spec's flag: the
-      // projector path and a separate MTP head.
-      ...presetLines({ mtp: true, mtpDraftMax: 2 }, { mmprojPath: "/p.gguf", mtp: { draftModelPath: "/h.gguf" } }).map((l) => l.split(" = ")[0]),
+      // projector path, a separate MTP head and the --fit floor.
+      ...presetLines({ mtp: true, mtpDraftMax: 2 }, { mmprojPath: "/p.gguf", mtp: { draftModelPath: "/h.gguf" }, fitCtx: true }).map((l) => l.split(" = ")[0]),
       // The lookup table's placement, and the globals: log verbosity and the slot directory.
       ...presetLines({ tablePlacement: "ram" }, { mmprojPath: null, facts: { lookupTable: { bytes: 1 } } }).map((l) => l.split(" = ")[0]),
       ...renderPreset([], { devices: null, placementLog: true, slotSavePath: "/tmp/slots" }).split("\n").filter((l) => l.includes(" = ")).map((l) => l.split(" = ")[0]),

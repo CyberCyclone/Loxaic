@@ -124,9 +124,21 @@ describe("fillDecision", () => {
   it("names the window when refusing, and where a host model's is set", () => {
     // A one-line first message refused by a 4,096-token window is a setting to
     // change, not a conversation to shorten.
-    const reason = cannotFitReason(4096);
+    const reason = cannotFitReason(4096, true);
     expect(reason).toContain("(4,096 tokens)");
+    expect(reason).toContain("An admin can also give this model a longer context");
     expect(reason).toContain("Context length in Settings > Host models");
+  });
+
+  it("points anyone using another provider's model at another model, not at a host setting", () => {
+    const reason = cannotFitReason(8192);
+    expect(reason).toContain("(8,192 tokens)");
+    expect(reason).toContain("pick a model with a longer context");
+    expect(reason).not.toContain("Host models");
+    // fillDecision says which, from what the run engine read of the model.
+    const over = { ...base, windowTokens: 8192, estimatedTokens: 9000, messagesSinceSummary: 1 };
+    expect(fillDecision(over)).toEqual({ action: "cannot", reason });
+    expect(fillDecision({ ...over, hostModel: true })).toEqual({ action: "cannot", reason: cannotFitReason(8192, true) });
   });
 
   it("keeps a reply's worth of room, never more than 1K tokens", () => {

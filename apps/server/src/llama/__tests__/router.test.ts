@@ -162,6 +162,7 @@ describe("managed runtime", () => {
     __resetModelCachesForTest();
     expect((await modelRunInfo(servable))?.loaded).toBe(true);
     expect(info?.nativeRuntime).toBe(true);
+    expect(info?.hostModel).toBe(true);
   });
 
   it("serves a model whose quant the router would rename, under the id it was downloaded as", async () => {

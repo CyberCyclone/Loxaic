@@ -26,7 +26,7 @@ The managed llama.cpp router: runtime install, preset file, HF downloads, GGUF p
 
 - Never pick the CPU automatically: `auto` resolves to Metal/CUDA/Vulkan or `needs-gpu`; a GPU build whose `--list-devices` finds no GPU is an error. CPU needs `cpuAcknowledged`.
 - Fit labels are server-side only (`fit.ts`); `unknown` is never "will fit".
-- A blank context length is written with `fit-ctx = FIT_CTX_FLOOR` (`presetLines`) and judged at `defaultFitCtx`; keep the two the same figure.
+- A blank context length gets `fit-ctx = FIT_CTX_FLOOR` (`presetLines`) only for a build whose `--help` lists it, and only where `--fit` sizes the model (`fitSizes`); `defaultFitCtx` judges it the same way (per sequence; the trained length where `--fit` gives up). Keep the two in step.
 - Every consumer of "what this model loads with" (preset, `footprintBytes`, `fitFor`, listing window) goes through `settingsForStage`/`effectiveSettings`, never `loadSettings`.
 
 ## Pinning

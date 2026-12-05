@@ -100,6 +100,7 @@ export function modelSection(row: LocalModelRow, globals: PresetGlobals): string
       mmprojPath: mmproj ? safeValue(modelFilePath(row.repo, row.revision, mmproj.path)) : null,
       facts: rowMeta(row),
       mtp: mtpDraft(row),
+      fitCtx: globals.options?.byName.has("fit-ctx") === true,
     }),
     ...yarnLines(row, stage),
     // The admin's own options last, after everything Loxaic writes. A key here
