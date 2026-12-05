@@ -1,6 +1,7 @@
 /**
  * The Host models list as an admin uses it day to day: which models are in
- * memory, loading and unloading them, saving a loaded model's settings
+ * memory, loading and unloading them, ending a load that has not finished
+ * (Cancel, or disabling the model), saving a loaded model's settings
  * (which reloads it with them), restarting llama.cpp, and where a loaded
  * model's memory actually is — VRAM, RAM, or the model file on the SSD.
  *
@@ -13,15 +14,15 @@
  * splits its graph 17 ways while its GPU layers are automatic, the way
  * llama.cpp's --fit did to Flash-Next on Pheonix.
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { browser } from '@wdio/globals';
 import { adminCreds, provisionAdmin } from '../helpers/auth.ts';
-import { LLAMA_DIR, mockHf } from '../../scripts/standup.ts';
+import { FAKE_LOAD_HOLD_FILE, LLAMA_DIR, mockHf } from '../../scripts/standup.ts';
 import { shot } from '../helpers/screenshot.ts';
 import { isVisible, platform, scrollTo, tap, waitForAbsent, waitForFreshText, waitForVisible } from '../helpers/selectors.ts';
 import { openSettings, signIn } from '../helpers/app.ts';
-import { adminApi, downloadMockModel, downloadTinyModel, patchModel, removeMockModels, routerEvents, routerName } from '../helpers/hostModels.ts';
+import { adminApi, downloadMockModel, downloadTinyModel, patchModel, removeMockModels, routerEvents, routerName, waitUntilTrue } from '../helpers/hostModels.ts';
 
 /** The model's section of the preset file the router loads models from. */
 function presetSection(id: string): string {
@@ -91,6 +92,54 @@ describe('host models: loaded, loading, and where the memory is', () => {
     await tap(`localModels.unload.${tiny}`);
     await stateIs(tiny, 'Not loaded');
     expect(routerEvents().at(-1)).toMatchObject({ event: 'unload', model: routerName(tiny) });
+  });
+
+  // While FAKE_LOAD_HOLD_FILE exists the fake's loads never finish by
+  // themselves, as a stuck one does.
+  it('cancels a load that has not finished, and the model stays unloaded', async () => {
+    writeFileSync(FAKE_LOAD_HOLD_FILE, '');
+    try {
+      await scrollTo(`localModels.load.${tiny}`);
+      await tap(`localModels.load.${tiny}`);
+      await stateIs(tiny, 'Loading');
+      await waitUntilTrue(() => routerEvents().some((e) => e.event === 'load-start' && e.model === routerName(tiny)), 10_000, '[e2e] the load never reached llama.cpp');
+      await scrollTo(`localModels.cancelLoad.${tiny}.label`);
+      await waitForFreshText(`localModels.cancelLoad.${tiny}.label`, 'Cancel load');
+      await shot('host-models-cancel-load');
+      await tap(`localModels.cancelLoad.${tiny}`);
+      await stateIs(tiny, 'Not loaded', 10_000);
+      expect(routerEvents().at(-1)).toMatchObject({ event: 'unload', model: routerName(tiny), reason: 'while-loading' });
+    } finally {
+      rmSync(FAKE_LOAD_HOLD_FILE, { force: true });
+    }
+    // Nothing of it is left holding the next load up.
+    await scrollTo(`localModels.load.${tiny}`);
+    await tap(`localModels.load.${tiny}`);
+    await stateIs(tiny, 'Loaded');
+    await scrollTo(`localModels.unload.${tiny}`);
+    await tap(`localModels.unload.${tiny}`);
+    await stateIs(tiny, 'Not loaded');
+  });
+
+  it('stops a load when the model is disabled, and does not say it is still loading', async () => {
+    writeFileSync(FAKE_LOAD_HOLD_FILE, '');
+    try {
+      await scrollTo(`localModels.load.${tiny}`);
+      await tap(`localModels.load.${tiny}`);
+      await stateIs(tiny, 'Loading');
+      await waitUntilTrue(() => routerEvents().some((e) => e.event === 'load-start' && e.model === routerName(tiny)), 10_000, '[e2e] the load never reached llama.cpp');
+      await scrollTo(`localModels.toggle.${tiny}`);
+      await tap(`localModels.toggle.${tiny}`);
+      await waitUntilTrue(
+        () => routerEvents().some((e) => e.event === 'unload' && e.model === routerName(tiny) && e.reason === 'while-loading'),
+        10_000,
+        '[e2e] disabling never stopped the load',
+      );
+    } finally {
+      rmSync(FAKE_LOAD_HOLD_FILE, { force: true });
+    }
+    await tap(`localModels.toggle.${tiny}`);
+    await stateIs(tiny, 'Not loaded', 10_000);
   });
 
   it('shows where a loaded model is — the lookup table read from the SSD — and warns about the split graph', async () => {

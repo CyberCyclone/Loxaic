@@ -32,6 +32,12 @@ The managed llama.cpp router: runtime install, preset file, HF downloads, GGUF p
 
 - Only enabled models pin; disabling unpins; unpinning unloads nothing (`routes/admin-local-models.ts`).
 
+## Loads under the room lock (`room.ts`)
+
+- Wait for a load Loxaic asked for with `loadAndWait`/`waitForLoad`, never `waitForModelStatus(…, "loaded")`: the lock is held until the wait ends, and a load the router stopped, disabled or restarted never reads `loaded`.
+- Cancel a load from outside the lock (`requestUnload` aborts its controller); one queued behind the lock is let go at once. Never cancel or unload one a request is waiting on (`inFlight`, `unloadCancelledLoad`).
+- b12930 lists a load it killed as `failed`: tell the two apart by its own line (`killedWhileLoading`), never by the flag.
+
 ## Device loss and load failures
 
 - Blame MTP only when the load actually drafted. Never refuse MTP ahead of time, nor for concurrency; explain failures instead (`load-failure.ts`).

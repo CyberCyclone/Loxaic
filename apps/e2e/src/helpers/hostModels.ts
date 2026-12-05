@@ -93,6 +93,9 @@ export const routerName = (id: string): string => id.replace(':', '@');
 export interface RouterEvent {
   event: string;
   model: string;
+  /** On an "unload": "reload" when a preset reload did it, "while-loading"
+   * when it killed a load under way. */
+  reason?: string;
   section?: Record<string, string>;
   /** On a "chat" event: the thinking fields the request carried. */
   reasoning_effort?: string | null;

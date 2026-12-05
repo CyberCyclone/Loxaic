@@ -9,7 +9,7 @@ import { localModels } from "@loxaic/db/schema";
 import { invalidateLocalModelCache } from "../catalog.ts";
 import { isLoadFailure, loadFailureMessage } from "../load-failure.ts";
 import { __resetRoomForTest } from "../room.ts";
-import { __resetRouterForTest, __setHardwareForTest, ensureRuntime, explainModelLoadFailure } from "../router.ts";
+import { __resetRouterForTest, __setHardwareForTest, ensureRuntime, explainModelLoadFailure, killedWhileLoading } from "../router.ts";
 import { streamCompletion } from "../../inference/provider.ts";
 
 /**
@@ -71,6 +71,24 @@ describe("why a model failed to load", () => {
     ];
     expect(explainModelLoadFailure(beside, NAME)).toBe("load: failed to open file");
     expect(explainModelLoadFailure([`spawning server instance with name=${NAME} on port 51234`, "[51234] 0.1 I all is well"], NAME)).toBeNull();
+  });
+
+  describe("a load the router killed", () => {
+    // b12930's own lines for an unload reaching a model still loading.
+    const spawn = (port: number, name = NAME) => `0.00.530.863 I srv          load: spawning server instance with name=${name} on port ${String(port)}`;
+    const kill = (name = NAME) => `0.00.547.343 W srv        unload: model name=${name} is still loading, force-killing`;
+    const exited = `0.00.558.519 I srv           run: instance name=${NAME} exited with status 99`;
+
+    it("is told from one that failed by itself by the router's own line", () => {
+      expect(killedWhileLoading([spawn(54328), kill(), exited], NAME)).toBe(true);
+      expect(killedWhileLoading([spawn(54328), "[54328] 0.1 E srv  load: failed to open file", `instance name=${NAME} exited with status 1`], NAME)).toBe(false);
+    });
+
+    it("reads only the model's newest load, and only its own name", () => {
+      expect(killedWhileLoading([spawn(54328), kill(), exited, spawn(54329)], NAME)).toBe(false);
+      expect(killedWhileLoading([spawn(54328), kill("someone/else@Q4_K_M")], NAME)).toBe(false);
+      expect(killedWhileLoading([kill()], NAME)).toBe(false);
+    });
   });
 
   const row = (over: Record<string, unknown>) =>

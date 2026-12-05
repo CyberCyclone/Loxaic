@@ -10,7 +10,7 @@ import { Icon } from '@/components/ui/icon';
 import { Switch } from '@/components/ui/switch';
 import { FitBadge } from './FitBadge';
 import { PlacementBar } from './PlacementBar';
-import { etaSeconds, formatBytes, formatEta, LOAD_STATE_TEXT, modelLoadState, progressPercent, unloadBlockedReason } from '@/lib/localModels';
+import { etaSeconds, formatBytes, formatEta, LOAD_STATE_TEXT, loadAction, modelLoadState, progressPercent } from '@/lib/localModels';
 import { mtpBadge } from '@/lib/mtp';
 import { useServerReachable } from '@/lib/connection';
 import { TRUNCATE_TEXT } from '@/lib/truncate';
@@ -65,6 +65,7 @@ export function InstalledRow({ model, audience, onToggle, onPin, onLoad, onUnloa
   }, [model.bytesDone, model.status, model.sizeBytes]);
 
   const loadState = modelLoadState(model);
+  const action = loadAction(model);
   const pinned = model.pinned === true;
   const reachable = useServerReachable();
   const badge = mtpBadge(model);
@@ -164,9 +165,9 @@ export function InstalledRow({ model, audience, onToggle, onPin, onLoad, onUnloa
           <PlacementBar placement={model.placement} testID={`localModels.placement.${model.id}`} />
         </Box>
       )}
-      {!inProgress && loadState === 'loaded' && pinned && (
+      {!inProgress && action && action.kind !== 'load' && action.blocked && (
         <Text testID={`localModels.unloadBlocked.${model.id}`} size="2xs" className="mt-2 text-muted-foreground">
-          {unloadBlockedReason(model)}
+          {action.blocked}
         </Text>
       )}
 
@@ -245,29 +246,28 @@ export function InstalledRow({ model, audience, onToggle, onPin, onLoad, onUnloa
           </Pressable>
         ) : (
           <>
-            {model.enabled && loadState === 'loaded' ? (
+            {action?.kind === 'unload' || action?.kind === 'cancel' ? (
               <Pressable
-                testID={`localModels.unload.${model.id}`}
-                disabled={!reachable || unloadBlockedReason(model) !== null}
+                testID={`localModels.${action.kind === 'cancel' ? 'cancelLoad' : 'unload'}.${model.id}`}
+                disabled={!reachable || action.blocked !== null}
                 onPress={onUnload}
-                accessibilityHint={unloadBlockedReason(model) ?? undefined}
+                accessibilityHint={action.blocked ?? undefined}
                 className="flex-row items-center gap-1 p-1"
               >
-                <Icon as={PowerOff} size="xs" className={unloadBlockedReason(model) ? 'text-muted-foreground/50' : 'text-muted-foreground'} />
-                <Text size="xs" className={unloadBlockedReason(model) ? 'text-muted-foreground/50' : 'text-muted-foreground'}>
-                  Unload
+                <Icon as={action.kind === 'cancel' ? X : PowerOff} size="xs" className={action.blocked ? 'text-muted-foreground/50' : 'text-muted-foreground'} />
+                <Text
+                  testID={`localModels.${action.kind === 'cancel' ? 'cancelLoad' : 'unload'}.${model.id}.label`}
+                  size="xs"
+                  className={action.blocked ? 'text-muted-foreground/50' : 'text-muted-foreground'}
+                >
+                  {action.kind === 'cancel' ? 'Cancel load' : 'Unload'}
                 </Text>
               </Pressable>
-            ) : model.enabled ? (
-              <Pressable
-                testID={`localModels.load.${model.id}`}
-                disabled={!reachable || loadState === 'loading'}
-                onPress={onLoad}
-                className="flex-row items-center gap-1 p-1"
-              >
+            ) : action?.kind === 'load' ? (
+              <Pressable testID={`localModels.load.${model.id}`} disabled={!reachable} onPress={onLoad} className="flex-row items-center gap-1 p-1">
                 <Icon as={Power} size="xs" className="text-muted-foreground" />
                 <Text size="xs" className="text-muted-foreground">
-                  {loadState === 'loading' ? 'Loading…' : 'Load'}
+                  Load
                 </Text>
               </Pressable>
             ) : null}

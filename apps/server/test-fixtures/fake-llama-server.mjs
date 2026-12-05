@@ -295,7 +295,20 @@ function promptText(messages) {
   return messages.map((m) => `<|${m.role}|>${said(m)}`).join("\n");
 }
 
-function unload(id) {
+function unload(id, { reload = false } = {}) {
+  if (status.get(id) === "loading") {
+    // b12930 kills a child that is still loading ("is still loading,
+    // force-killing"); the pending `/models/load` then never loads it. The
+    // killed child exits non-zero, so the model then reads `failed`, as one
+    // that failed by itself does; a reload lists the section afresh, without.
+    process.stderr.write(`0.00.000.300 W srv        unload: model name=${id} is still loading, force-killing\n`);
+    status.set(id, "unloaded");
+    announced.delete(id);
+    if (reload) failed.delete(id);
+    else failed.add(id);
+    logEvent({ event: "unload", model: id, reason: "while-loading" });
+    return;
+  }
   if (status.get(id) !== "loaded") return;
   // `LOXAIC_FAKE_UNLOAD_STUCK` names a file whose presence makes every unload
   // not take, read on each one: the router answers, as the real one does before
@@ -316,6 +329,20 @@ function unload(id) {
   writeVram();
 }
 
+/**
+ * As the real router: each load is a child on its own port, announced on the
+ * router's output when the load starts, with the child's lines forwarded as
+ * `[    P] line`.
+ */
+function spawnChild(id) {
+  const childPort = 40000 + (spawnCount++ % 20000);
+  childPorts.set(id, childPort);
+  process.stderr.write(`0.00.000.100 I srv    operator(): spawning server instance with name=${id} on port ${childPort}\n`);
+  return childPort;
+}
+/** Slow loads announced when they started, which `load` finishes. */
+const announced = new Set();
+
 function load(id) {
   if (!preset.sections.has(id)) return false;
   lastUse.set(id, Date.now());
@@ -324,11 +351,7 @@ function load(id) {
     const others = loadedIds().sort((a, b) => (lastUse.get(a) ?? 0) - (lastUse.get(b) ?? 0));
     while (others.length >= modelsMax) unload(others.shift());
   }
-  // As the real router: each load is a child on its own port, announced on
-  // the router's output, with the child's lines forwarded as `[    P] line`.
-  const childPort = 40000 + (spawnCount++ % 20000);
-  childPorts.set(id, childPort);
-  process.stderr.write(`0.00.000.100 I srv    operator(): spawning server instance with name=${id} on port ${childPort}\n`);
+  const childPort = announced.delete(id) ? childPorts.get(id) : spawnChild(id);
   // As the real child: an unknown speculative type, or a draft file that is
   // not there, fails the load (not the router). A model file named "Crashy"
   // loaded with MTP dies the way llama.cpp b11342 dies loading
@@ -451,9 +474,17 @@ function reload() {
     const now = next.sections.get(id);
     const was = loadedArgs.get(id);
     if (!now) {
+      // Removing a section kills a load under way, as b12930 does.
+      if (status.get(id) === "loading") unload(id, { reload: true });
       status.delete(id);
       loadedArgs.delete(id);
       slotState.delete(id);
+    } else if (
+      status.get(id) === "loading" &&
+      JSON.stringify({ ...next.globals, ...now }) !== JSON.stringify({ ...preset.globals, ...preset.sections.get(id) })
+    ) {
+      // A changed section stops a load under way too, as b12930 does.
+      unload(id, { reload: true });
     } else if (was && JSON.stringify({ ...next.globals, ...now }) !== was) {
       status.set(id, "unloaded");
       loadedArgs.delete(id);
@@ -508,13 +539,39 @@ const server = createServer(async (req, res) => {
   }
   if (url.pathname === "/models/load" && req.method === "POST") {
     const body = await readBody(req);
+    // `LOXAIC_FAKE_LOAD_HOLD` names a file whose presence keeps every load
+    // `loading` until it goes, read on each request: a load that does not
+    // finish by itself, for a test of ending one. Answered at once, as the
+    // real router answers before its child is up.
+    const holdFile = process.env.LOXAIC_FAKE_LOAD_HOLD;
+    if (holdFile && existsSync(holdFile) && preset.sections.has(body.model) && status.get(body.model) !== "loaded") {
+      const id = body.model;
+      status.set(id, "loading");
+      failed.delete(id);
+      spawnChild(id);
+      announced.add(id);
+      logEvent({ event: "load-start", model: id });
+      void (async () => {
+        while (existsSync(holdFile) && status.get(id) === "loading") await new Promise((r) => setTimeout(r, 50));
+        if (status.get(id) !== "loading") return;
+        status.set(id, "unloaded");
+        load(id);
+      })();
+      return json(res, 200, { success: true });
+    }
     // A load that takes a moment, as a real one does (LOXAIC_FAKE_LOAD_MS), so
     // a context-stage switch can be watched reloading. The model reads as
     // `loading` meanwhile, and an unload during it wins.
     const loadMs = Number(process.env.LOXAIC_FAKE_LOAD_MS ?? 0);
     if (loadMs > 0 && preset.sections.has(body.model) && status.get(body.model) !== "loaded") {
       status.set(body.model, "loading");
-      await new Promise((r) => setTimeout(r, loadMs));
+      failed.delete(body.model);
+      spawnChild(body.model);
+      announced.add(body.model);
+      // Over early once something ends the load (an unload, a reload, a
+      // removal), as a killed child is.
+      const until = Date.now() + loadMs;
+      while (Date.now() < until && status.get(body.model) === "loading") await new Promise((r) => setTimeout(r, 25));
       if (status.get(body.model) !== "loading") return json(res, 200, { success: true });
       status.set(body.model, "unloaded");
     }
