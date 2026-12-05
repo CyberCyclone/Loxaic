@@ -11,6 +11,7 @@ import { formatWindow } from '@/lib/contextStages';
 import {
   describeFit,
   draftFactor,
+  isEstimate,
   suggestStages,
   type StageDraft,
   type StagesDraft,
@@ -148,7 +149,7 @@ export function ContextStagesEditor({ draft, onChange, standard, meta, fits, err
                   </HStack>
                   {fit && !error && (
                     <HStack space="sm" className="items-center">
-                      <FitBadge label={fit.label} testID={`localModels.stage.${String(i)}.fit`} />
+                      <FitBadge label={fit.label} estimate={isEstimate(fit)} pending={fit.pending} testID={`localModels.stage.${String(i)}.fit`} />
                       <Text testID={`localModels.stage.${String(i)}.fitText`} size="2xs" className="min-w-0 flex-1 text-muted-foreground">
                         {describeFit(fit)}
                       </Text>

@@ -38,6 +38,18 @@ export function slotSaveDir(): string {
   return path.join(llamaDir(), "slots");
 }
 
+/** Header-only stand-ins for GGUFs not downloaded, each made, measured and
+ * removed by weight-report.ts. Inside the llama directory because in attach
+ * mode the sidecar measures them through the shared volume. */
+export function fitStubsDir(): string {
+  return path.join(llamaDir(), "fit-stubs");
+}
+
+/** What llama.cpp said about each model's weights (weight-report.ts). */
+export function fitCachePath(): string {
+  return path.join(llamaDir(), "fit-cache.json");
+}
+
 /** The preset file the router reads. The only file admin input reaches the
  * router through — see load-settings.ts. */
 export function presetPath(): string {

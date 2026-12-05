@@ -36,6 +36,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const FAKE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../server/test-fixtures/fake-llama-server.mjs');
+const FAKE_FIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../server/test-fixtures/fake-llama-fit-params.mjs');
 
 export interface MockLlamaReleases {
   /** `LLAMA_RELEASES_API_URL`. */
@@ -56,8 +57,8 @@ interface Archive {
   sha256: string;
 }
 
-/** A tar.gz holding `llama-<name>/llama-server`, padded so that a download
- * takes long enough to watch. */
+/** A tar.gz holding `llama-<name>/llama-server` and `llama-fit-params`, as a
+ * real release does, padded so that a download takes long enough to watch. */
 function buildArchive(dir: string, name: string, extraEnv = ''): Archive {
   const src = path.join(dir, `src-${name}`);
   const inner = path.join(src, `llama-${name}`);
@@ -67,6 +68,7 @@ function buildArchive(dir: string, name: string, extraEnv = ''): Archive {
     `#!/bin/sh\nexport LOXAIC_FAKE_VERSION=${name}\n${extraEnv}\nexec "${process.execPath}" "${FAKE}" "$@"\n`,
     { mode: 0o755 },
   );
+  writeFileSync(path.join(inner, 'llama-fit-params'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_FIT}" "$@"\n`, { mode: 0o755 });
   // Random, so gzip cannot shrink it away.
   writeFileSync(path.join(inner, 'libpadding.so'), randomBytes(1024 * 1024));
   const out = path.join(dir, `${name}.tar.gz`);

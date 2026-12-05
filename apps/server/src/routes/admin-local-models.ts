@@ -25,6 +25,7 @@ import {
   onMtpHeadSettled,
   pauseDownload,
   queueDownload,
+  quantTarget,
   queueMtpHead,
   removeMtpHead,
   removeFiles,
@@ -42,6 +43,7 @@ import { bestFit, type FitLabel } from "../llama/fit.ts";
 import { HfError, repoDetails, repoFiles, searchModels, type HfSort } from "../llama/hf.ts";
 import { checkMtpSetting, checkTableSetting, LOAD_SETTINGS, LoadSettingsError, normalizeLoadSettings } from "../llama/load-settings.ts";
 import { refreshMemory } from "../llama/memory.ts";
+import { cachedReportsForRepo, loadWeightCache, rememberProjector, requestWeights, rowTarget, rowWeights, weightStatus } from "../llama/weight-report.ts";
 import { describePlacement, measuredFrom, type Placement } from "../llama/placement.ts";
 import { measuredForPort } from "../llama/residency.ts";
 import { loadErrorFor, loadRequested, NoRoomError, pinErrorFor, requestLoad, requestUnload, UnloadRefusedError } from "../llama/room.ts";
@@ -175,7 +177,7 @@ function modelView(
         }
       : null,
     /** At the settings it loads with now, its active stage's included. */
-    fit: fitFor(row.sizeBytes, meta, settings, row.id, mtpFitInput(row, settings)),
+    fit: fitFor(rowWeights(row, { vision: settings.vision }), meta, settings, row.id, mtpFitInput(row, settings)),
     /** The router's view: `loaded`, `loading`, `unloaded`, `sleeping`, or null
      * when it cannot be asked. */
     runtimeStatus: loadRequested(row.id) && status?.value !== "loaded" ? "loading" : (status?.value ?? null),
@@ -198,6 +200,10 @@ async function fullView() {
   await refreshRuntimeState();
   await refreshMemory();
   const rows = await listLocalModelRows();
+  // Each downloaded model measured once per build and device set (a cached
+  // answer starts nothing); the screen polls, so a figure lands on its own.
+  await loadWeightCache();
+  for (const row of rows) if (row.status === "ready") requestWeights(rowTarget(row));
   const statuses = await routerModelStatuses();
   const placements = await placementsFor(rows, statuses);
   // A reload whose prompt caches were not saved for want of disk: the admin is
@@ -638,15 +644,32 @@ export function adminLocalModelRoutes(app: FastifyInstance, opts: { authorize?: 
       await refreshMemory();
       const results = await searchModels({ q: q.q, author: q.author, sort, vision: q.vision === "1" || q.vision === "true" });
       const rows = await listLocalModelRows();
+      await loadWeightCache();
       return {
-        results: results.map((r) => ({
-          ...r,
-          // A search result has no file list, so the label is for a typical
-          // 4-bit quant of a model this size (~0.6 bytes a parameter) — the
-          // quant most people pick, and the one the details sheet leads with.
-          fit: (r.params ? fitFor(r.params * 0.6, {}).label : "unknown") satisfies FitLabel,
-          downloaded: rows.filter((m) => m.repo === r.repo).map((m) => m.quant),
-        })),
+        results: results.map((r) => {
+          // A repo whose quants llama.cpp has measured here (its details were
+          // opened, or it is downloaded) is labelled by its best measured
+          // quant. Otherwise a search result has no file list, so the label is
+          // an estimate for a typical 4-bit quant of a model this size (~0.6
+          // bytes a parameter), and says so.
+          // The best of what is known: any measured quant, priced with the
+          // projector as the details sheet prices it, and the 4-bit estimate.
+          // Measured only when a measurement is what gives the best label;
+          // one big quant measured "won't fit" must not hide that a 4-bit
+          // one would.
+          const measured = cachedReportsForRepo(r.repo).map(
+            (m) => fitFor({ status: { report: m.report, pending: false, reason: null }, fileBytes: 0, projectorBytes: r.vision ? m.projectorBytes : 0 }, {}).label,
+          );
+          const estimate: FitLabel = r.params ? fitFor(r.params * 0.6, {}).label : "unknown";
+          const bestMeasured = measured.length > 0 ? bestFit(measured) : null;
+          const fit = bestMeasured ? bestFit([bestMeasured, estimate]) : estimate;
+          return {
+            ...r,
+            fit,
+            fitBasis: bestMeasured !== null && bestMeasured === fit ? ("measured" as const) : ("estimate" as const),
+            downloaded: rows.filter((m) => m.repo === r.repo).map((m) => m.quant),
+          };
+        }),
       };
     } catch (err) {
       return fail(reply, err);
@@ -675,21 +698,54 @@ export function adminLocalModelRoutes(app: FastifyInstance, opts: { authorize?: 
       await refreshMemory();
       const details = await repoDetails(repo ?? "");
       const rows = await listLocalModelRows();
+      await loadWeightCache();
       const meta = { nLayers: null };
       const mmprojSize = details.files.mmproj[0]?.size ?? 0;
+      if (details.summary.vision) rememberProjector(details.summary.repo, details.files.revision, mmprojSize);
       const quants = details.files.quants.map((q) => {
         const row = rows.find((m) => m.id === `${details.summary.repo}:${q.quant}`);
+        // Measured in the order shown, without waiting: the sheet asks again
+        // while any quant is still `pending`. A downloaded quant is measured
+        // from its own files; the rest from header-only stubs.
+        const target = row?.status === "ready" && row.revision === details.files.revision ? rowTarget(row) : quantTarget(details.summary.repo, details.files.revision, q);
+        requestWeights(target);
         // A quant already downloaded is measured as the model it is, so one
         // that is loaded (or pinned) counts its own memory as its own — the
         // same answer its installed row gives.
-        const fit = fitFor(q.sizeBytes + (details.summary.vision ? mmprojSize : 0), meta, {}, row?.id);
+        const fit = fitFor(
+          { status: weightStatus(target), fileBytes: q.sizeBytes, projectorBytes: details.summary.vision ? mmprojSize : 0 },
+          meta,
+          {},
+          row?.id,
+        );
         return { ...q, fit, downloadStatus: row?.status ?? null };
       });
+      // Over every quant: an estimate is an upper bound, so an estimated
+      // "will fit" is as true as a measured one.
       return {
         ...details,
         files: { ...details.files, quants },
         bestFit: bestFit(quants.map((q) => q.fit.label)),
       };
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  /**
+   * Measure a repo's quants where no sandbox is available: llama.cpp reads
+   * each quant's header outside one, which this machine does only when an
+   * admin asks (weight-report.ts). Answers at once; the sheet polls.
+   */
+  app.post("/v1/admin/local-models/hf/measure", async (request, reply) => {
+    await authorize(request, reply);
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    try {
+      const files = await repoFiles(typeof body.repo === "string" ? body.repo : "");
+      const repo = body.repo as string;
+      for (const q of files.quants) requestWeights(quantTarget(repo, files.revision, q), { consent: true });
+      reply.code(202);
+      return { ok: true };
     } catch (err) {
       return fail(reply, err);
     }
@@ -857,7 +913,7 @@ export function adminLocalModelRoutes(app: FastifyInstance, opts: { authorize?: 
     if (!row) return reply.code(404).send({ error: "Model not found" });
     try {
       const settings = normalizeLoadSettings(body.loadSettings ?? {}, rowMeta(row));
-      const weights = row.sizeBytes - (settings.vision === false ? (rowMmproj(row)?.size ?? 0) : 0);
+      const weights = rowWeights(row, { vision: settings.vision });
       // The draft stages, priced the way they would load: each one's context
       // and cache types on top of the draft base settings.
       const stagesDraft = body.contextStages !== undefined ? normalizeContextStages(body.contextStages, rowMeta(row), settings) : null;

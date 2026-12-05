@@ -76,6 +76,8 @@ export async function startDeviceNode(opts: { token: string; name: string; model
             LLAMA_MODE: 'managed',
             LOXAIC_LLAMA_SERVER_BIN: path.join(SERVER_DIR, 'test-fixtures/fake-llama-server.mjs'),
             LOXAIC_FAKE_HARDWARE: 'gpu',
+            // The fake fit tool is a Node script: run it as if sandboxed.
+            LOXAIC_TEST_FIT_SANDBOX: 'skip',
             LOXAIC_FAKE_DEVICES: 'FAKE0: E2E Fake GPU (24576 MiB, 24000 MiB free)',
             HF_ENDPOINT: mockHf().url,
           }

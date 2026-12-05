@@ -71,16 +71,34 @@ const MAX_TENSORS = 1_000_000;
  * of its own (`nextn.pre_projection.weight`, Gemma 4's `gemma4-assistant`). */
 const NEXTN_TENSOR = /^(?:blk\.\d+\.)?nextn\./;
 
+/**
+ * Where header bytes come from: a local file, or a range-fetched remote one
+ * (weight-report.ts reads a quant's header from HuggingFace before anything is
+ * downloaded). `size` is the whole file's, which every skip is bounded by.
+ */
+export interface ByteSource {
+  readonly size: number;
+  /** Reads up to `len` bytes at `pos` into `buf` at `off`; 0 at the end. */
+  read(buf: Buffer, off: number, len: number, pos: number): Promise<number>;
+}
+
+export function fileSource(fh: FileHandle, size: number): ByteSource {
+  return {
+    size,
+    read: async (buf, off, len, pos) => (await fh.read(buf, off, len, pos)).bytesRead,
+  };
+}
+
 class Reader {
   private buf = Buffer.alloc(0);
   private pos = 0;
   private filePos = 0;
   private eof = false;
+  private readonly size: number;
 
-  constructor(
-    private readonly fh: FileHandle,
-    private readonly size: number,
-  ) {}
+  constructor(private readonly src: ByteSource) {
+    this.size = src.size;
+  }
 
   /** Where the next read lands in the file. A skip that runs past the end is
    * a count that outlived the data backing it. */
@@ -91,7 +109,7 @@ class Reader {
   private async fill(n: number): Promise<void> {
     while (this.buf.length - this.pos < n && !this.eof) {
       const chunk = Buffer.alloc(Math.max(64 * 1024, n));
-      const { bytesRead } = await this.fh.read(chunk, 0, chunk.length, this.filePos);
+      const bytesRead = await this.src.read(chunk, 0, chunk.length, this.filePos);
       if (bytesRead === 0) {
         this.eof = true;
         break;
@@ -243,7 +261,7 @@ export async function readGgufFacts(file: string): Promise<GgufFacts> {
   };
   const fh = await open(file, "r");
   try {
-    const r = new Reader(fh, (await fh.stat()).size);
+    const r = new Reader(fileSource(fh, (await fh.stat()).size));
     if ((await r.u32()) !== MAGIC) throw new Error("Not a GGUF file");
     const version = await r.u32();
     if (version < 2) throw new Error("GGUF v1 is not supported");
@@ -328,44 +346,119 @@ export async function findTensor(file: string, name: string): Promise<GgufTensor
   const fh = await open(file, "r");
   try {
     const size = (await fh.stat()).size;
-    const r = new Reader(fh, size);
-    if ((await r.u32()) !== MAGIC) throw new Error("Not a GGUF file");
-    if ((await r.u32()) < 2) throw new Error("GGUF v1 is not supported");
-    const tensorCount = Number(await r.u64());
-    const kvCount = Number(await r.u64());
-    if (kvCount > MAX_KV) throw new Error("GGUF key count too large");
-    if (tensorCount > MAX_TENSORS) throw new Error("GGUF tensor count too large");
-    let alignment = 32;
-    for (let i = 0; i < kvCount; i++) {
-      const key = await r.str();
-      const type = await r.u32();
-      if (key === "general.alignment" && type === 4) {
-        const a = await r.u32();
-        if (a > 0 && a <= 1 << 20) alignment = a;
-        continue;
-      }
-      await skipValue(r, type);
-    }
-    const offsets: number[] = [];
-    let target: number | null = null;
-    for (let i = 0; i < tensorCount; i++) {
-      const tensorName = await r.str();
-      const dims = await r.u32();
-      if (dims > 8) throw new Error("GGUF tensor has too many dimensions");
-      r.skip(8 * dims + 4);
-      const offset = Number(await r.u64());
-      offsets.push(offset);
-      if (tensorName === name) target = offset;
-    }
-    if (target === null) return null;
-    const dataStart = Math.ceil(r.offset() / alignment) * alignment;
-    const next = offsets.filter((o) => o > target).reduce((a, b) => Math.min(a, b), Infinity);
-    const end = Number.isFinite(next) ? next : size - dataStart;
+    const span = await readHeaderSpan(fileSource(fh, size));
+    const target = span.tensors.find((t) => t.name === name)?.offset;
+    if (target === undefined) return null;
+    const next = span.tensors.map((t) => t.offset).filter((o) => o > target).reduce((a, b) => Math.min(a, b), Infinity);
+    const end = Number.isFinite(next) ? next : size - span.dataStart;
     const bytes = end - target;
-    return bytes > 0 && dataStart + end <= size ? { name, bytes } : null;
+    return bytes > 0 && span.dataStart + end <= size ? { name, bytes } : null;
   } finally {
     await fh.close();
   }
+}
+
+export interface HeaderSpan {
+  /** The GGUF version the file declares. */
+  version: number;
+  /** `general.alignment` as the file gives it (null when absent, or not a u32). */
+  alignmentKey: number | null;
+  /** Where tensor data begins: everything before it is the header. */
+  dataStart: number;
+  /** Each tensor as its info entry declares it, in file order: name, offset
+   * from `dataStart`, dimensions (each read as a 64-bit value) and type id. */
+  tensors: { name: string; offset: number; dims: bigint[]; type: number }[];
+}
+
+/**
+ * The extent of a GGUF header and its tensor list. Every key is skipped (the
+ * tensor infos follow the last), then the info list is walked, bounded like
+ * the MTP walk; the data starts at the next multiple of the file's alignment.
+ * Throws on anything malformed, and on a header that runs past the file
+ * (every skip is bounded by `src.size`). `dataStart` may still be past the end
+ * of a file with no data, which a caller that needs the data checks.
+ */
+export async function readHeaderSpan(src: ByteSource): Promise<HeaderSpan> {
+  const r = new Reader(src);
+  if ((await r.u32()) !== MAGIC) throw new Error("Not a GGUF file");
+  const version = await r.u32();
+  if (version < 2) throw new Error("GGUF v1 is not supported");
+  const tensorCount = Number(await r.u64());
+  const kvCount = Number(await r.u64());
+  if (kvCount > MAX_KV) throw new Error("GGUF key count too large");
+  if (tensorCount > MAX_TENSORS) throw new Error("GGUF tensor count too large");
+  let alignment = 32;
+  let alignmentKey: number | null = null;
+  for (let i = 0; i < kvCount; i++) {
+    const key = await r.str();
+    const type = await r.u32();
+    if (key === "general.alignment" && type === 4) {
+      alignmentKey = await r.u32();
+      if (alignmentKey > 0 && alignmentKey <= 1 << 20) alignment = alignmentKey;
+      continue;
+    }
+    await skipValue(r, type);
+  }
+  const tensors: HeaderSpan["tensors"] = [];
+  for (let i = 0; i < tensorCount; i++) {
+    const tensorName = await r.str();
+    const n = await r.u32();
+    if (n > 8) throw new Error("GGUF tensor has too many dimensions");
+    const dims: bigint[] = [];
+    for (let d = 0; d < n; d++) dims.push(await r.u64());
+    const type = await r.u32();
+    tensors.push({ name: tensorName, offset: Number(await r.u64()), dims, type });
+  }
+  return { version, alignmentKey, dataStart: Math.ceil(r.offset() / alignment) * alignment, tensors };
+}
+
+/** ggml's limits, which every GGUF llama.cpp accepts is within. */
+const GGML_MAX_DIMS = 4;
+const GGML_MAX_NAME = 64; // bytes, with its terminating NUL
+/** Type ids are small; every known one is below this. */
+const MAX_TYPE_ID = 64;
+const MAX_DIM = 2n ** 31n - 1n;
+const MAX_ELEMENTS = 2n ** 53n;
+
+/**
+ * Why a header is not one to hand llama.cpp's parser, or null when it is
+ * well formed. Checked in this memory-safe reader before llama.cpp ever sees a
+ * header from a file nobody chose to download (weight-report.ts): the GGUF
+ * format's own rules — a known version, an alignment that is a power of two,
+ * tensor names within ggml's length and unique, at most four dimensions each
+ * positive and bounded, a type id in range, and offsets that are aligned,
+ * distinct and inside the file. Parser bugs live in headers that break these
+ * (counts, sizes and offsets that overflow), so a header that keeps them is
+ * what llama.cpp is designed to read.
+ */
+export function headerProblem(span: HeaderSpan, fileSize: number): string | null {
+  if (span.version !== 2 && span.version !== 3) return `GGUF version ${String(span.version)} is not one llama.cpp reads`;
+  const a = span.alignmentKey;
+  if (a !== null && (a <= 0 || a > 1 << 20 || (a & (a - 1)) !== 0)) return "its alignment is not a power of two";
+  const alignment = a ?? 32;
+  const dataBytes = fileSize - span.dataStart;
+  if (dataBytes < 0) return "its header runs past the file";
+  const names = new Set<string>();
+  const offsets = new Set<number>();
+  for (const t of span.tensors) {
+    const bytes = Buffer.byteLength(t.name, "utf8");
+    if (bytes === 0 || bytes >= GGML_MAX_NAME) return "a tensor name is empty or too long";
+    if (names.has(t.name)) return `tensor ${t.name} is listed twice`;
+    names.add(t.name);
+    if (t.dims.length === 0 || t.dims.length > GGML_MAX_DIMS) return `tensor ${t.name} has ${String(t.dims.length)} dimensions`;
+    let elements = 1n;
+    for (const d of t.dims) {
+      if (d < 1n || d > MAX_DIM) return `tensor ${t.name} has a dimension out of range`;
+      elements *= d;
+      if (elements > MAX_ELEMENTS) return `tensor ${t.name} is too large`;
+    }
+    if (t.type < 0 || t.type >= MAX_TYPE_ID) return `tensor ${t.name} has an unknown type`;
+    if (!Number.isSafeInteger(t.offset) || t.offset % alignment !== 0) return `tensor ${t.name} is not aligned`;
+    if (t.offset >= dataBytes && !(t.offset === 0 && dataBytes === 0)) return `tensor ${t.name} starts past the end of the file`;
+    if (offsets.has(t.offset)) return `two tensors start at the same offset`;
+    offsets.add(t.offset);
+  }
+  return null;
 }
 
 /** Whether one GGUF file (a part of a split model) holds a nextn tensor. Every
@@ -373,7 +466,7 @@ export async function findTensor(file: string, name: string): Promise<GgufTensor
 export async function hasNextnTensor(file: string): Promise<boolean> {
   const fh = await open(file, "r");
   try {
-    const r = new Reader(fh, (await fh.stat()).size);
+    const r = new Reader(fileSource(fh, (await fh.stat()).size));
     if ((await r.u32()) !== MAGIC) throw new Error("Not a GGUF file");
     if ((await r.u32()) < 2) throw new Error("GGUF v1 is not supported");
     const tensorCount = Number(await r.u64());

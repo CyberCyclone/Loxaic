@@ -392,7 +392,33 @@ function stripFrontMatter(text: string): string {
   return end < 0 ? text : text.slice(end + 4).replace(/^\s+/, "");
 }
 
-export async function repoDetails(repo: string): Promise<RepoDetails> {
+/** How long a repo's details answer for it. The quant sheet asks again every
+ * 1.5 s while quants are being measured; without this, each ask was four
+ * HuggingFace requests, enough over a long measurement to be rate-limited. */
+const DETAILS_FRESH_MS = 60_000;
+const detailsCache = new Map<string, { at: number; value: Promise<RepoDetails> }>();
+
+export function repoDetails(repo: string): Promise<RepoDetails> {
+  const hit = detailsCache.get(repo);
+  if (hit && Date.now() - hit.at < DETAILS_FRESH_MS) return hit.value;
+  const value = fetchRepoDetails(repo);
+  const entry = { at: Date.now(), value };
+  detailsCache.set(repo, entry);
+  // A failure is not kept: the next ask tries again.
+  value.catch(() => { if (detailsCache.get(repo) === entry) detailsCache.delete(repo); });
+  if (detailsCache.size > 200) {
+    const oldest = detailsCache.keys().next();
+    if (!oldest.done) detailsCache.delete(oldest.value);
+  }
+  return value;
+}
+
+/** Test seam. */
+export function __clearRepoDetailsCacheForTest(): void {
+  detailsCache.clear();
+}
+
+async function fetchRepoDetails(repo: string): Promise<RepoDetails> {
   if (!isRepoId(repo)) throw new HfError("That is not a HuggingFace repository name", 400);
   const params = new URLSearchParams();
   for (const e of EXPAND) params.append("expand[]", e);
@@ -424,6 +450,74 @@ export async function repoDetails(repo: string): Promise<RepoDetails> {
 /** Where a file of a pinned revision downloads from. */
 export function resolveUrl(repo: string, revision: string, filePath: string): string {
   return `${hfEndpoint()}/${repo}/resolve/${revision}/${filePath.split("/").map(encodeURIComponent).join("/")}`;
+}
+
+/** How long one ranged read may take, body included. */
+const RANGE_TIMEOUT_MS = 60_000;
+
+/**
+ * Bytes `start`..`endInclusive` of a file at a pinned revision — a GGUF
+ * header, read before anything is downloaded (weight-report.ts). A server that
+ * ignores `Range` answers 200 with the whole file: that body is read from the
+ * start up to `endInclusive` and no further, and `start` in the answer says
+ * where the bytes really begin. Never more than `endInclusive + 1` bytes are
+ * read, whatever the server sends.
+ */
+export async function hfFetchRange(
+  repo: string,
+  revision: string,
+  filePath: string,
+  start: number,
+  endInclusive: number,
+): Promise<{ start: number; bytes: Buffer }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => { controller.abort(); }, RANGE_TIMEOUT_MS);
+  try {
+    const res = await fetch(resolveUrl(repo, revision, filePath), {
+      signal: controller.signal,
+      headers: { ...hfHeaders(), Range: `bytes=${String(start)}-${String(endInclusive)}` },
+    });
+    if (res.status !== 206 && res.status !== 200) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new HfError(redact(`HuggingFace answered HTTP ${String(res.status)} for ${basename(filePath)}`), res.status);
+    }
+    let from = 0;
+    if (res.status === 206) {
+      const m = /^bytes (\d+)-\d+\/(?:\d+|\*)$/.exec(res.headers.get("content-range") ?? "");
+      if (!m || Number(m[1]) !== start) {
+        await res.body?.cancel().catch(() => undefined);
+        throw new HfError(`HuggingFace answered a different range than asked for ${basename(filePath)}`, 502);
+      }
+      from = start;
+    }
+    const bytes = await readCappedBytes(res, endInclusive - from + 1);
+    return { start: from, bytes };
+  } catch (err) {
+    if (err instanceof HfError) throw err;
+    throw new HfError(redact(`Could not reach HuggingFace: ${err instanceof Error ? err.message : String(err)}`), 0);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** A response body's bytes up to `maxBytes`, never past it. */
+async function readCappedBytes(res: Response, maxBytes: number): Promise<Buffer> {
+  if (!res.body) return Buffer.alloc(0);
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (total + value.length >= maxBytes) {
+      chunks.push(value.subarray(0, maxBytes - total));
+      await reader.cancel().catch(() => undefined);
+      break;
+    }
+    chunks.push(value);
+    total += value.length;
+  }
+  return Buffer.concat(chunks);
 }
 
 /** Explain an HTTP failure on a download in words an admin can act on. */

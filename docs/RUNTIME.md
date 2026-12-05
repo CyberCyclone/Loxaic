@@ -482,11 +482,26 @@ does not have an option, the row is kept but not passed, and the screen says so.
 ### Choosing a model
 
 Search by model name, by publisher, or both (`unsloth/qwen`). Every result and
-every quant carries a **Will fit / Might fit / Won't fit** label, estimated from
-the file size, a KV cache for the context, and the memory of the GPUs in use (or
-system RAM, on the CPU). A download labelled *Won't fit* asks first. The label
-is an estimate; llama.cpp itself leaves layers on the CPU, in system RAM, when a
-model almost fits, which is the *Might fit* band.
+every quant carries a **Will fit / Might fit / Won't fit** label: the model's
+weights on the GPU, a KV cache for the context, against the memory of the GPUs
+in use (or system RAM, on the CPU). A download labelled *Won't fit* asks first.
+llama.cpp itself leaves layers on the CPU, in system RAM, when a model almost
+fits, which is the *Might fit* band.
+
+The weights on the GPU are **llama.cpp's own figure**, not the file size. Some
+models keep large tensors off the GPU: Qwen4's n-gram table (10–20 GB) is read
+from disk as needed, so a file far larger than the GPU can still fit. When a
+quant list opens, Loxaic reads each quant's header from HuggingFace (about
+11 MB for a large model, a few KB for a part holding only a table), lays it
+out as a sparse file the size of the real one, and asks the running build's
+`llama-fit-params` where each tensor would go; nothing is downloaded but the
+headers, and the stand-in files are removed straight away. Downloaded models
+are measured from their own files. Until a quant is measured, and whenever it
+cannot be (no build installed yet, a disk without sparse files, a build too old
+to load the model), its label is worked out from the whole file size and says
+**(estimate)**; a build that cannot load the model also says why, in
+llama.cpp's own words. A search result is labelled by its measured quants once
+its list has been opened, and otherwise by an estimate for a typical 4-bit quant.
 
 The GPU memory counted is what is **free right now** on the GPUs in use, added
 across all of them, plus what Loxaic's own loaded models hold (they would be
@@ -601,7 +616,10 @@ docker compose -f docker-compose.yml -f docker-compose.rocm.yml up -d     # AMD 
 ```
 
 Without one the container sees no GPU and runs models on the CPU, and the Local
-models screen says so. The router is never open: the server writes a key into
+models screen says so. The images are llama.cpp's `full-*` ones rather than
+`server-*`: they carry `llama-fit-params` beside `llama-server`, which is how
+the sidecar answers the server's fit questions (see *Choosing a model*). With a
+`server-*` image the labels stay estimates. The router is never open: the server writes a key into
 the shared volume (`router.key`) that the sidecar starts with, and port 4002 is
 published on loopback only. Set `LLAMA_API_KEY` for both services to choose
 the key yourself. **Containers on macOS cannot reach the GPU at all**, so

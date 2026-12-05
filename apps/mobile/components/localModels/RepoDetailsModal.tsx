@@ -19,7 +19,17 @@ import { Icon, CloseIcon } from '@/components/ui/icon';
 import { Spinner } from '@/components/ui/spinner';
 import { Markdown } from '@/components/markdown/Markdown';
 import { FitBadge } from './FitBadge';
-import { describeFit, formatBytes, formatCount, formatParams } from '@/lib/localModels';
+import {
+  describeFit,
+  detailsPollMs,
+  formatBytes,
+  formatCount,
+  formatParams,
+  isEstimate,
+  listEstimateNote,
+  offersMeasure,
+  weightsNote,
+} from '@/lib/localModels';
 import { defaultMtpHead, headName } from '@/lib/mtp';
 import { useServerReachable } from '@/lib/connection';
 import { DisconnectedNote } from '@/components/shell/DisconnectedNote';
@@ -75,6 +85,28 @@ export function RepoDetailsModal({ repo, onClose, onDownload }: RepoDetailsModal
       });
   }, [api, repo]);
 
+  // While llama.cpp is still measuring any quant, ask again: each quant's
+  // estimate gives way to its measured label as it lands. The same request
+  // guard as the first load, so a refresh for repo A never lands under B.
+  // A refresh that fails (the server away for a moment) is tried again on the
+  // same beat, so a quant is never left reading "measuring" for good.
+  const pollMs = detailsPollMs(details?.files.quants);
+  const [pollMisses, setPollMisses] = useState(0);
+  useEffect(() => {
+    if (pollMs === null || !repo) return;
+    const mine = request.current;
+    const timer = setTimeout(() => {
+      api.getHfRepoDetails(repo)
+        .then((d) => {
+          if (mine === request.current) setDetails(d);
+        })
+        .catch(() => {
+          if (mine === request.current) setPollMisses((n) => n + 1);
+        });
+    }, pollMs);
+    return () => { clearTimeout(timer); };
+  }, [api, repo, details, pollMs, pollMisses]);
+
   const mmproj = details?.files.mmproj.find((m) => /f16/i.test(m.path)) ?? details?.files.mmproj[0] ?? null;
   const mtpHead = defaultMtpHead(details?.files.mtpHeads);
 
@@ -94,8 +126,27 @@ export function RepoDetailsModal({ repo, onClose, onDownload }: RepoDetailsModal
     }
   };
 
+  // An admin's say-so to measure where there is no sandbox. The answer lands
+  // through the same poll as any measurement: the quants turn pending.
+  const [measuring, setMeasuring] = useState(false);
+  const measure = async () => {
+    if (!repo) return;
+    const mine = request.current;
+    setMeasuring(true);
+    try {
+      await api.measureHfRepo(repo);
+      const d = await api.getHfRepoDetails(repo);
+      if (mine === request.current) setDetails(d);
+    } catch {
+      // The button stays; pressing it again asks again.
+    } finally {
+      setMeasuring(false);
+    }
+  };
+
   const s = details?.summary;
   const params = formatParams(s?.params);
+  const estimateNote = listEstimateNote(details?.files.quants);
 
   return (
     <Modal isOpen={repo !== null} onClose={onClose} size="lg">
@@ -281,6 +332,23 @@ export function RepoDetailsModal({ repo, onClose, onDownload }: RepoDetailsModal
                   </VStack>
                 )}
                 <DisconnectedNote testID="localModels.details.disconnected" what="download" />
+                {estimateNote && (
+                  <Text testID="localModels.details.estimateNote" size="2xs" className="text-muted-foreground">
+                    {estimateNote}
+                  </Text>
+                )}
+                {offersMeasure(details.files.quants) && (
+                  <Pressable
+                    testID="localModels.details.measure"
+                    disabled={!reachable || measuring}
+                    onPress={() => { void measure(); }}
+                    className="self-start rounded-md border border-border px-3 py-1.5"
+                  >
+                    <Text testID="localModels.details.measure.label" size="xs" className="text-foreground">
+                      {measuring ? 'Measuring…' : 'Measure'}
+                    </Text>
+                  </Pressable>
+                )}
                 {details.files.quants.map((q) => (
                   <HStack
                     key={q.quant}
@@ -295,9 +363,16 @@ export function RepoDetailsModal({ repo, onClose, onDownload }: RepoDetailsModal
                         {formatBytes(q.sizeBytes)}
                         {q.files.length > 1 ? ` · ${String(q.files.length)} files` : ''}
                       </Text>
+                      {q.fit.weightsReason === 'cannot-load' && (
+                        // Particular to this model, so said on its row: the
+                        // build in use cannot load it, whatever it fits in.
+                        <Text testID={`localModels.quant.fitNote.${q.quant}`} size="2xs" className="text-warning">
+                          {weightsNote(q.fit)}
+                        </Text>
+                      )}
                     </VStack>
                     <HStack space="sm" className="shrink-0 items-center">
-                      <FitBadge label={q.fit.label} testID={`localModels.quant.fit.${q.quant}`} />
+                      <FitBadge label={q.fit.label} estimate={isEstimate(q.fit)} pending={q.fit.pending} testID={`localModels.quant.fit.${q.quant}`} />
                       {q.downloadStatus ? (
                         <Text size="xs" className="text-muted-foreground">
                           {q.downloadStatus === 'ready' ? 'Downloaded' : 'In the list'}

@@ -97,6 +97,36 @@ describe("the fake router's --help", () => {
   });
 });
 
+describe("the pinned build's options", () => {
+  // What b12977's own `llama-server --help` printed on macOS (Metal).
+  const pinned = parseHelp(readFileSync(path.join(here, "../../../test-fixtures/llama-help-b12977.txt"), "utf8"));
+
+  it("still takes every key Loxaic writes", () => {
+    for (const s of LOAD_SETTINGS) expect(pinned.byName.has(s.flag), s.flag).toBe(true);
+    for (const k of ["device", "jinja", "log-verbosity", "slot-save-path", "spec-draft-model", "rope-scaling", "yarn-orig-ctx", "models-preset", "models-max"]) {
+      expect(pinned.byName.has(k), k).toBe(true);
+    }
+  });
+
+  it.each([
+    ["connect", /outside/],
+    ["connect-code", /outside/],
+    ["allow-unauthenticated-tools", /outside/],
+    ["ui-agent", /outside/],
+    ["ui-mcp-proxy-allow-private-urls", /outside/],
+    ["media-allow-private-urls", /outside/],
+    ["shard", /files itself/],
+    ["ple", /files itself/],
+    ["models-memory-margin", /router/],
+  ])("refuses its new %s", (name, why) => {
+    expect(reservedReason(group(pinned, name))).toMatch(why);
+  });
+
+  it.each(["moe-cache-mib", "spec-draft-sampling", "spec-draft-n-ubatch", "tts-voice"])("lets an admin tune its new %s", (name) => {
+    expect(reservedReason(group(pinned, name))).toBeNull();
+  });
+});
+
 describe("what may not be set", () => {
   it.each([
     ["ctx-size", /Context length/],

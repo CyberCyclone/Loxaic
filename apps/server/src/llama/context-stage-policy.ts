@@ -8,6 +8,7 @@ import { mtpFitInput, rowMeta, type LocalModelRow } from "./catalog.ts";
 import { pendingStage, pendingSwitch, stageCooldownRemaining, stageWindows } from "./context-stage-switch.ts";
 import { activeStageIndex, rowStages, settingsForStage, yarnFactorOf, type WhenFull, type WhoMayChange } from "./context-stages.ts";
 import { fitFor } from "./downloads.ts";
+import { rowWeights } from "./weight-report.ts";
 import type { FitEstimate } from "./fit.ts";
 import { refreshMemory } from "./memory.ts";
 import { NoRoomError, checkStageRoom } from "./room.ts";
@@ -195,7 +196,12 @@ export async function stageInfo(input: { row: LocalModelRow; isAdmin: boolean; c
   const active = activeStageIndex(row);
   const fits = windows.map((_, i) => {
     const settings = settingsForStage(row, i);
-    return fitFor(row.sizeBytes, rowMeta(row), settings, row.id, mtpFitInput(row, settings));
+    const fit = fitFor(rowWeights(row, { vision: settings.vision }), rowMeta(row), settings, row.id, mtpFitInput(row, settings));
+    if (input.isAdmin) return fit;
+    // Why a model could not be measured is an admin's matter, and its words
+    // come from llama.cpp and partly from the model's own header.
+    const { weightsReason: _reason, weightsDetail: _detail, ...shown } = fit;
+    return shown;
   });
   const uses = await recentUses(row.id, input.conversationId);
   const tokens = input.conversationId ? await conversationTokens(input.conversationId) : null;

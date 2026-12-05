@@ -14,7 +14,7 @@ import { FitBadge } from '@/components/localModels/FitBadge';
 import { DisconnectedNote } from '@/components/shell/DisconnectedNote';
 import type { ContextStagesState } from '@/hooks/useContextStages';
 import { useServerReachable } from '@/lib/connection';
-import { describeFit } from '@/lib/localModels';
+import { describeFit, isEstimate } from '@/lib/localModels';
 import { chatStage, formatExtraMemory, othersWarning, STAGE_CACHE_REBUILT, stageLabel } from '@/lib/contextStages';
 import { TRUNCATE_TEXT } from '@/lib/truncate';
 
@@ -103,7 +103,7 @@ export function ContextSettingsSheet({ stages }: { stages: ContextStagesState })
                         <Text size="2xs" className="text-destructive">{describeFit(s.fit)}</Text>
                       )}
                     </VStack>
-                    <FitBadge label={s.fit.label} testID={`context.settings.stage.${String(s.index)}.fit`} />
+                    <FitBadge label={s.fit.label} estimate={isEstimate(s.fit)} pending={s.fit.pending} testID={`context.settings.stage.${String(s.index)}.fit`} />
                   </HStack>
                 </Pressable>
               );

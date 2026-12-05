@@ -481,7 +481,28 @@ export interface FitEstimate {
   /** `shape` when priced from the model's own attention layout, `rough` when
    * its file did not describe one. */
   basis?: "shape" | "rough";
+  /** `measured` when llama.cpp said where the weights go; `estimate` when the
+   * whole file size stood in for them. Absent from an older server, whose
+   * labels were all estimates. */
+  weightsBasis?: "measured" | "estimate";
+  /** A measurement is under way; ask again for the measured label. */
+  pending?: boolean;
+  /** Why the weights could not be measured, when they could not. */
+  weightsReason?: WeightsReason;
+  /** For `cannot-load`: llama.cpp's own words, from the model's header in
+   * part. Render as text. */
+  weightsDetail?: string;
 }
+
+export type WeightsReason =
+  | "no-runtime"
+  | "no-fit-tool"
+  | "cannot-load"
+  | "not-sandboxed"
+  | "invalid-header"
+  | "no-sparse-files"
+  | "header-too-large"
+  | "measure-failed";
 
 export interface MemoryBreakdown {
   /** Free on the GPUs in use, measured now. */
@@ -870,8 +891,11 @@ export interface HfModelSummary {
 }
 
 export interface HfSearchResult extends HfModelSummary {
-  /** For a typical 4-bit quant of a model this size. */
+  /** The best of its quants llama.cpp has measured (`fitBasis: "measured"`),
+   * or an estimate for a typical 4-bit quant of a model this size. */
   fit: FitLabel;
+  /** Absent from an older server, whose label was always the estimate. */
+  fitBasis?: "measured" | "estimate";
   /** Quants of this repo already in the download list. */
   downloaded: string[];
 }
@@ -1019,6 +1043,13 @@ export function localModelsApi(target: LocalModelsTarget = HOST_LOCAL_MODELS) {
     return adminFetch(`${base}/hf/details?repo=${encodeURIComponent(repo)}`);
   }
 
+  /** Measure a repo's quants on a machine with no sandbox to do it in
+   * unasked (`weightsReason: "not-sandboxed"`). Answers at once; the details
+   * then show each quant pending until it is measured. */
+  async function measureHfRepo(repo: string): Promise<{ ok: true }> {
+    return adminFetch(`${base}/hf/measure`, { method: "POST", ...json({ repo }) });
+  }
+
   async function downloadLocalModel(input: {
     repo: string;
     quant: string;
@@ -1096,13 +1127,13 @@ export function localModelsApi(target: LocalModelsTarget = HOST_LOCAL_MODELS) {
   async function deleteLocalModel(id: string): Promise<void> {
     await adminFetch(`${base}/model?id=${encodeURIComponent(id)}`, { method: "DELETE" });
   }
-  return { getLocalModels, restartLocalRuntime, getRuntimeVersions, downloadRuntimeVersion, deleteRuntimeVersion, addCustomRuntime, retryCustomRuntime, deleteCustomRuntime, selectRuntimeVersion, revertRuntimeVersion, updateLocalModelsSettings, getLlamaOptions, searchHfModels, getHfMtpHeads, getHfRepoDetails, downloadLocalModel, pauseLocalModel, resumeLocalModel, cancelLocalModel, updateLocalModel, estimateLocalModel, downloadMtpHead, removeMtpHead, loadLocalModel, unloadLocalModel, deleteLocalModel };
+  return { getLocalModels, restartLocalRuntime, getRuntimeVersions, downloadRuntimeVersion, deleteRuntimeVersion, addCustomRuntime, retryCustomRuntime, deleteCustomRuntime, selectRuntimeVersion, revertRuntimeVersion, updateLocalModelsSettings, getLlamaOptions, searchHfModels, getHfMtpHeads, getHfRepoDetails, measureHfRepo, downloadLocalModel, pauseLocalModel, resumeLocalModel, cancelLocalModel, updateLocalModel, estimateLocalModel, downloadMtpHead, removeMtpHead, loadLocalModel, unloadLocalModel, deleteLocalModel };
 }
 
 export type LocalModelsApi = ReturnType<typeof localModelsApi>;
 
 const hostLocalModels = localModelsApi();
-export const { getLocalModels, restartLocalRuntime, getRuntimeVersions, downloadRuntimeVersion, deleteRuntimeVersion, addCustomRuntime, retryCustomRuntime, deleteCustomRuntime, selectRuntimeVersion, revertRuntimeVersion, updateLocalModelsSettings, getLlamaOptions, searchHfModels, getHfMtpHeads, getHfRepoDetails, downloadLocalModel, pauseLocalModel, resumeLocalModel, cancelLocalModel, updateLocalModel, estimateLocalModel, downloadMtpHead, removeMtpHead, loadLocalModel, unloadLocalModel, deleteLocalModel } = hostLocalModels;
+export const { getLocalModels, restartLocalRuntime, getRuntimeVersions, downloadRuntimeVersion, deleteRuntimeVersion, addCustomRuntime, retryCustomRuntime, deleteCustomRuntime, selectRuntimeVersion, revertRuntimeVersion, updateLocalModelsSettings, getLlamaOptions, searchHfModels, getHfMtpHeads, getHfRepoDetails, measureHfRepo, downloadLocalModel, pauseLocalModel, resumeLocalModel, cancelLocalModel, updateLocalModel, estimateLocalModel, downloadMtpHead, removeMtpHead, loadLocalModel, unloadLocalModel, deleteLocalModel } = hostLocalModels;
 
 export async function getSandboxSettings(): Promise<SandboxSettings> {
   return adminFetch("/v1/admin/settings/sandbox");

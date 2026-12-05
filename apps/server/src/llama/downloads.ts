@@ -23,8 +23,20 @@ import {
 import { estimateFit, type FitEstimate, type MtpFitInput } from "./fit.ts";
 import { findTensor, hasNextnTensor, LOOKUP_TABLE_TENSOR, readGgufFacts, type GgufFacts } from "./gguf.ts";
 import { thinkingFromTemplate } from "../inference/thinking.ts";
-import { downloadErrorMessage, hfHeaders, isRepoId, repoFiles, resolveUrl, type MtpHeadFile, type QuantFile } from "./hf.ts";
+import { downloadErrorMessage, hfHeaders, isRepoId, repoFiles, resolveUrl, type MtpHeadFile, type QuantFile, type QuantOption } from "./hf.ts";
 import { llamaDir, modelFilePath, repoDir } from "./paths.ts";
+import {
+  forgetWeights,
+  measureWeightsWithin,
+  requestWeights,
+  rowTarget,
+  startWeightReports,
+  weightBytesFor,
+  weightStatus,
+  type FitWeights,
+  type MeasureTarget,
+  type WeightStatus,
+} from "./weight-report.ts";
 import { availableMemory, refreshMemory } from "./memory.ts";
 
 /**
@@ -106,22 +118,26 @@ function displayNameFor(repo: string, quant: string): string {
 }
 
 /**
- * The fit label for `weightBytes` against the memory as last measured
+ * The fit label for a model's weights against the memory as last measured
  * (memory.ts — callers `await refreshMemory()` first when they want it now).
- * `forId` names the model being measured when it is a downloaded one, so its
- * own footprint counts as available when it is the model already loaded.
+ * `weights` is what weight-report.ts knows (llama.cpp's figure, or the file
+ * size as an estimate, said so in `weightsBasis`), or a bare byte count, which
+ * is always an estimate (a search result's). `forId` names the model being
+ * measured when it is a downloaded one, so its own footprint counts as
+ * available when it is the model already loaded.
  */
 export function fitFor(
-  weightBytes: number,
+  weights: FitWeights | number,
   meta: LocalModelMeta,
   settings: Record<string, unknown> = {},
   forId?: string,
   mtp: MtpFitInput | null = null,
 ): FitEstimate {
   const mem = availableMemory(forId);
+  const w: FitWeights = typeof weights === "number" ? { status: { report: null, pending: false, reason: null }, fileBytes: weights, projectorBytes: 0 } : weights;
   return {
     ...estimateFit({
-      weightBytes,
+      weightBytes: weightBytesFor(w, mem.cpu),
       nLayers: meta.nLayers ?? null,
       nCtxTrain: meta.nCtxTrain ?? null,
       shape: meta.shape ?? null,
@@ -131,7 +147,20 @@ export function fitFor(
       mtp,
     }),
     breakdown: mem.breakdown,
+    weightsBasis: w.status.report ? "measured" : "estimate",
+    ...(w.status.pending ? { pending: true } : {}),
+    ...(w.status.reason && !w.status.report ? { weightsReason: w.status.reason } : {}),
+    ...(w.status.detail && !w.status.report ? { weightsDetail: w.status.detail } : {}),
   };
+}
+
+/** How long the download guard waits for a measurement before judging by
+ * the file size. */
+const GUARD_WAIT_MS = 30_000;
+
+/** A quant of a repo, not downloaded, as a measurement target. */
+export function quantTarget(repo: string, revision: string, q: Pick<QuantOption, "quant" | "files">): MeasureTarget {
+  return { repo, revision, quant: q.quant, files: q.files.map((f) => ({ path: f.path, size: f.size })), local: false };
 }
 
 export async function freeDiskBytes(): Promise<number | null> {
@@ -168,11 +197,23 @@ export async function queueDownload(input: QueueInput, userId: string | null): P
   }
 
   const sizeBytes = option.sizeBytes + (mmproj?.size ?? 0);
+  // The file size is an upper bound on what llama.cpp puts on the GPU, so
+  // when it already fits there is nothing to wait for. When it does not,
+  // judged by llama.cpp's own figure if it can be had within the wait (the
+  // details sheet has usually measured it already); by the file size, said
+  // to be an estimate, if not.
+  const target = quantTarget(repo, files.revision, option);
   await refreshMemory();
-  const fit = fitFor(sizeBytes, {});
+  const weights = (status: WeightStatus) => ({ status, fileBytes: option.sizeBytes, projectorBytes: mmproj?.size ?? 0 });
+  let fit = fitFor(weights(weightStatus(target)), {});
+  // Starting a download is the admin's say-so to measure it even where there
+  // is no sandbox (weight-report.ts).
+  if (fit.label === "wont-fit" && input.force !== true) fit = fitFor(weights(await measureWeightsWithin(target, GUARD_WAIT_MS, { consent: true })), {});
   if (fit.label === "wont-fit" && input.force !== true) {
     throw new DownloadError(
-      "This model is estimated not to fit in this machine's memory. Download it anyway only if you mean to change its settings to make it fit.",
+      fit.weightsBasis === "measured"
+        ? "This model is estimated not to fit in this machine's memory. Download it anyway only if you mean to change its settings to make it fit."
+        : "Estimated from the file size, this model does not fit in this machine's memory. Download it anyway only if you mean to change its settings to make it fit.",
       422,
     );
   }
@@ -627,6 +668,10 @@ async function run(row: LocalModelRow, entry: Active): Promise<void> {
 
   const meta = (await describeFile(row)) ?? {};
   await updateLocalModelRow(row.id, { status: "ready", bytesDone: row.sizeBytes, meta, error: null });
+  // Its own files now: measured where they are, not from a stub, and whatever
+  // failed for this quant before (a file missing mid-download) no longer holds.
+  forgetWeights(rowTarget(row));
+  requestWeights(rowTarget(row));
   liveBytes.delete(row.id);
   log(`Downloaded ${row.id}`);
 }
@@ -834,6 +879,7 @@ export async function backfillHeaderFacts(rows: LocalModelRow[]): Promise<number
 export function startDownloadQueue(logger: (m: string) => void): void {
   log = logger;
   started = true;
+  void startWeightReports(logger);
   void (async () => {
     const rows = await listLocalModelRows().catch(() => [] as LocalModelRow[]);
     for (const r of rows) {

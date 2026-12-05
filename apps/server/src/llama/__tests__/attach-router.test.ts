@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -12,12 +12,17 @@ import { invalidateLocalModelCache } from "../catalog.ts";
 import {
   __resetRouterForTest,
   bootLocalRuntime,
+  fitRequestDir,
+  fitToolContext,
   refreshRuntimeState,
   routerEndpoint,
   routerModelStatuses,
   runtimeView,
 } from "../router.ts";
 import { streamCompletion } from "../../inference/provider.ts";
+import { modelFilePath } from "../paths.ts";
+import { measureWeights } from "../weight-report.ts";
+import { buildGguf } from "./gguf-fixture.ts";
 
 /**
  * Compose's attach mode, end to end: the real sidecar entrypoint
@@ -92,6 +97,16 @@ beforeAll(async () => {
     publisher: "test",
   });
   invalidateLocalModelCache();
+  // The model's file in the shared volume, where the sidecar measures it.
+  const raw = buildGguf([["general.architecture", { type: "str", v: "qwen3" }]], 0, [
+    { name: "token_embd.weight", offset: 0 },
+    { name: "blk.0.ffn_up.weight", offset: 16 * 1024 * 1024 },
+  ]);
+  const dataStart = Math.ceil(raw.length / 32) * 32;
+  const file = modelFilePath(model.split(":")[0], "0".repeat(40), "m.gguf");
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, Buffer.concat([raw, Buffer.alloc(dataStart - raw.length)]));
+  truncateSync(file, dataStart + 80 * 1024 * 1024);
 });
 
 afterAll(async () => {
@@ -153,6 +168,21 @@ describe("the Compose sidecar (attach mode)", () => {
     }
     // The fake echoes the name the router was asked for (routerModelName).
     expect(text).toBe(`Hello from ${model.replace(":", "@")}`);
+  });
+
+  it("measures a model's weights through the sidecar, which builds every argument itself", async () => {
+    // The model's file (beforeAll): 64 MiB of layers on the GPU, a 16 MiB
+    // embedding on the host (the fake tool's placement). Measured at boot, or
+    // now if boot's measurement has not finished.
+    await refreshRuntimeState();
+    expect(fitToolContext()?.key).toMatch(/^attach:/);
+    const status = await measureWeights({ repo: model.split(":")[0], revision: "0".repeat(40), quant: "Q4_K_M", files: [{ path: "m.gguf", size: 1 }], local: true });
+    expect(status).toEqual({ report: { deviceBytes: 64 * 1024 * 1024, hostBytes: 16 * 1024 * 1024 }, pending: false, reason: null });
+    // A request naming a path outside the volume is answered, not run.
+    mkdirSync(fitRequestDir(), { recursive: true });
+    writeFileSync(path.join(fitRequestDir(), "evil.req"), "../../etc/passwd\n");
+    await until(() => Promise.resolve(existsSync(path.join(fitRequestDir(), "evil.out"))));
+    expect(readFileSync(path.join(fitRequestDir(), "evil.out"), "utf8")).toBe("status invalid\n");
   });
 
   it("a sidecar that sees no GPU is reported as running on the CPU", async () => {

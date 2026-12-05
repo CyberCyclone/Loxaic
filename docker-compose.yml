@@ -66,7 +66,7 @@ services:
   #   docker compose -f docker-compose.yml -f docker-compose.rocm.yml up -d     # AMD via ROCm
   # macOS containers cannot reach the GPU at all; run Loxaic natively there.
   inference:
-    image: ghcr.io/ggml-org/llama.cpp:server-vulkan
+    image: ghcr.io/ggml-org/llama.cpp:full-vulkan
     entrypoint: ["/bin/sh", "/opt/loxaic/llama-router.sh"]
     environment:
       LLAMA_DIR: /data/llama

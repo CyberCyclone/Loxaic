@@ -2,6 +2,7 @@ import { listServableModels, mtpFitInput, rowMeta, type LocalModelRow } from "./
 import { effectiveSettings } from "./context-stages.ts";
 import { estimateFit } from "./fit.ts";
 import { offloadMemory, remeasureDevices, routerEndpoint, routerModelStatuses, runtimeView } from "./router.ts";
+import { rowWeights, weightBytesFor } from "./weight-report.ts";
 
 /**
  * What a model can use, as it stands now.
@@ -55,7 +56,7 @@ export interface LoadedFootprint {
 export function footprintBytes(row: LocalModelRow): number {
   const settings = effectiveSettings(row);
   return estimateFit({
-    weightBytes: row.sizeBytes,
+    weightBytes: weightBytesFor(rowWeights(row, { vision: settings.vision }), offloadMemory().cpu),
     nLayers: rowMeta(row).nLayers ?? null,
     nCtxTrain: rowMeta(row).nCtxTrain ?? null,
     shape: rowMeta(row).shape ?? null,

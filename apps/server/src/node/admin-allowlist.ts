@@ -35,6 +35,9 @@ const ALLOWED = new Map<string, readonly string[] | null>([
   ["GET /hf/search", null],
   ["GET /hf/mtp-heads", null],
   ["GET /hf/details", null],
+  // The owner asking the device to measure a repo's quants where it has no
+  // sandbox: the same say-so as on the host.
+  ["POST /hf/measure", ["repo"]],
   ["POST /downloads", null],
   ["POST /pause", null],
   ["POST /resume", null],

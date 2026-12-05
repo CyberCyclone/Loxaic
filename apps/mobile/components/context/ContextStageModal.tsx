@@ -12,7 +12,7 @@ import { FitBadge } from '@/components/localModels/FitBadge';
 import { DisconnectedNote } from '@/components/shell/DisconnectedNote';
 import type { ContextStagesState } from '@/hooks/useContextStages';
 import { useServerReachable } from '@/lib/connection';
-import { describeFit } from '@/lib/localModels';
+import { describeFit, isEstimate } from '@/lib/localModels';
 import {
   formatExtraMemory,
   formatRereadTime,
@@ -118,7 +118,7 @@ function Approaching({ stages }: { stages: ContextStagesState }) {
             <VStack space="xs">
               <HStack space="sm" className="items-center">
                 <Text size="sm" className="font-medium text-foreground">{`Extend to ${formatWindow(nextWindow)}${yarn}`}</Text>
-                {target && <FitBadge label={target.fit.label} testID="context.stageModal.fit" />}
+                {target && <FitBadge label={target.fit.label} estimate={isEstimate(target.fit)} pending={target.fit.pending} testID="context.stageModal.fit" />}
               </HStack>
               <Point>Keeps everything word for word.</Point>
               {extra && <Point>{`Needs ${extra}.`}</Point>}

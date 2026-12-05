@@ -46,6 +46,78 @@ export const FIT_TEXT: Record<FitLabel, string> = {
   unknown: 'Fit unknown',
 };
 
+/** Whether a label was worked out from the file size rather than measured by
+ * llama.cpp. An older server sends no basis, and its labels were estimates. */
+export function isEstimate(fit: Pick<FitEstimate, 'weightsBasis'>): boolean {
+  return fit.weightsBasis !== 'measured';
+}
+
+/**
+ * The badge's words: the label, then what it is for, then whether it is an
+ * estimate — and, while llama.cpp measures, that it is measuring. "Fit
+ * unknown" is never called an estimate: there is no figure to estimate from.
+ */
+export function fitBadgeText(label: FitLabel, opts: { suffix?: string; estimate?: boolean; pending?: boolean } = {}): string {
+  const base = opts.suffix ? `${FIT_TEXT[label]} ${opts.suffix}` : FIT_TEXT[label];
+  if (label === 'unknown' || !opts.estimate) return base;
+  return opts.pending ? `${base} (estimate, measuring…)` : `${base} (estimate)`;
+}
+
+/**
+ * Why a label is an estimate, in a sentence, or null when it was measured.
+ * llama.cpp's own words for a model a build cannot load come from the model's
+ * header in part; they are shown as text.
+ */
+export function weightsNote(fit: Pick<FitEstimate, 'weightsBasis' | 'pending' | 'weightsReason' | 'weightsDetail'>): string | null {
+  if (!isEstimate(fit)) return null;
+  const lead = 'Estimated from the file size';
+  if (fit.pending) return `${lead} while llama.cpp works out where its weights go.`;
+  switch (fit.weightsReason) {
+    case 'no-runtime':
+      return `${lead}: llama.cpp is not running here yet to measure it.`;
+    case 'no-fit-tool':
+      return `${lead}: this llama.cpp build cannot measure it (it has no llama-fit-params).`;
+    case 'cannot-load':
+      return `${lead}: this llama.cpp build cannot load it${fit.weightsDetail ? ` (${fit.weightsDetail})` : ''}. A newer build may.`;
+    case 'no-sparse-files':
+      return `${lead}: this disk cannot hold the header-only stand-in files used to measure it.`;
+    case 'header-too-large':
+      return `${lead}: its header is too large to measure.`;
+    case 'invalid-header':
+      return `${lead}: its header is not a well-formed GGUF, so llama.cpp was not asked to read it.`;
+    case 'not-sandboxed':
+      return `${lead}: measuring a model nobody has downloaded runs llama.cpp on a stranger's file, and this machine has no sandbox to do that in. Measure does it anyway.`;
+    case 'measure-failed':
+      return `${lead}: measuring it failed. It is tried again later.`;
+    default:
+      return `${lead}.`;
+  }
+}
+
+/**
+ * One line over a quant list whose labels are estimates for a reason that is
+ * the machine's rather than a model's (no build to measure with, a disk
+ * without sparse files): said once, not on every row. A model a build cannot
+ * load says so on its own row; quants still being measured say nothing here.
+ */
+export function listEstimateNote(quants: readonly { fit: Pick<FitEstimate, 'weightsBasis' | 'pending' | 'weightsReason' | 'weightsDetail'> }[] | null | undefined): string | null {
+  const first = quants?.find((q) => isEstimate(q.fit) && !q.fit.pending && q.fit.weightsReason && q.fit.weightsReason !== 'cannot-load');
+  if (!first) return null;
+  return `Labels marked (estimate) are ${(weightsNote(first.fit) ?? '').replace(/^Estimated/, 'estimated')}`;
+}
+
+/** Whether the list offers to measure its quants: some are estimates only
+ * because this machine measures a file nobody downloaded on request. */
+export function offersMeasure(quants: readonly { fit: Pick<FitEstimate, 'weightsReason'> }[] | null | undefined): boolean {
+  return quants?.some((q) => q.fit.weightsReason === 'not-sandboxed') ?? false;
+}
+
+/** How soon the quant list asks again: while llama.cpp is still measuring
+ * any quant, soon; otherwise never. */
+export function detailsPollMs(quants: readonly { fit: Pick<FitEstimate, 'pending'> }[] | null | undefined): number | null {
+  return quants?.some((q) => q.fit.pending) ? 1500 : null;
+}
+
 /** Semantic token classes per label — never numbered colours
  * (apps/mobile/AGENTS.md). */
 export const FIT_CLASS: Record<FitLabel, string> = {
@@ -66,6 +138,12 @@ const MENTION_BYTES = 512 * 1024 ** 2;
  * of one card.
  */
 export function describeFit(fit: FitEstimate): string {
+  const note = fit.label === 'unknown' ? null : weightsNote(fit);
+  const main = describeMemory(fit);
+  return note ? `${main} ${note}` : main;
+}
+
+function describeMemory(fit: FitEstimate): string {
   const needs = `Needs about ${formatBytes(fit.requiredBytes)}`;
   if (!fit.availableBytes) return needs;
   if (fit.target === 'cpu') return `${needs} of ${formatBytes(fit.availableBytes)} RAM.`;

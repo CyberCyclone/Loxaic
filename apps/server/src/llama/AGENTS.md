@@ -26,6 +26,8 @@ The managed llama.cpp router: runtime install, preset file, HF downloads, GGUF p
 
 - Never pick the CPU automatically: `auto` resolves to Metal/CUDA/Vulkan or `needs-gpu`; a GPU build whose `--list-devices` finds no GPU is an error. CPU needs `cpuAcknowledged`.
 - Fit labels are server-side only (`fit.ts`); `unknown` is never "will fit".
+- Weight bytes come only from `weight-report.ts`, which asks the running build's `llama-fit-params`; never decide in Loxaic which tensors stay off the GPU. Until measured, the file size stands in and the fit says `weightsBasis: "estimate"`.
+- Measure a quant not downloaded from a sparse stub (real header, grown to the real size), only after `sparseFilesWork()`; remove it after. Key results by `repo@revision:quant` and `fitToolContext()`; never show one context's result in another.
 - A blank context length gets `fit-ctx = FIT_CTX_FLOOR` (`presetLines`) only for a build whose `--help` lists it, and only where `--fit` sizes the model (`fitSizes`); `defaultFitCtx` judges it the same way (per sequence; the trained length where `--fit` gives up). Keep the two in step.
 - Every consumer of "what this model loads with" (preset, `footprintBytes`, `fitFor`, listing window) goes through `settingsForStage`/`effectiveSettings`, never `loadSettings`.
 
