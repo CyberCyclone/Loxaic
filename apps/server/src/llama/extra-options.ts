@@ -165,6 +165,7 @@ const RESERVED: ReadonlyMap<string, string> = new Map<string, string>([
     k,
     "Loxaic relies on the model's own chat template for tool calls and thinking levels, and sets the template's arguments on each request.",
   ]),
+  ["fit-ctx", "Loxaic sets this when the model's \"Context length\" is blank. Set that instead."],
   ["device", 'Choose devices with "GPUs to use" on the runtime card.'],
   ["lazy-mode", "Loxaic sets this from the model's lookup-table setting."],
   ["load-mode", "Loxaic sets this from the model's memory-mapping setting."],

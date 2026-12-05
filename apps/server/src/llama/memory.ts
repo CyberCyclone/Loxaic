@@ -58,6 +58,7 @@ export function footprintBytes(row: LocalModelRow): number {
   return estimateFit({
     weightBytes: weightBytesFor(rowWeights(row, { vision: settings.vision }), offloadMemory().cpu),
     nLayers: rowMeta(row).nLayers ?? null,
+    nCtxTrain: rowMeta(row).nCtxTrain ?? null,
     shape: rowMeta(row).shape ?? null,
     settings,
     memoryBytes: null,

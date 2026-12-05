@@ -62,10 +62,19 @@ export function replyReserveTokens(windowTokens: number): number {
   return Math.min(1024, Math.floor(windowTokens * 0.05));
 }
 
-/** Said when a request will not fit and nothing more can make room. */
-export const CANNOT_FIT_REASON =
-  "This doesn't fit the model's context, and compacting the conversation can't make it fit. " +
-  "Shorten the message, extend the context, or start a new conversation.";
+/**
+ * Said when a request will not fit and nothing more can make room. The window
+ * is named: a tiny one (a host model llama.cpp had to squeeze into its GPU) is
+ * a setting to change, not a conversation to shorten. Only a host model's
+ * context is a setting here, and only an admin's: anyone else is pointed at
+ * another model.
+ */
+export function cannotFitReason(windowTokens: number, hostModel = false): string {
+  const fits = `This doesn't fit the model's context (${windowTokens.toLocaleString("en-US")} tokens), and compacting the conversation can't make it fit. `;
+  return hostModel
+    ? fits + "Shorten the message or start a new conversation. An admin can also give this model a longer context (its Context length in Settings > Host models)."
+    : fits + "Shorten the message, start a new conversation, or pick a model with a longer context.";
+}
 
 export interface FillInput {
   /**
@@ -91,6 +100,8 @@ export interface FillInput {
   /** Whether this run has already compacted. Before a request, a run that
    * has compacted and still does not fit is not compacted again. */
   compactedThisRun?: boolean;
+  /** A host model, whose context an admin can lengthen (`cannotFitReason`). */
+  hostModel?: boolean;
   /** The fraction that counts as full; `AUTO_COMPACT_THRESHOLD` unless a test
    * says otherwise (the constant is read once, at import). */
   threshold?: number;
@@ -139,5 +150,5 @@ export function fillDecision(input: FillInput): FillDecision {
   if (estimatedTokens + replyReserveTokens(windowTokens) <= windowTokens) return { action: "none" };
   return input.messagesSinceSummary >= 2 && !input.compactedThisRun
     ? { action: "compact" }
-    : { action: "cannot", reason: CANNOT_FIT_REASON };
+    : { action: "cannot", reason: cannotFitReason(windowTokens, input.hostModel === true) };
 }

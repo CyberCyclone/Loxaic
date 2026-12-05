@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LocalRuntimeView, ModelPlacement } from '@loxaic/api-client';
-import { LOAD_STATE_TEXT, loadedFirst, modelLoadState, pollIntervalMs, restartHeadline, unloadBlockedReason } from './localModels';
+import { LOAD_STATE_TEXT, loadAction, loadedFirst, modelLoadState, pollIntervalMs, restartHeadline, unloadBlockedReason } from './localModels';
 import {
   placementLines,
   placementSegments,
@@ -120,6 +120,22 @@ describe('loaded or not', () => {
   it('will not unload a kept-loaded model, and says why', () => {
     expect(unloadBlockedReason({ pinned: true })).toMatch(/Keep loaded/);
     expect(unloadBlockedReason({ pinned: false })).toBeNull();
+  });
+
+  it('offers Load, Cancel while it loads, or Unload, and nothing for a model nobody may use', () => {
+    const m = (runtimeStatus: string | null, pinned = false, enabled = true) => ({ runtimeStatus, pinned, enabled });
+    expect(loadAction(m('unloaded'))).toEqual({ kind: 'load' });
+    expect(loadAction(m(null))).toEqual({ kind: 'load' });
+    expect(loadAction(m('loading'))).toEqual({ kind: 'cancel', blocked: null });
+    expect(loadAction(m('loaded'))).toEqual({ kind: 'unload', blocked: null });
+    expect(loadAction(m('loading', false, false))).toBeNull();
+  });
+
+  it('will not cancel the load of a kept-loaded model, which would only start again, and says why', () => {
+    const action = loadAction({ runtimeStatus: 'loading', pinned: true, enabled: true });
+    expect(action?.kind).toBe('cancel');
+    expect(action && action.kind !== 'load' ? action.blocked : null).toMatch(/turn off Keep loaded to cancel/);
+    expect(loadAction({ runtimeStatus: 'loaded', pinned: true, enabled: true })).toEqual({ kind: 'unload', blocked: unloadBlockedReason({ pinned: true }) });
   });
 });
 

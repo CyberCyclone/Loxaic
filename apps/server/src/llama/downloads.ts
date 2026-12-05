@@ -139,6 +139,7 @@ export function fitFor(
     ...estimateFit({
       weightBytes: weightBytesFor(w, mem.cpu),
       nLayers: meta.nLayers ?? null,
+      nCtxTrain: meta.nCtxTrain ?? null,
       shape: meta.shape ?? null,
       settings: settings as never,
       memoryBytes: mem.bytes,

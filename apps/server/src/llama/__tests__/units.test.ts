@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { bestFit, estimateFit } from "../fit.ts";
+import { bestFit, defaultFitCtx, estimateFit } from "../fit.ts";
 import { hasNextnTensor, readGgufFacts } from "../gguf.ts";
 import { cudaFlavourForDriver, defaultDevices, parseDeviceList, resolveFlavour } from "../hardware.ts";
 import { groupQuants, isMtpHeadFile, isProjectorFile, isRepoId, quantOf } from "../hf.ts";
@@ -12,6 +12,8 @@ import { explainRouterExit, helpOutcome, listDevicesOutcome } from "../router.ts
 import { buildGguf, denseModel } from "./gguf-fixture.ts";
 
 const GiB = 1024 ** 3;
+/** What a model with no context length set is written with. */
+const FLOOR = "fit-ctx = 32768";
 
 describe("load settings", () => {
   it("refuses an unknown key rather than dropping it — one unknown preset key stops the whole router", () => {
@@ -49,6 +51,30 @@ describe("load settings", () => {
       { mmprojPath: null },
     );
     expect(lines).toEqual(["ctx-size = 8192", "n-gpu-layers = all", "kv-offload = false", "load-mode = mmap+mlock", "temp = 0.6"]);
+  });
+
+  it("gives a model with no context length a floor llama.cpp's --fit may not shrink it below", () => {
+    // Without it, a model too big for the GPU loaded with 4096 tokens, too few
+    // for Loxaic's own system prompt and tools; with it, --fit moves weights to
+    // system RAM instead. A set length is the admin's and needs no floor.
+    const knows = { mmprojPath: null, fitCtx: true };
+    expect(presetLines({}, knows)).toEqual([FLOOR]);
+    expect(presetLines({ cacheTypeK: "q8_0", parallel: 4 }, knows)).toContain(FLOOR);
+    expect(presetLines({ ctxSize: 4096 }, knows)).toEqual(["ctx-size = 4096"]);
+  });
+
+  it("writes the floor only for a build that knows it: one unknown key stops the router", () => {
+    expect(presetLines({}, { mmprojPath: null, fitCtx: false })).toEqual([]);
+    expect(presetLines({}, { mmprojPath: null })).toEqual([]);
+  });
+
+  it("writes no floor where --fit gives up: set GPU layers or MoE layers on the CPU", () => {
+    // b12930: "n_gpu_layers already set by user, abort"; such a model loads at
+    // its trained length whatever fit-ctx says.
+    const knows = { mmprojPath: null, fitCtx: true };
+    expect(presetLines({ gpuLayers: 20 }, knows)).toEqual(["n-gpu-layers = 20"]);
+    expect(presetLines({ gpuLayers: 0 }, knows)).toEqual(["n-gpu-layers = 0"]);
+    expect(presetLines({ cpuMoeLayers: 4 }, knows)).toEqual(["n-cpu-moe = 4"]);
   });
 
   it("writes the vision projector unless vision was switched off", () => {
@@ -236,10 +262,40 @@ describe("fit", () => {
   });
 
   it("follows the settings: a long context costs memory, a partial offload saves it", () => {
-    const base = { weightBytes: 14 * GiB, memoryBytes: 24 * GiB, cpu: false, nLayers: 48 };
+    const base = { weightBytes: 14 * GiB, memoryBytes: 24 * GiB, cpu: false, nLayers: 48, nCtxTrain: 4096 };
     expect(estimateFit(base).label).toBe("will-fit");
     expect(estimateFit({ ...base, settings: { ctxSize: 131072 } }).label).toBe("wont-fit");
     expect(estimateFit({ ...base, weightBytes: 30 * GiB, settings: { gpuLayers: 20 } }).label).toBe("will-fit");
+  });
+
+  it("judges a model with no context length at the floor --fit keeps, or its trained length when shorter", () => {
+    expect(defaultFitCtx(262144)).toBe(32768);
+    expect(defaultFitCtx(8192)).toBe(8192);
+    expect(defaultFitCtx(null)).toBe(32768);
+    const model = { weightBytes: 10 * GiB, memoryBytes: 16 * GiB, cpu: false, nLayers: 48 };
+    const at = (ctxSize: number) => estimateFit({ ...model, settings: { ctxSize } }).requiredBytes;
+    expect(estimateFit({ ...model, nCtxTrain: 262144 }).requiredBytes).toBe(at(32768));
+    expect(estimateFit({ ...model, nCtxTrain: 8192 }).requiredBytes).toBe(at(8192));
+    expect(estimateFit(model).requiredBytes).toBe(at(32768));
+  });
+
+  it("counts the floor once per sequence, as --fit does when the KV cache is not unified", () => {
+    // b12930 with four slots: -c 16384 without the floor, -c 131072 with it.
+    expect(defaultFitCtx(262144, { parallel: 4 })).toBe(4 * 32768);
+    expect(defaultFitCtx(8192, { parallel: 4 })).toBe(4 * 8192);
+    expect(defaultFitCtx(262144, { parallel: 4, kvUnified: true })).toBe(32768);
+    expect(defaultFitCtx(262144, { parallel: 1 })).toBe(32768);
+  });
+
+  it("judges a model --fit leaves alone at its trained length: GPU layers set, MoE layers on the CPU, or the CPU", () => {
+    // A real router load with n-gpu-layers = 10 and no context read n_ctx_slot = 262144.
+    expect(defaultFitCtx(262144, { gpuLayers: 10 })).toBe(262144);
+    expect(defaultFitCtx(262144, { cpuMoeLayers: 4 })).toBe(262144);
+    expect(defaultFitCtx(262144, {}, true)).toBe(262144);
+    expect(defaultFitCtx(null, { gpuLayers: 10 })).toBe(32768);
+    const model = { weightBytes: 10 * GiB, memoryBytes: 16 * GiB, nLayers: 48, nCtxTrain: 131072 };
+    const at = (ctxSize: number, cpu: boolean) => estimateFit({ ...model, cpu, settings: { ctxSize } }).requiredBytes;
+    expect(estimateFit({ ...model, cpu: true }).requiredBytes).toBe(at(131072, true));
   });
 
   it("the best of several quants", () => {

@@ -28,11 +28,18 @@ The managed llama.cpp router: runtime install, preset file, HF downloads, GGUF p
 - Fit labels are server-side only (`fit.ts`); `unknown` is never "will fit".
 - Weight bytes come only from `weight-report.ts`, which asks the running build's `llama-fit-params`; never decide in Loxaic which tensors stay off the GPU. Until measured, the file size stands in and the fit says `weightsBasis: "estimate"`.
 - Measure a quant not downloaded from a sparse stub (real header, grown to the real size), only after `sparseFilesWork()`; remove it after. Key results by `repo@revision:quant` and `fitToolContext()`; never show one context's result in another.
+- A blank context length gets `fit-ctx = FIT_CTX_FLOOR` (`presetLines`) only for a build whose `--help` lists it, and only where `--fit` sizes the model (`fitSizes`); `defaultFitCtx` judges it the same way (per sequence; the trained length where `--fit` gives up). Keep the two in step.
 - Every consumer of "what this model loads with" (preset, `footprintBytes`, `fitFor`, listing window) goes through `settingsForStage`/`effectiveSettings`, never `loadSettings`.
 
 ## Pinning
 
 - Only enabled models pin; disabling unpins; unpinning unloads nothing (`routes/admin-local-models.ts`).
+
+## Loads under the room lock (`room.ts`)
+
+- Wait for a load Loxaic asked for with `loadAndWait`/`waitForLoad`, never `waitForModelStatus(…, "loaded")`: the lock is held until the wait ends, and a load the router stopped, disabled or restarted never reads `loaded`.
+- Cancel a load from outside the lock (`requestUnload` aborts its controller); one queued behind the lock is let go at once. Never cancel or unload one a request is waiting on (`inFlight`, `unloadCancelledLoad`).
+- b12930 lists a load it killed as `failed`: tell the two apart by its own line (`killedWhileLoading`), never by the flag.
 
 ## Device loss and load failures
 

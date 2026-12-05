@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { noRoomMessage, planRoom, type RoomCandidate } from "../room.ts";
+import { loadWaitVerdict, noRoomMessage, planRoom, ROUTER_SILENT_MS, type RoomCandidate } from "../room.ts";
+import type { RouterModelStatus } from "../router.ts";
 
 /**
  * The decision of what to unload before loading a model, and when to refuse
@@ -93,5 +94,76 @@ describe("noRoomMessage", () => {
     );
     expect(noRoomMessage("Qwen", ["A", "B", "C"])).toContain("while \"A\", \"B\" and \"C\" are pinned");
     expect(noRoomMessage("Qwen", ["A", "B"])).toContain("unpin one of them");
+  });
+});
+
+describe("loadWaitVerdict", () => {
+  const id = "test/m:Q4_K_M";
+  const listed = (value: string, failed = false) => new Map<string, RouterModelStatus>([[id, { id, value, failed }]]);
+  const base = {
+    id,
+    statuses: listed("loading"),
+    servable: true,
+    restarted: false,
+    cancelled: false,
+    seenLoading: true,
+    waitedMs: 1000,
+    silentMs: 0,
+    killed: false,
+    expired: false,
+  };
+
+  it("waits while the router says it is loading", () => {
+    expect(loadWaitVerdict(base)).toBeNull();
+  });
+
+  it("waits while the router does not answer, until the deadline", () => {
+    expect(loadWaitVerdict({ ...base, statuses: null })).toBeNull();
+    expect(loadWaitVerdict({ ...base, statuses: null, expired: true })).toBe("timeout");
+    expect(loadWaitVerdict({ ...base, expired: true })).toBe("timeout");
+  });
+
+  it("gives up on a router that stays silent, well before the deadline", () => {
+    // Long enough for a restart to start the next router, which ends the wait
+    // as "restarted" instead.
+    expect(loadWaitVerdict({ ...base, statuses: null, silentMs: ROUTER_SILENT_MS - 1 })).toBeNull();
+    expect(loadWaitVerdict({ ...base, statuses: null, silentMs: ROUTER_SILENT_MS })).toBe("unreachable");
+    expect(loadWaitVerdict({ ...base, statuses: null, silentMs: ROUTER_SILENT_MS, restarted: true })).toBe("restarted");
+    // Silence that has ended says nothing.
+    expect(loadWaitVerdict({ ...base, silentMs: 0, waitedMs: ROUTER_SILENT_MS * 2 })).toBeNull();
+  });
+
+  it("calls a load the router killed stopped, though the router lists it failed", () => {
+    // b12930: an unload reaching a load reads `failed` (exit 99), as a real failure does.
+    expect(loadWaitVerdict({ ...base, statuses: listed("unloaded", true), killed: true })).toBe("stopped");
+    expect(loadWaitVerdict({ ...base, statuses: listed("unloaded", true), killed: false })).toBe("failed");
+  });
+
+  it("ends when it loaded, or failed", () => {
+    expect(loadWaitVerdict({ ...base, statuses: listed("loaded") })).toBe("loaded");
+    expect(loadWaitVerdict({ ...base, statuses: listed("unloaded", true) })).toBe("failed");
+    // A failure from an earlier attempt, while this one is still loading.
+    expect(loadWaitVerdict({ ...base, statuses: listed("loading", true) })).toBeNull();
+  });
+
+  it("ends at once when the router stopped a load it was seen loading", () => {
+    // Killed by a reload or an unload: listed as unloaded, or not listed at all.
+    expect(loadWaitVerdict({ ...base, statuses: listed("unloaded") })).toBe("stopped");
+    expect(loadWaitVerdict({ ...base, statuses: new Map() })).toBe("stopped");
+  });
+
+  it("gives a load never seen loading a few seconds before calling it stopped", () => {
+    const unseen = { ...base, statuses: listed("unloaded"), seenLoading: false };
+    expect(loadWaitVerdict({ ...unseen, waitedMs: 0 })).toBeNull();
+    expect(loadWaitVerdict({ ...unseen, waitedMs: 4999 })).toBeNull();
+    expect(loadWaitVerdict({ ...unseen, waitedMs: 5000 })).toBe("stopped");
+  });
+
+  it("ends at once when it is cancelled, disabled, or another router has started", () => {
+    expect(loadWaitVerdict({ ...base, cancelled: true })).toBe("cancelled");
+    expect(loadWaitVerdict({ ...base, servable: false })).toBe("withdrawn");
+    expect(loadWaitVerdict({ ...base, restarted: true, statuses: null })).toBe("restarted");
+    // A cancel wins over everything else: the caller unloads what it started.
+    expect(loadWaitVerdict({ ...base, cancelled: true, servable: false, restarted: true, statuses: listed("loaded") })).toBe("cancelled");
   });
 });

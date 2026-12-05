@@ -5,7 +5,7 @@ import { Text } from '@/components/ui/text';
 import { Button, ButtonText } from '@/components/ui/button';
 import { Input, InputField } from '@/components/ui/input';
 import { Pressable } from '@/components/ui/pressable';
-import { MAX_ROWS, optionFor, rowHint, type OptionRow } from '@/lib/extraOptions';
+import { MAX_ROWS, optionFor, rowHint, unknownSkipped, type OptionRow } from '@/lib/extraOptions';
 
 interface Props {
   /** `model` on a model's settings sheet, `router` on the runtime card. */
@@ -40,6 +40,8 @@ export function ExtraOptionsEditor({ scope, rows, onChange, options, unavailable
   // Nothing can be checked, so nothing new can be added; existing rows can
   // still be removed.
   const locked = Boolean(disabled) || options === null;
+  // A known key left out (one Loxaic sets itself) says why on its own row.
+  const unknown = unknownSkipped(skipped, options);
 
   return (
     <VStack testID={id} space="sm">
@@ -62,9 +64,9 @@ export function ExtraOptionsEditor({ scope, rows, onChange, options, unavailable
           {unavailable}
         </Text>
       )}
-      {skipped.length > 0 && (
+      {unknown.length > 0 && (
         <Text testID={`${id}.skipped`} size="2xs" className="text-warning">
-          {`Not passed: this llama.cpp version doesn't know ${skipped.map((k) => `"${k}"`).join(', ')}. ${skipped.length === 1 ? 'It is' : 'They are'} kept, and passed again under a version that does.`}
+          {`Not passed: this llama.cpp version doesn't know ${unknown.map((k) => `"${k}"`).join(', ')}. ${unknown.length === 1 ? 'It is' : 'They are'} kept, and passed again under a version that does.`}
         </Text>
       )}
 

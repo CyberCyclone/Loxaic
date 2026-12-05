@@ -229,6 +229,22 @@ export function unloadBlockedReason(m: Pick<LocalModel, 'pinned'>): string | nul
   return m.pinned ? 'Kept loaded — turn off Keep loaded to unload it' : null;
 }
 
+/**
+ * The row's one load action: Load, Cancel while it loads, or Unload — each with
+ * why it is unavailable, or null. Nothing for a model nobody may use. Cancel
+ * and Unload are the same request: the server stops a load under way.
+ */
+export type LoadAction = { kind: 'load' } | { kind: 'cancel' | 'unload'; blocked: string | null };
+
+export function loadAction(m: Pick<LocalModel, 'enabled' | 'pinned' | 'runtimeStatus'>): LoadAction | null {
+  if (!m.enabled) return null;
+  const state = modelLoadState(m);
+  if (state === 'loaded') return { kind: 'unload', blocked: unloadBlockedReason(m) };
+  // A pinned model would only start loading again.
+  if (state === 'loading') return { kind: 'cancel', blocked: m.pinned ? 'Kept loaded — turn off Keep loaded to cancel its load' : null };
+  return { kind: 'load' };
+}
+
 /** Loaded models first, then the rest, each group in its existing order. */
 export function loadedFirst<T extends Pick<LocalModel, 'runtimeStatus'>>(models: T[]): T[] {
   const rank = (m: T) => (modelLoadState(m) === 'loaded' ? 0 : modelLoadState(m) === 'loading' ? 1 : 2);

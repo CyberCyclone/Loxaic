@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LlamaOptionInfo } from '@loxaic/api-client';
-import { changedElsewhere, cleanKey, draftOf, followSaved, rowHint, rowProblems, rowsToSave, sameOptions, withServerProblem } from './extraOptions';
+import { changedElsewhere, cleanKey, draftOf, followSaved, rowHint, rowProblems, rowsToSave, sameOptions, unknownSkipped, withServerProblem } from './extraOptions';
 
 const options: LlamaOptionInfo[] = [
   { names: ['keep'], takesValue: true, description: 'number of tokens to keep', reserved: null },
@@ -8,6 +8,16 @@ const options: LlamaOptionInfo[] = [
   { names: ['cb', 'cont-batching', 'nocb', 'no-cont-batching'], takesValue: false, description: 'continuous batching', reserved: null },
   { names: ['port'], takesValue: true, description: 'port to listen', reserved: 'Loxaic runs the llama.cpp router with this itself.' },
 ];
+
+describe('unknownSkipped', () => {
+  it('names only the keys this build does not know; a reserved one says why on its own row', () => {
+    // "port" is known and reserved since it was stored: its row reads "can't be set here", not "unknown".
+    expect(unknownSkipped(['bogus', 'port', '--keep'], options)).toEqual(['bogus']);
+    expect(unknownSkipped(['port'], options)).toEqual([]);
+    // With no list, nothing is known.
+    expect(unknownSkipped(['port'], null)).toEqual(['port']);
+  });
+});
 
 describe('rowProblems', () => {
   it('passes good rows and blank ones', () => {

@@ -568,7 +568,7 @@ export async function resolveWindow(ref: string): Promise<number | null> {
  * with a 400. LM Studio passes and ignores the field, which costs nothing. */
 export async function modelRunInfo(
   ref: string,
-): Promise<{ windowTokens: number | null; loaded: boolean; nativeRuntime: boolean; thinking: ModelThinking | null } | null> {
+): Promise<{ windowTokens: number | null; loaded: boolean; nativeRuntime: boolean; hostModel: boolean; thinking: ModelThinking | null } | null> {
   const model = await getModelInfo(ref);
   if (!model) return null;
   // The built-in provider is always llama.cpp now, loaded or not, so it may
@@ -577,7 +577,10 @@ export async function modelRunInfo(
   // A device's model is its own llama.cpp router (#371), asked the same way.
   const nativeRuntime =
     model.loaded_context_tokens != null || (model.provider_id === DEFAULT_PROVIDER_ID && !MOCK_MODE()) || model.location === "device";
-  return { windowTokens: windowFor(model), loaded: model.loaded, nativeRuntime, thinking: model.thinking ?? null };
+  // A host model (this server's llama.cpp, or a device's): its context length
+  // is an admin's setting under Settings > Host models.
+  const hostModel = model.provider_id === DEFAULT_PROVIDER_ID || model.location === "device";
+  return { windowTokens: windowFor(model), loaded: model.loaded, nativeRuntime, hostModel, thinking: model.thinking ?? null };
 }
 
 /**
