@@ -50,9 +50,11 @@ The managed llama.cpp router: runtime install, preset file, HF downloads, GGUF p
 
 - Verify HF's LFS sha256 before the rename, unconditionally; a GGUF with no oid is not offered (`groupQuants`) and refused again in `run()`.
 - Paths carry the revision (`<repo>/<sha12>/<file>`); a size mismatch on an adopted file re-downloads. Rows sharing a file serialise on `inflightTargets`. A 200 to a `Range` request restarts from zero; cut off a transfer past its declared size in the stream.
+- Move file bytes only through `hf-transfer.ts` (core `http`/`https`, never `fetch`). Send the HF token only to `hfEndpoint()`'s origin, never to the CDN it redirects to; follow a plain-http hop only when the endpoint itself is http.
+- A parallel transfer writes `<part>.ranges` before any byte lands past the prefix, and moves a range's `pos` only after its write completes; a `.part` with no ranges file is a prefix. Wherever a `.part` is removed, remove its ranges file too.
 - Read HF bodies with `hfFetchText` (capped, deadline covers the body), never `res.text()`.
 - `gguf.ts` runs on the event loop: skip tokenizer arrays (`skipStrings`), bound every count and skip by `MAX_ARRAY` and file size, and read every key to the end of the key section (key order is not fixed).
-- Read `HF_ENDPOINT`, `LLAMA_RELEASES_URL`, `LLAMA_RELEASES_FRESH_MS`, `LLAMA_DOWNLOAD_STALL_MS` at call time.
+- Read `HF_ENDPOINT`, `LLAMA_RELEASES_URL`, `LLAMA_RELEASES_FRESH_MS`, `LLAMA_DOWNLOAD_STALL_MS`, `LLAMA_DOWNLOAD_CONNECTIONS`, `LLAMA_DOWNLOAD_MIN_RANGE_BYTES` at call time.
 - `backfillHeaderFacts` never re-reads a stored fact (null included): a fix to `gguf.ts`/`shape.ts` parsing needs a migration that clears the affected `meta` fact.
 
 ## MTP heads
