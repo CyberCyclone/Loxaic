@@ -445,7 +445,16 @@ describe("a header nobody chose to download", () => {
 describe("the sandbox", () => {
   it("classifies a refusal about the file as a passing failure, and one about the model as the build's", () => {
     expect(failedRun("E llama_model_load: error loading model: unknown model architecture: 'x'\n", "")).toMatchObject({ reason: "cannot-load" });
-    expect(failedRun("E gguf_init_from_file: failed to open GGUF file '/x' (No such file)\nE llama_model_load: error loading model: failed to open /x\n", "")).toMatchObject({ reason: "measure-failed" });
+    // A missing file, as b12930's llama-fit-params says it: only gguf's line
+    // names the cause.
+    const missing = [
+      "0.00.182.916 E gguf_init_from_file: failed to open GGUF file 'C:/nonexistent/x.gguf' (No such file or directory)",
+      "0.00.183.478 E llama_model_load: error loading model: llama_model_loader: failed to load model from C:/nonexistent/x.gguf",
+      "0.00.183.486 E llama_model_load_from_file_impl: failed to load model",
+      "",
+    ].join("\n");
+    expect(failedRun(missing, "")).toMatchObject({ reason: "measure-failed" });
+    expect(sidecarOutcome(`status 1\n\n--- stderr\n${missing}`)).toMatchObject({ reason: "measure-failed" });
     expect(failedRun("E llama_model_load: error loading model: tensor 'a' data is not within the file bounds\n", "")).toMatchObject({ reason: "measure-failed" });
   });
 

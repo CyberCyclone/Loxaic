@@ -1249,10 +1249,15 @@ export function loadRefusal(stderr: string): string | null {
  * (its architecture, vocabulary, tensors) is `cannot-load`, which stands for
  * the build; one about reaching the file (missing, unreadable, cut short: a
  * download removed mid-measure) is `measure-failed`, tried again later.
+ *
+ * Judged on the whole of stderr, not the refusal: for a file it cannot open,
+ * llama.cpp says why only on gguf's own line ("failed to open GGUF file '…'
+ * (No such file or directory)"), and its "error loading model" line then
+ * reads just "llama_model_loader: failed to load model from <path>".
  */
 export function failedRun(stderr: string, fallback: string): FitToolOutcome {
   const refusal = loadRefusal(stderr);
-  if (refusal && !/failed to open|no such file|not permitted|permission denied|not within the file bounds|unexpected end/i.test(refusal)) {
+  if (refusal && !/failed to open|no such file|not permitted|permission denied|not within the file bounds|unexpected end/i.test(stderr)) {
     return { ok: false, reason: "cannot-load", detail: refusal };
   }
   return { ok: false, reason: "measure-failed", detail: (refusal ?? lastLine(stderr) ?? fallback).slice(0, 300) };
