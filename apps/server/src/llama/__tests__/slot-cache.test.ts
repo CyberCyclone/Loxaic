@@ -33,6 +33,8 @@ const withLine = (key: string, value: string) => [...SECTION.filter((l) => !l.st
 describe("cacheIdentity", () => {
   it("is blind to every cache-neutral key, and to line order", () => {
     for (const key of CACHE_NEUTRAL_KEYS) expect(id({ section: withLine(key, "999") }), key).toBe(id({}));
+    // The least a blank context may shrink to changes only the window.
+    expect(id({ section: [...SECTION, "fit-ctx = 32768"] })).toBe(id({}));
     expect(id({ section: [...SECTION].reverse() })).toBe(id({}));
     // The admin's global options too, when neutral.
     expect(id({ globalLines: ["cache-ram = 32768"] })).toBe(id({}));

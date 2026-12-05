@@ -318,7 +318,7 @@ describe("a device's model through the host", () => {
     expect(await resolveMaxConcurrent(`device:${deviceId}`)).toBe(3);
     const before = calls.length;
     expect(await getModelInfo(ref)).toMatchObject({ id: ref, context_tokens: 16384 });
-    expect(await modelRunInfo(ref)).toMatchObject({ windowTokens: 16384, loaded: true, nativeRuntime: true });
+    expect(await modelRunInfo(ref)).toMatchObject({ windowTokens: 16384, loaded: true, nativeRuntime: true, hostModel: true });
     expect(await modelSupportsImages(ref)).toBe(true);
     expect(calls.length).toBe(before);
   });

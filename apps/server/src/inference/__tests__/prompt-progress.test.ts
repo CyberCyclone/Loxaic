@@ -179,5 +179,8 @@ describe("progress through a live stream", () => {
     const anon = await provider(hosted.apiBase);
     expect((await modelRunInfo(`${local.slug}::mock-remote-model`))?.nativeRuntime).toBe(true);
     expect((await modelRunInfo(`${anon.slug}::mock-remote-model`))?.nativeRuntime).toBe(false);
+    // Neither is a host model: its context is not an admin's Host models setting.
+    expect((await modelRunInfo(`${local.slug}::mock-remote-model`))?.hostModel).toBe(false);
+    expect((await modelRunInfo(`${anon.slug}::mock-remote-model`))?.hostModel).toBe(false);
   });
 });

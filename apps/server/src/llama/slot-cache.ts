@@ -36,7 +36,8 @@ import type { PromptCacheLossReason, PromptCacheView } from "@loxaic/types";
  * looked at — is part of the identity, so an unknown key can only cost a
  * re-read, never a wrong restore.
  *
- * `ctx-size` is here because a stage without YaRN changes only the window:
+ * `ctx-size` (and `fit-ctx`, the least it may shrink to) is here because a
+ * stage without YaRN changes only the window:
  * a cache too big for a smaller one is refused by llama.cpp at restore (and
  * the turn re-reads). A YaRN stage writes `rope-scale` and friends, which are
  * not here, and the stage index is in the identity besides.
@@ -45,7 +46,7 @@ export const CACHE_NEUTRAL_KEYS: ReadonlySet<string> = new Set([
   "temp", "top-k", "top-p", "min-p", "repeat-penalty", "presence-penalty", "frequency-penalty", "seed",
   "threads", "threads-batch", "batch-size", "ubatch-size",
   "n-gpu-layers", "n-cpu-moe", "kv-offload", "load-mode", "lazy-mode", "device",
-  "parallel", "kv-unified", "cache-ram", "ctx-size",
+  "parallel", "kv-unified", "cache-ram", "ctx-size", "fit-ctx",
   "spec-draft-n-max", "spec-draft-p-min", "spec-draft-sampling", "spec-draft-device",
   "log-verbosity",
 ]);
