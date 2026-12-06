@@ -23,9 +23,9 @@ import {
   waitForRunDone,
 } from '../helpers/app.ts';
 
-const FIRST = 'shell tidy first chat';
-const SECOND = 'shell tidy second chat';
-const RUN = 'shell tidy agent run says hello';
+const FIRST = 'first chat about apples';
+const SECOND = 'second chat about pears';
+const RUN = 'tidy header run says hello';
 
 /** Every displayed element whose text contains `text`, by its own rect. */
 async function rectsContaining(text: string): Promise<{ y: number; height: number }[]> {

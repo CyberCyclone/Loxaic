@@ -120,7 +120,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       }}
       onNewChat={() => {
         setNewChatRequest(Date.now());
-        navigate('chat');
+        // Pushing /chat over /chat mounts a second screen, and the one going
+        // away would take the request; the open one takes it in place.
+        if (pathname === '/chat') setSidebarOpen(false);
+        else navigate('chat');
       }}
     />
   );
