@@ -4,7 +4,7 @@
  * anything platform- or layout-specific is absorbed here.
  */
 import { browser } from '@wdio/globals';
-import { byTestId, closeKeyboard, isVisible, platform, scrollTo, tap, typeInto, waitForAbsent, waitForGone, waitForTextIn, waitForVisible } from './selectors.ts';
+import { byTestId, closeKeyboard, isVisible, platform, scrollTo, tap, tapMenuItem, typeInto, waitForAbsent, waitForGone, waitForTextIn, waitForVisible } from './selectors.ts';
 import { adminCreds, apiToken, type Credentials } from './auth.ts';
 import { adminApi } from './hostModels.ts';
 import path from 'node:path';
@@ -1521,7 +1521,8 @@ export async function openMcpServers(): Promise<void> {
 /** Opens or closes the agent run's terminal, from the header's ⋮ menu. */
 export async function toggleTerminal(): Promise<void> {
   await tap('agent.header.menu');
-  await tap('agent.header.terminal');
+  const label = (await isVisible('agent.terminal.panel').catch(() => false)) ? 'Close terminal' : 'Open terminal';
+  await tapMenuItem('agent.header.terminal', label);
 }
 
 /**

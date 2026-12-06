@@ -105,6 +105,36 @@ export async function doubleTap(id: string): Promise<void> {
 }
 
 /**
+ * Taps an item of an open ⋮ menu. On iOS gluestack's popover content is a
+ * single accessible element (its `accessible={true}` is hard-coded), so
+ * XCUITest sees one element labelled "Item A, Item B, …" and none of the
+ * items' testIDs: the item is tapped by its row in that element, found from
+ * its `label`. Everywhere else, by its testID.
+ */
+export async function tapMenuItem(id: string, label: string): Promise<void> {
+  if (platform() !== 'ios') {
+    await tap(id);
+    return;
+  }
+  const quoted = JSON.stringify(label);
+  const menu = $(`-ios predicate string:type == "XCUIElementTypeOther" AND label CONTAINS ${quoted} AND label CONTAINS "scroll bar"`);
+  await menu.waitForDisplayed();
+  // The items come first in the label, then the scroll bars' own words.
+  const items = ((await menu.getAttribute('label')) ?? '').split(', ').filter((part) => !/scroll bar|\bpage\b/.test(part));
+  const index = items.indexOf(label);
+  if (index < 0) throw new Error(`[e2e] menu has no "${label}": ${items.join(' | ')}`);
+  const { x, y } = await menu.getLocation();
+  const { width, height } = await menu.getSize();
+  const row = height / items.length;
+  await browser
+    .action('pointer', { parameters: { pointerType: 'touch' } })
+    .move({ x: Math.round(x + width / 2), y: Math.round(y + row * (index + 0.5)) })
+    .down()
+    .up()
+    .perform();
+}
+
+/**
  * Long-press, which is how the thread list exposes its row actions on every
  * platform — web's hover-only actions have no touch fallback, so the app uses
  * long-press → actionsheet everywhere.

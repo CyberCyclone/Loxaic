@@ -9,7 +9,7 @@
 import { browser } from '@wdio/globals';
 import { provisionUser, uniqueCreds } from '../helpers/auth.ts';
 import { shot } from '../helpers/screenshot.ts';
-import { byTestId, isVisible, tap, waitForAbsent, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
+import { byTestId, isVisible, tap, tapMenuItem, waitForAbsent, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
 import {
   goToSurface,
   listConversations,
@@ -105,9 +105,8 @@ describe('shell: new chat, sidebar and the agent header', () => {
     // The terminal is offered from the menu, not as its own header button.
     expect(await isVisible('agent.terminal.toggle')).toBe(false);
     await tap('agent.header.menu');
-    await waitForVisible('agent.header.terminal');
     await shot('agent-menu-terminal');
-    await tap('agent.header.terminal');
+    await tapMenuItem('agent.header.terminal', 'Open terminal');
     await waitForVisible('agent.terminal.panel');
   });
 });
