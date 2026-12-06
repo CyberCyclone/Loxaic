@@ -48,6 +48,7 @@ import { localRunStart } from '@/lib/runStart';
 import { ConversationWatches } from '@/lib/conversationWatch';
 import { rowBadgesFor, useRunNotices } from './useRunNotices';
 import { isSubAgentEvent } from '@/lib/subAgents';
+import { openingOnLoad } from '@/lib/chatOpening';
 import { useSubAgentState } from './useSubAgentState';
 
 export type { PendingApproval };
@@ -296,6 +297,9 @@ export function useChatSession(
   // the moment the user switches threads mid-stream. Route deltas by this
   // instead (falls back to the event's own conversation_id when unset).
   const activeIdRef = useRef<string | null>(null);
+  // A new chat the user asked for, so a list that lands after it does not
+  // open the newest thread over it. Cleared by choosing any conversation.
+  const freshRef = useRef(false);
   const streamingByConvRef = useRef<Partial<Record<string, StreamState>>>({});
   const pendingLocalIdRef = useRef<string | null>(null);
   const pendingModelRef = useRef<string | null>(null);
@@ -406,6 +410,7 @@ export function useChatSession(
 
   const setActiveId = useCallback((id: string | null) => {
     activeIdRef.current = id;
+    if (id) freshRef.current = false;
     setActiveIdState(id);
     // Optimistic local ids (created before the server assigns a real
     // one — see handleSend below) aren't fetchable: the server has never
@@ -513,14 +518,16 @@ export function useChatSession(
       // under Chat was written to an agent conversation. Worse than the
       // display leak it accompanied, because it misroutes user content
       // rather than just showing an extra row (#117).
-      if (merged.length > 0 && !activeIdRef.current) {
-        // A scope may ask for a particular conversation (a routine screen
-        // opened on `?c=`), and falls back to the newest when that one is not
-        // in the list — deleted, or belonging to another routine.
-        const wanted = active.initialActiveId;
-        const opening = wanted && merged.some((c) => c.id === wanted) ? wanted : merged[0].id;
-        setActiveId(opening);
-      }
+      // A scope may ask for a particular conversation (a routine screen
+      // opened on `?c=`), and falls back to the newest when that one is not
+      // in the list — deleted, or belonging to another routine.
+      const opening = openingOnLoad({
+        activeId: activeIdRef.current,
+        fresh: freshRef.current,
+        listIds: merged.map((c) => c.id),
+        wanted: active.initialActiveId,
+      });
+      if (opening) setActiveId(opening);
       setListLoaded(true);
     } catch {
       // Still "loaded": the screen has to be able to tell "no chats yet" from
@@ -588,7 +595,12 @@ export function useChatSession(
         // so an offline start left the list populated but nothing open — the
         // message view never mounted and the user saw an empty pane where
         // their conversation should be.
-        if (!activeIdRef.current) setActiveId(cached[0].id);
+        const opening = openingOnLoad({
+          activeId: activeIdRef.current,
+          fresh: freshRef.current,
+          listIds: cached.map((c) => c.id),
+        });
+        if (opening) setActiveId(opening);
       }
     }
 
@@ -1370,7 +1382,10 @@ export function useChatSession(
     if (!sendCommand(wsRef.current, name, id, model, args || undefined)) showToast(NOT_SENT_RECONNECTING, 4000);
   }, [showToast]);
 
-  const handleNewChat = useCallback(() => { setActiveId(null); }, [setActiveId]);
+  const handleNewChat = useCallback(() => {
+    setActiveId(null);
+    freshRef.current = true;
+  }, [setActiveId]);
 
   const handleFork = useCallback(
     (id: string) => {

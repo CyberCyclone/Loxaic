@@ -1510,10 +1510,18 @@ export async function getStoredBlocks(
   return body.messages.flatMap((m) => m.content);
 }
 
+/** The MCP Servers screen, reached from Settings (the sidebar has no entry). */
 export async function openMcpServers(): Promise<void> {
-  await openSidebar();
-  await tap('sidebar.nav.mcp');
+  await openSettings();
+  await scrollTo('settings.nav.mcp');
+  await tap('settings.nav.mcp');
   await waitForVisible('mcp.addServer');
+}
+
+/** Opens or closes the agent run's terminal, from the header's ⋮ menu. */
+export async function toggleTerminal(): Promise<void> {
+  await tap('agent.header.menu');
+  await tap('agent.header.terminal');
 }
 
 /**

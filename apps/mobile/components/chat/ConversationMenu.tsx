@@ -1,4 +1,4 @@
-import { Bot, ClipboardList, EllipsisVertical, MessageCircleQuestion, Trash2 } from 'lucide-react-native';
+import { Bot, ClipboardList, EllipsisVertical, MessageCircleQuestion, SquareTerminal, Trash2 } from 'lucide-react-native';
 import { Menu, MenuItem, MenuItemLabel } from '@/components/ui/menu';
 import { Pressable } from '@/components/ui/pressable';
 import { Icon } from '@/components/ui/icon';
@@ -15,6 +15,9 @@ interface ConversationMenuProps {
   /** Opens the thread's sub-agents list — absent where a thread cannot have
    * any (plain chat). `running` is how many are going now, shown beside it. */
   subAgents?: { open: () => void; running: number };
+  /** The run's sandbox terminal: whether its panel is open, and the toggle —
+   * absent where there is no sandbox (plain chat). */
+  terminal?: { open: boolean; toggle: () => void };
 }
 
 /**
@@ -29,9 +32,18 @@ interface ConversationMenuProps {
  * dialog, so the sheet's Delete and this one say the same thing about what
  * this deployment does with a deleted conversation.
  */
-export function ConversationMenu({ area, onDelete, review, subAgents }: ConversationMenuProps) {
-  if (!onDelete && !review && !subAgents) return null;
+export function ConversationMenu({ area, onDelete, review, subAgents, terminal }: ConversationMenuProps) {
+  if (!onDelete && !review && !subAgents && !terminal) return null;
   const items = [];
+  if (terminal) {
+    const label = terminal.open ? 'Close terminal' : 'Open terminal';
+    items.push(
+      <MenuItem key="terminal" textValue={label} testID={`${area}.header.terminal`} onPress={terminal.toggle} className="gap-2">
+        <Icon as={SquareTerminal} size="sm" className="text-foreground" />
+        <MenuItemLabel>{label}</MenuItemLabel>
+      </MenuItem>,
+    );
+  }
   if (subAgents) {
     // Always offered where a thread can have them, running or not: the list is
     // also where a finished sub-agent's transcript is reached from.

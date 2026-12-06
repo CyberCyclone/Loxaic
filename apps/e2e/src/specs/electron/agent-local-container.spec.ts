@@ -39,6 +39,7 @@ import {
   signIn,
   startNewAgentRun,
   waitForRunDone,
+  toggleTerminal,
 } from '../../helpers/app.ts';
 
 /** Where the image puts the checkout, and so where a containerised local
@@ -109,7 +110,7 @@ describe('electron local workspace, container isolation', () => {
 
     // The container: the shell is inside one, at the image's own path rather
     // than the host directory the direct-mode spec reports for this folder.
-    await tap('agent.terminal.toggle');
+    await toggleTerminal();
     await waitForVisible('agent.terminal.panel');
     await waitForTextIn('agent.terminal.status', CONTAINER_WORKDIR);
     await typeInto('agent.terminal.input', 'pwd');

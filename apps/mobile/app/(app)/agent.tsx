@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform } from 'react-native';
 import { useRouter } from 'expo-router';
-import { MessagesSquare, PanelRight, SquareTerminal, TriangleAlert, WifiOff } from 'lucide-react-native';
+import { MessagesSquare, PanelRight, TriangleAlert, WifiOff } from 'lucide-react-native';
 import type { McpOverrides, ThinkingLevel } from '@loxaic/types';
 import { disconnectedCopy, showsDisconnected, useConnection } from '@/lib/connection';
 import { Box } from '@/components/ui/box';
@@ -469,15 +469,6 @@ export default function AgentScreen() {
             <HStack space="sm" className="items-center">
               {activeRun && (
                 <Pressable
-                  testID="agent.terminal.toggle"
-                  onPress={() => { setTerminalOpen((o) => !o); }}
-                  className={`rounded-sm p-1.5 web:hover:bg-muted/50 ${terminalOpen ? 'bg-muted' : ''}`}
-                >
-                  <Icon as={SquareTerminal} size="sm" className="text-foreground" />
-                </Pressable>
-              )}
-              {activeRun && (
-                <Pressable
                   testID="agent.inspector.toggle"
                   onPress={() => { setInspectorOpen((o) => !o); }}
                   className="flex-row items-center gap-1 rounded-sm p-1.5 web:hover:bg-muted/50"
@@ -512,6 +503,7 @@ export default function AgentScreen() {
                   area="agent"
                   onDelete={isOwner(activeRun) ? () => { setDeletingId(activeRun.id); } : undefined}
                   subAgents={{ open: subAgents.openList, running: subAgents.running }}
+                  terminal={{ open: terminalOpen, toggle: () => { setTerminalOpen((o) => !o); } }}
                   review={
                     planReview.latest
                       ? {

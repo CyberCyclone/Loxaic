@@ -28,6 +28,7 @@ import {
   signIn,
   waitForRunDone,
   listSandboxes,
+  toggleTerminal,
 } from '../../helpers/app.ts';
 
 
@@ -72,7 +73,7 @@ describe('agent terminal panel', () => {
     workdir = sandbox.provider === 'host' ? `${sandbox.containerId}/repo` : '/home/loxaic/repo';
     expect(workdir.length).toBeGreaterThan('/repo'.length);
 
-    await tap('agent.terminal.toggle');
+    await toggleTerminal();
     await waitForVisible('agent.terminal.panel');
     // #62, from the outside: the shell opened where the agent's own commands
     // run, not in the home directory above it.
@@ -100,7 +101,7 @@ describe('agent terminal panel', () => {
     await tap('agent.terminal.close');
     await waitForGone('agent.terminal.panel');
 
-    await tap('agent.terminal.toggle');
+    await toggleTerminal();
     await waitForVisible('agent.terminal.panel');
     await waitForTextIn('agent.terminal.status', workdir);
     // A fresh shell in the same workspace — the file the agent wrote earlier

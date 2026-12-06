@@ -125,6 +125,15 @@ export default function ChatScreen() {
   // A send the server never heard of comes back to the message box.
   useEffect(() => { if (returnedText) setComposerSeed(returnedText); }, [returnedText]);
   const [threadListOpen, setThreadListOpen] = useState(false);
+  // The sidebar's New chat: taken whether this screen was already open or
+  // has just mounted for it.
+  const { newChatRequest, consumeNewChat } = shell;
+  useEffect(() => {
+    if (newChatRequest === null) return;
+    handleNewChat();
+    setThreadListOpen(false);
+    consumeNewChat();
+  }, [newChatRequest, consumeNewChat, handleNewChat]);
   const [sharingId, setSharingId] = useState<string | null>(null);
   // Both entry points — the header's ⋮ and the thread list's Delete — set
   // this, so there is one dialog and one wording of what deleting does here.
