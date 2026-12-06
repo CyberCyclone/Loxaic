@@ -28,6 +28,7 @@ import {
   signIn,
   waitForRunDone,
   waitForToolResult,
+  toggleTerminal,
 } from '../../helpers/app.ts';
 
 /** The executor's state as the main process reports it — see preload.cjs. */
@@ -106,7 +107,7 @@ describe('electron local workspace', () => {
   it('opens a terminal in that folder, on this machine', async function () {
     this.timeout(3 * 60_000);
 
-    await tap('agent.terminal.toggle');
+    await toggleTerminal();
     await waitForVisible('agent.terminal.panel');
     // No PTY on a local workspace — bash over pipes, because a real one would
     // mean a native module the packaged desktop cannot load. The panel says

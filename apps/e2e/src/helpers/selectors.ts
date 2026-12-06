@@ -105,6 +105,68 @@ export async function doubleTap(id: string): Promise<void> {
 }
 
 /**
+ * Taps an item of an open ⋮ menu. On iOS gluestack's popover content is a
+ * single accessible element (its `accessible={true}` is hard-coded), so
+ * XCUITest sees one element labelled "Item A, Item B, …" and none of the
+ * items' testIDs: the item is tapped by its row in that element, found from
+ * its `label`. Everywhere else, by its testID.
+ */
+const MENU_INSET_PT = 5;
+
+/**
+ * Whether `text` is shown on the same row as the element `id`, to its left
+ * as far as the element `fromId` begins: any displayed element containing it
+ * whose vertical span overlaps `id`'s and which starts at or right of
+ * `fromId`. For "said once" checks, where the words are the subject and a
+ * testID cannot catch a second, untagged copy of them. The left bound keeps
+ * a list beside the pane (a thread list on a wide window) out of the row.
+ */
+export async function isTextBeside(id: string, text: string, fromId: string): Promise<boolean> {
+  const anchor = byTestId(id);
+  await anchor.waitForDisplayed();
+  const top = (await anchor.getLocation()).y;
+  const bottom = top + (await anchor.getSize()).height;
+  const from = byTestId(fromId);
+  await from.waitForDisplayed();
+  const left = (await from.getLocation()).x;
+  for await (const el of $$(containsTextSelector(text))) {
+    if (!(await el.isDisplayed().catch(() => false))) continue;
+    const { x, y } = await el.getLocation();
+    const h = (await el.getSize()).height;
+    if (x >= left && y < bottom && y + h > top) return true;
+  }
+  return false;
+}
+
+export async function tapMenuItem(id: string, label: string): Promise<void> {
+  if (platform() !== 'ios') {
+    await tap(id);
+    return;
+  }
+  const quoted = JSON.stringify(label);
+  const menu = $(`-ios predicate string:type == "XCUIElementTypeOther" AND label CONTAINS ${quoted} AND label CONTAINS "scroll bar"`);
+  await menu.waitForDisplayed();
+  // The items come first in the label, then each scroll bar's own two
+  // fragments ("Vertical scroll bar", "1 page"); only those exact ones go.
+  const items = ((await menu.getAttribute('label')) ?? '')
+    .split(', ')
+    .filter((part) => !/^(?:Vertical|Horizontal) scroll bar$|^\d+ pages?$/.test(part));
+  const index = items.indexOf(label);
+  if (index < 0) throw new Error(`[e2e] menu has no "${label}": ${items.join(' | ')}`);
+  const { x, y } = await menu.getLocation();
+  const { width, height } = await menu.getSize();
+  // The rows sit inside the menu's own padding and border (`p-1` plus 1pt in
+  // components/ui/menu), which is not theirs to share out.
+  const row = (height - 2 * MENU_INSET_PT) / items.length;
+  await browser
+    .action('pointer', { parameters: { pointerType: 'touch' } })
+    .move({ x: Math.round(x + width / 2), y: Math.round(y + MENU_INSET_PT + row * (index + 0.5)) })
+    .down()
+    .up()
+    .perform();
+}
+
+/**
  * Long-press, which is how the thread list exposes its row actions on every
  * platform — web's hover-only actions have no touch fallback, so the app uses
  * long-press → actionsheet everywhere.

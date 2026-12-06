@@ -4,7 +4,7 @@
  * anything platform- or layout-specific is absorbed here.
  */
 import { browser } from '@wdio/globals';
-import { byTestId, closeKeyboard, isVisible, platform, scrollTo, tap, typeInto, waitForAbsent, waitForGone, waitForTextIn, waitForVisible } from './selectors.ts';
+import { byTestId, closeKeyboard, isVisible, platform, scrollTo, tap, tapMenuItem, typeInto, waitForAbsent, waitForGone, waitForTextIn, waitForVisible } from './selectors.ts';
 import { adminCreds, apiToken, type Credentials } from './auth.ts';
 import { adminApi } from './hostModels.ts';
 import path from 'node:path';
@@ -1545,10 +1545,20 @@ export async function getStoredBlocks(
   return body.messages.flatMap((m) => m.content);
 }
 
+/** The MCP Servers screen, reached from Settings (the sidebar has no entry). */
 export async function openMcpServers(): Promise<void> {
-  await openSidebar();
-  await tap('sidebar.nav.mcp');
+  await openSettings();
+  await scrollTo('settings.nav.mcp');
+  await tap('settings.nav.mcp');
   await waitForVisible('mcp.addServer');
+}
+
+/** Opens or closes the agent run's terminal, from the header's ⋮ menu. */
+export async function toggleTerminal(): Promise<void> {
+  // Read before the menu opens: on a phone the open menu can cover the panel.
+  const label = (await isVisible('agent.terminal.panel').catch(() => false)) ? 'Close terminal' : 'Open terminal';
+  await tap('agent.header.menu');
+  await tapMenuItem('agent.header.terminal', label);
 }
 
 /**

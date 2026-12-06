@@ -90,7 +90,6 @@ export function AgentStream({
   return (
     <VStack className="flex-1">
       <RunHeader
-        title={run.title}
         state={state}
         mode={mode}
         onModeChange={onModeChange}

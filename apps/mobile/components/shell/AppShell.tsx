@@ -23,6 +23,11 @@ interface ShellState {
   /** Settings or the changelog is open, or the changelog is about to take
    * Settings' place: what a screen's self-opening overlay waits for. */
   overlayOpen: boolean;
+  /** The sidebar's New chat, waiting for the chat screen to act on it: a
+   * token per press, null once taken. Held here because the press usually
+   * comes from another screen, before the chat screen has mounted. */
+  newChatRequest: number | null;
+  consumeNewChat: () => void;
 }
 
 const ShellContext = createContext<ShellState | null>(null);
@@ -47,6 +52,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [changelogQueued, setChangelogQueued] = useState(false);
+  const [newChatRequest, setNewChatRequest] = useState<number | null>(null);
   const changelogTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // One connection monitor for the signed-in app, whichever screen is open —
@@ -78,8 +84,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       },
       openSettings: () => { setSettingsOpen(true); },
       overlayOpen: settingsOpen || changelogOpen || changelogQueued,
+      newChatRequest,
+      consumeNewChat: () => { setNewChatRequest(null); },
     }),
-    [overlaySidebar, settingsOpen, changelogOpen, changelogQueued],
+    [overlaySidebar, settingsOpen, changelogOpen, changelogQueued, newChatRequest],
   );
 
   // Settings closes first and the changelog opens in its place: modals never
@@ -110,7 +118,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         setSidebarOpen(false);
         setSettingsOpen(true);
       }}
-      onNewChat={() => { navigate('chat'); }}
+      onNewChat={() => {
+        setNewChatRequest(Date.now());
+        // Pushing /chat over /chat mounts a second screen, and the one going
+        // away would take the request; the open one takes it in place.
+        if (pathname === '/chat') setSidebarOpen(false);
+        else navigate('chat');
+      }}
     />
   );
 

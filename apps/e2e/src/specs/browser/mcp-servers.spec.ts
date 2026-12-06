@@ -114,7 +114,7 @@ describe('MCP servers', () => {
   /**
    * Both tests open the Add modal, and a failure inside one leaves it open —
    * its backdrop then covers the sidebar, so the *next* test fails on an
-   * intercepted click into `sidebar.nav.mcp` rather than on its own subject.
+   * intercepted click into the sidebar rather than on its own subject.
    * This spec's own red run showed exactly that cascade, which reads as two
    * broken things when only one is.
    *

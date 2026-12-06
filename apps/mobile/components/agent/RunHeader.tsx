@@ -5,13 +5,11 @@ import { ModeSwitch } from './ModeSwitch';
 import type { AgentMode } from '@/lib/types';
 import type { RunState } from '@/hooks/useAgentSession';
 import { stepCount } from '@/lib/runLimits';
-import { TRUNCATE_TEXT } from '@/lib/truncate';
 // The words and colours live in lib so a thread-list row (#282) cannot
 // disagree with this header about what a state is called.
 import { STATE_DOT, STATE_LABEL } from '@/lib/runStateCopy';
 
 interface RunHeaderProps {
-  title: string;
   state: RunState;
   mode: AgentMode;
   /** Choosing a mode from the header (#266) — the row above the composer used
@@ -22,19 +20,10 @@ interface RunHeaderProps {
   queuePosition?: number | null;
 }
 
-export function RunHeader({ title, state, mode, onModeChange, iteration, queuePosition }: RunHeaderProps) {
+export function RunHeader({ state, mode, onModeChange, iteration, queuePosition }: RunHeaderProps) {
   return (
-    <HStack space="sm" className="items-center border-b border-border px-4 py-2.5">
-      {/* Same pair as MainHeader: the title may shrink and truncate, the two
-          chips beside it may not give way. `flex-1` alone let a long run title
-          squeeze them instead. */}
-      <Text
-        className="min-w-0 flex-1 font-medium text-foreground"
-        numberOfLines={1}
-        style={TRUNCATE_TEXT}
-      >
-        {title}
-      </Text>
+    // The run's title is MainHeader's, directly above; this row is its state.
+    <HStack space="sm" className="items-center justify-end border-b border-border px-4 py-2.5">
       <HStack space="xs" className="shrink-0 items-center rounded-full bg-muted px-2 py-1">
         <Box className={`h-1.5 w-1.5 rounded-full ${STATE_DOT[state]}`} />
         <Text testID="agent.run.status" size="xs" className="text-muted-foreground">
