@@ -105,7 +105,7 @@ export function ThreadList({
 
   return (
     <VStack className="h-full w-[280px] border-r border-border bg-background">
-      <HStack className="shrink-0 items-center justify-between px-3 py-3">
+      <HStack testID="threadList.header" className="shrink-0 items-center justify-between px-3 py-3">
         <Text size="sm" className="font-semibold text-foreground">
           {title}
         </Text>

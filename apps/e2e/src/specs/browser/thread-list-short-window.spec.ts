@@ -12,8 +12,8 @@ import { browser, expect } from '@wdio/globals';
 import { provisionUser, uniqueCreds } from '../../helpers/auth.ts';
 import { shot } from '../../helpers/screenshot.ts';
 import { byTestId, waitForVisible } from '../../helpers/selectors.ts';
-import { createChats, goToSurface, openThreadList, signIn } from '../../helpers/app.ts';
-import { setWindowSize } from '../../helpers/window.ts';
+import { createChats, goToSurface, listConversations, openThreadList, signIn } from '../../helpers/app.ts';
+import { getWindowSize, setWindowSize } from '../../helpers/window.ts';
 
 async function rect(id: string): Promise<{ top: number; bottom: number; height: number }> {
   const { y } = await byTestId(id).getLocation();
@@ -23,13 +23,16 @@ async function rect(id: string): Promise<{ top: number; bottom: number; height: 
 
 describe('the chat list in a short window', () => {
   const creds = uniqueCreds();
-  let newest = '';
+  let original = { width: 0, height: 0 };
+  let top = '';
 
   before(async () => {
+    original = await getWindowSize();
     await provisionUser(creds);
-    // Newest first in the list, so the last one created is its top row.
-    const ids = await createChats(creds, Array.from({ length: 30 }, (_, i) => `Short window chat ${String(i)}`));
-    newest = ids.at(-1) ?? '';
+    await createChats(creds, Array.from({ length: 30 }, (_, i) => `Short window chat ${String(i)}`));
+    // The list's own top row, in the server's order: chats created back to
+    // back can share a timestamp, so the last one created need not be first.
+    top = (await listConversations(creds))[0]?.id ?? '';
     await setWindowSize(1280, 800);
     await signIn(creds);
     await goToSurface('chat');
@@ -37,14 +40,15 @@ describe('the chat list in a short window', () => {
   });
 
   after(async () => {
-    await setWindowSize(1280, 800);
+    await setWindowSize(original.width, original.height);
   });
 
   it('keeps the header and search field whole, with the rows below them', async () => {
-    const tall = await rect('threadList.search');
+    const tallHeader = await rect('threadList.header');
+    const tallSearch = await rect('threadList.search');
 
     await setWindowSize(1280, 330);
-    await waitForVisible(`threadList.item.${newest}`);
+    await waitForVisible(`threadList.item.${top}`);
 
     // The list really is longer than its space here, or this proves nothing.
     const overflows = await browser.execute((sel: string) => {
@@ -55,15 +59,16 @@ describe('the chat list in a short window', () => {
         el = el.parentElement;
       }
       return false;
-    }, `[data-testid="threadList.item.${newest}"]`);
+    }, `[data-testid="threadList.item.${top}"]`);
     expect(overflows).toBe(true);
 
-    const header = await rect('threadList.newChat');
+    const header = await rect('threadList.header');
     const search = await rect('threadList.search');
-    const first = await rect(`threadList.item.${newest}`);
+    const first = await rect(`threadList.item.${top}`);
     await shot('thread-list-short-window');
 
-    expect(search.height).toBe(tall.height);
+    expect(header.height).toBe(tallHeader.height);
+    expect(search.height).toBe(tallSearch.height);
     expect(header.bottom).toBeLessThanOrEqual(search.top);
     expect(first.top).toBeGreaterThanOrEqual(search.bottom);
   });
