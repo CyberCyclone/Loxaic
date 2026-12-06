@@ -10,6 +10,7 @@ import { PromptCacheCard } from './PromptCacheCard';
 import { Message } from './Message';
 import { RunReviewCard } from './RunReviewCard';
 import { TypingIndicator } from './TypingIndicator';
+import { compactionCardState } from './compactionState';
 import type { Conversation, Message as MessageType } from '@/lib/types';
 import { useServerReachable } from '@/lib/connection';
 import { isStageActive, type StageCard } from '@/lib/stageCard';
@@ -179,7 +180,11 @@ export function MessageList({ conversation, responseStartedAt, loadingModel, que
   // lib/liveTimer.ts.
   const counterSince = liveCounterStart(lastMsg, responseStartedAt);
   const liveCompactionIndex =
-    pending && lastMsg?.role === 'summary' && !lastMsg.compaction && !lastMsg.error ? lastIndex : -1;
+    pending &&
+    lastMsg?.role === 'summary' &&
+    compactionCardState(lastMsg.compaction, lastMsg.error, lastMsg.stopped) === 'live'
+      ? lastIndex
+      : -1;
   const liveCompaction = useMemo(
     () =>
       liveCompactionIndex >= 0 && counterSince

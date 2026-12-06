@@ -14,7 +14,7 @@ import { browser } from '@wdio/globals';
 import { apiToken, provisionUser, uniqueCreds } from '../helpers/auth.ts';
 import { BASE_URL } from '../../scripts/standup.ts';
 import { shot } from '../helpers/screenshot.ts';
-import { isVisible, platform, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
+import { isVisible, platform, tap, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
 import {
   listConversations,
   mockEcho,
@@ -116,6 +116,29 @@ describe('a compaction started elsewhere', () => {
     const ws = await compactFromElsewhere(await apiToken(creds), older.id, 'take your time');
     try {
       await expectLiveThenLanded('compaction-opened-thread');
+    } finally {
+      ws.close();
+    }
+  });
+
+  it('stops when Stop is pressed, and the card stops saying it is compacting', async function () {
+    this.timeout(2 * 60_000);
+    // On the beta the card went on spinning on "Compacting…" after the run
+    // had ended: a stopped summary has no stats and no error, which was the
+    // card's whole test for "still running".
+    await startNewThread();
+    await sendAndAwaitReply('fifth thing to remember', mockEcho('fifth thing to remember'));
+    await sendAndAwaitReply('sixth thing to remember', mockEcho('sixth thing to remember'));
+    const [conversation] = await listConversations(creds);
+
+    const ws = await compactFromElsewhere(await apiToken(creds), conversation.id, 'take your time');
+    try {
+      await waitForTextIn('chat.compaction.live', 'Compacting…', 15_000);
+      await tap('composer.stop');
+      await waitForTextIn('chat.compaction.stopped', 'Compaction stopped', 30_000);
+      expect(await isVisible('chat.compaction.live')).toBe(false);
+      await waitForComposerReady(30_000);
+      await shot('compaction-stopped');
     } finally {
       ws.close();
     }

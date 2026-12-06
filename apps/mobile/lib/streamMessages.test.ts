@@ -135,6 +135,50 @@ describe('failed turns carry their reason', () => {
     expect(compactionCardState(done.compaction, done.error)).toBe('done');
   });
 
+  it('a stopped compaction stops being live, from message.end', () => {
+    // A stop ends the summary `cancelled`: no stats, no error — which was
+    // exactly "still compacting", so the card spun on after the run was over.
+    const msgs: Message[] = [
+      { id: 'u1', role: 'user', text: 'hi' },
+      { id: 's1', role: 'summary', text: 'half a sum' },
+    ];
+    const [, s] = applyEventToMsgs(msgs, { kind: 'message.end', message_id: 's1', status: 'cancelled' });
+    expect(s.stopped).toBe(true);
+    expect(s.error).toBe(false);
+    expect(compactionCardState(s.compaction, s.error, s.stopped)).toBe('stopped');
+  });
+
+  it('a stopped compaction stays stopped after a restart, when the finished run is snapshotted back in', () => {
+    // History leaves the cancelled summary out, but a fresh subscribe
+    // snapshots the conversation's last few runs, finished ones included, and
+    // the snapshot puts it back by lamport. That is how an automatic
+    // compaction stopped mid-run went on spinning across app restarts.
+    const loaded = reconstructMessages([
+      row({ id: 'u1', authorType: 'user', lamport: 1, content: [{ kind: 'text', text: 'go' }] }),
+      row({ id: 's1', authorType: 'summary', lamport: 2, status: 'cancelled', content: [{ kind: 'text', text: '' }] }),
+    ]);
+    expect(loaded.map((m) => m.id)).toEqual(['u1']);
+    const snapshot = {
+      messages: [
+        { message_id: 's1', author_type: 'summary', parent_id: 'u1', lamport: 2, text: 'half a sum', thinking: '', tool_calls: [], status: 'cancelled' },
+      ],
+    } as unknown as StreamSnapshot;
+    const msgs = applySnapshotToMsgs(loaded, snapshot);
+    expect(msgs.map((m) => m.id)).toEqual(['u1', 's1']);
+    const s = msgs[1];
+    expect(compactionCardState(s.compaction, s.error, s.stopped)).toBe('stopped');
+  });
+
+  it('a stopped compaction is not reloaded at all', () => {
+    expect(reconstructMessages([row({ authorType: 'summary', status: 'cancelled', content: [{ kind: 'text', text: '' }] })])).toEqual([]);
+  });
+
+  it('a failed compaction is failed even if also marked stopped, and only a stop is a stop', () => {
+    expect(compactionCardState(undefined, true, true)).toBe('failed');
+    expect(compactionCardState(undefined, false, false)).toBe('live');
+    expect(compactionCardState(undefined, false, undefined)).toBe('live');
+  });
+
   it('a compaction the server made on its own says so, live and reloaded', () => {
     // Dropped on both routes, every automatic compaction read "Compacted" and
     // lost the note that the conversation had reached the context limit.

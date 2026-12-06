@@ -90,6 +90,7 @@ function MessageInner({ msg, onFork, liveThinking, elapsedSince, isNewest, liveC
         summaryText={msg.text || undefined}
         failed={msg.error}
         errorText={msg.errorText}
+        stopped={msg.stopped}
         live={liveCompaction}
       />
     );

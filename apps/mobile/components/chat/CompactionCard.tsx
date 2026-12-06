@@ -30,6 +30,8 @@ interface CompactionCardProps {
   failed?: boolean;
   /** Why, when the server recorded a reason. */
   errorText?: string;
+  /** The summary run was stopped before it finished. Its partial text is not a summary either. */
+  stopped?: boolean;
   /** Set while this compaction is the run in flight: what the pill shows as
    * it works — elapsed from the run's real start, the queue, the prompt's
    * size and the backend's measured progress. The card is the compaction's
@@ -44,10 +46,21 @@ interface CompactionCardProps {
  * is untouched and still on screen; this card just marks where prompt
  * assembly now starts.
  */
-export function CompactionCard({ stats, summaryText, failed, errorText, live: liveRun }: CompactionCardProps) {
+export function CompactionCard({ stats, summaryText, failed, errorText, stopped, live: liveRun }: CompactionCardProps) {
   const [open, setOpen] = useState(false);
+  const state = compactionCardState(stats, failed, stopped);
 
-  if (compactionCardState(stats, failed) === 'failed') {
+  if (state === 'stopped') {
+    return (
+      <Box className="my-2 items-center px-4">
+        <Text testID="chat.compaction.stopped" size="xs" className="text-muted-foreground">
+          Compaction stopped, so the conversation was not compacted.
+        </Text>
+      </Box>
+    );
+  }
+
+  if (state === 'failed') {
     return (
       <Box className="my-2 items-center px-4">
         <HStack space="xs" className="max-w-[820px] items-start">
@@ -63,7 +76,7 @@ export function CompactionCard({ stats, summaryText, failed, errorText, live: li
     );
   }
 
-  // Past the failed branch, "no stats" is exactly compactionCardState's
+  // Past the failed and stopped branches, "no stats" is exactly compactionCardState's
   // `live` — kept as `!stats` so the checker narrows `stats` below.
   const live = !stats;
 
