@@ -69,6 +69,14 @@ interface FileSpec {
   viaCdn?: boolean;
   /** Labels a range's bytes as starting one byte later than they do. */
   mislabel?: boolean;
+  /** Every response that reaches this byte of the file ends cleanly there. */
+  cutAt?: number;
+  /** The first response that reaches this byte of the file drops its connection there. */
+  resetAt?: number;
+  /** Every response ends cleanly after this many bytes. */
+  cutEvery?: number;
+  /** Its first requests are answered with these statuses, in order. */
+  errors?: number[];
 }
 
 const sha256 = (b: Buffer) => createHash("sha256").update(b).digest("hex");
@@ -182,6 +190,7 @@ const repos: Partial<Record<string, Partial<Record<string, FileSpec>>>> = {
     "Mini-Q2_K.gguf": { body: good, sha: goodSha, declared: 1024 * 1024 },
     // Sends a little, then goes quiet without closing.
     "Mini-Q3_K_M.gguf": { body: good, sha: goodSha, stall: true },
+    "Mini-Q4_1.gguf": { body: good, sha: goodSha, mislabel: true },
   },
   [parRepo]: {
     "Par-Q4_K_M.gguf": { body: par, sha: parSha },
@@ -195,6 +204,12 @@ const repos: Partial<Record<string, Partial<Record<string, FileSpec>>>> = {
     // The tree says 1 MB; each range's Content-Range says the file is 3 MB.
     "Par-Q4_0.gguf": { body: par, sha: parSha, declared: 1024 * 1024 },
     "Par-Q4_1.gguf": { body: par, sha: parSha, mislabel: true },
+    "Par-Q5_0.gguf": { body: par, sha: parSha, resetAt: 100 * 1024 },
+    "Par-Q5_1.gguf": { body: par, sha: parSha, errors: [503] },
+    "Par-Q3_K_S.gguf": { body: par, sha: parSha, errors: [403] },
+    "Par-Q3_K_L.gguf": { body: par, sha: parSha, cutAt: 100 * 1024 },
+    "Par-Q4_K_S.gguf": { body: par, sha: parSha, trickle: 8 * 1024 },
+    "Par-IQ4_NL.gguf": { body: par, sha: parSha, cutEvery: 128 * 1024 },
   },
   // Two quants that share one vision projector.
   [visionRepo]: {
@@ -214,6 +229,8 @@ const served = new Map<string, number>();
 /** Every request for a file's bytes, the CDN's included. */
 const requests: { key: string; range: string | null; auth: boolean; cdn: boolean }[] = [];
 let port = 0;
+/** Files whose `resetAt` has dropped a connection already. */
+const wasReset = new Set<string>();
 
 beforeAll(async () => {
   server = createServer((req, res) => {
@@ -267,6 +284,12 @@ beforeAll(async () => {
         return;
       }
       fetches.set(key, (fetches.get(key) ?? 0) + 1);
+      const status = f.errors?.[(fetches.get(key) ?? 0) - 1];
+      if (status !== undefined) {
+        res.writeHead(status);
+        res.end();
+        return;
+      }
       const range = f.noRange ? null : /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? "");
       const start = range ? Number(range[1]) : 0;
       const end = range?.[2] && !f.overserve ? Number(range[2]) + 1 : f.body.length;
@@ -284,6 +307,25 @@ beforeAll(async () => {
       }
       if (f.silent) {
         res.flushHeaders();
+        return;
+      }
+      if (f.cutEvery !== undefined) {
+        const head = body.subarray(0, f.cutEvery);
+        served.set(key, (served.get(key) ?? 0) + head.length);
+        res.end(head);
+        return;
+      }
+      const cut = f.cutAt ?? (wasReset.has(key) ? undefined : f.resetAt);
+      if (cut !== undefined && cut >= start && cut < end) {
+        const head = body.subarray(0, cut - start);
+        served.set(key, (served.get(key) ?? 0) + head.length);
+        if (f.cutAt !== undefined) {
+          res.end(head);
+          return;
+        }
+        wasReset.add(key);
+        // Dropped once what came before it has reached the socket.
+        res.write(head, () => { res.destroy(); });
         return;
       }
       // 64 KB every 20 ms for `slow`: slow enough to pause mid-file.
@@ -481,6 +523,16 @@ describe("downloads", () => {
     }
   });
 
+  it("refuses a resumed stream labelled as starting somewhere other than where it was asked from", async () => {
+    const prefix = 1024 * 1024;
+    const target = modelFilePath(repo, REV, "Mini-Q4_1.gguf");
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(`${target}.part`, good.subarray(0, prefix));
+    const row = await queueDownload({ repo, quant: "Q4_1" }, userId);
+    const failed = await until(row.id, (s) => s === "failed");
+    expect(failed?.error).toBe(`HuggingFace answered bytes from ${String(prefix + 1)} when asked for ${String(prefix)}.`);
+  });
+
   it("two quants sharing a vision projector download it once, and both finish", async () => {
     const a = await queueDownload({ repo: visionRepo, quant: "Q4_K_M", mmproj: "mmproj-F16.gguf" }, userId);
     const b = await queueDownload({ repo: visionRepo, quant: "Q8_0", mmproj: "mmproj-F16.gguf" }, userId);
@@ -626,6 +678,69 @@ describe("downloads over several connections", () => {
     // Whichever range answered first; each is labelled one byte late.
     const m = /answered bytes from (\d+) when asked for (\d+)/.exec(failed?.error ?? "");
     expect(Number(m?.[1])).toBe(Number(m?.[2]) + 1);
+  });
+
+  it("asks again for a range whose connection drops, from where it stopped", async () => {
+    const row = await queueDownload({ repo: parRepo, quant: "Q5_0" }, userId);
+    await until(row.id, (s) => s === "ready");
+    // Asked again from what reached the disk: at the drop, or a little before
+    // it (bytes still buffered when the socket closed are lost with it), and
+    // well before where a split of the range would start.
+    expect(asked("Q5_0").map(startOf).some((s) => s > 0 && s <= 100 * 1024)).toBe(true);
+    expect(readFileSync(file("Q5_0")).equals(par)).toBe(true);
+  });
+
+  it("asks again for a range HuggingFace answered with a server error", async () => {
+    const row = await queueDownload({ repo: parRepo, quant: "Q5_1" }, userId);
+    await until(row.id, (s) => s === "ready");
+    expect(asked("Q5_1").length).toBeGreaterThan(4);
+    expect(readFileSync(file("Q5_1")).equals(par)).toBe(true);
+  });
+
+  it("keeps asking for a range as long as each try brings more of it", async () => {
+    const row = await queueDownload({ repo: parRepo, quant: "IQ4_NL" }, userId);
+    await until(row.id, (s) => s === "ready", 30_000);
+    // Each 768 KB range took six tries of 128 KB, more than the three a range
+    // gets when tries bring nothing.
+    expect(asked("IQ4_NL").length).toBeGreaterThanOrEqual(24);
+    expect(readFileSync(file("IQ4_NL")).equals(par)).toBe(true);
+  });
+
+  it("does not ask again for a range HuggingFace refused", async () => {
+    const row = await queueDownload({ repo: parRepo, quant: "Q3_K_S" }, userId);
+    await until(row.id, (s) => s === "failed");
+    expect(asked("Q3_K_S")).toHaveLength(4);
+  });
+
+  it("gives up on a range that keeps ending early, and counts what is on disk, not where it stopped", async () => {
+    const row = await queueDownload({ repo: parRepo, quant: "Q3_K_L" }, userId);
+    const failed = await until(row.id, (s) => s === "failed");
+    // Asked again from the cut until three tries in a row brought nothing.
+    expect(asked("Q3_K_L").filter((r) => startOf(r) === 100 * 1024)).toHaveLength(3);
+    // The other ranges finished: far more than the 100 KB before the cut.
+    const m = /ended after (\d+) of (\d+) bytes/.exec(failed?.error ?? "");
+    expect(Number(m?.[2])).toBe(par.length);
+    expect(Number(m?.[1])).toBeGreaterThan(par.length / 2);
+    expect(Number(m?.[1])).toBeLessThan(par.length);
+    expect(existsSync(`${file("Q3_K_L")}.part.ranges`)).toBe(true);
+  });
+
+  it("removes a left-over copy of the record with the rest when a download is cancelled", async () => {
+    const key = `${parRepo}/Par-Q4_K_S.gguf`;
+    const row = await queueDownload({ repo: parRepo, quant: "Q4_K_S" }, userId);
+    const end = Date.now() + 10_000;
+    while ((served.get(key) ?? 0) < 64 * 1024 || !existsSync(`${file("Q4_K_S")}.part.ranges`)) {
+      if (Date.now() > end) throw new Error("no progress");
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    // What a save that failed between writing its copy and renaming it leaves.
+    writeFileSync(`${file("Q4_K_S")}.part.ranges.tmp`, "{}");
+    await cancelDownload(row.id);
+    expect(existsSync(`${file("Q4_K_S")}.part`)).toBe(false);
+    expect(existsSync(`${file("Q4_K_S")}.part.ranges`)).toBe(false);
+    expect(existsSync(`${file("Q4_K_S")}.part.ranges.tmp`)).toBe(false);
+    // Other quants of the repo keep its folder, so only the cleanup removed it.
+    expect(existsSync(path.dirname(file("Q4_K_S")))).toBe(true);
   });
 
   it("gives up on a range that answers and then sends nothing, keeping what it has for Resume", async () => {

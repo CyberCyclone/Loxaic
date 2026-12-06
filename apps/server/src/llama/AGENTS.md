@@ -51,7 +51,8 @@ The managed llama.cpp router: runtime install, preset file, HF downloads, GGUF p
 - Verify HF's LFS sha256 before the rename, unconditionally; a GGUF with no oid is not offered (`groupQuants`) and refused again in `run()`.
 - Paths carry the revision (`<repo>/<sha12>/<file>`); a size mismatch on an adopted file re-downloads. Rows sharing a file serialise on `inflightTargets`. A 200 to a `Range` request restarts from zero; cut off a transfer past its declared size in the stream.
 - Move file bytes only through `hf-transfer.ts` (core `http`/`https`, never `fetch`). Send the HF token only to `hfEndpoint()`'s origin, never to the CDN it redirects to; follow a plain-http hop only when the endpoint itself is http.
-- A parallel transfer writes `<part>.ranges` before any byte lands past the prefix, and moves a range's `pos` only after its write completes; a `.part` with no ranges file is a prefix. Wherever a `.part` is removed, remove its ranges file too.
+- A parallel transfer writes `<part>.ranges` before any byte lands past the prefix, moves a range's `pos` only after its write completes, and syncs the `.part` before each later save of the record. Only a missing ranges file (ENOENT) makes a `.part` a prefix; an unreadable one starts over. Wherever a `.part` is removed, call `removeRecord()` too.
+- Retry a range only on errors `transient()` names, counting only tries in a row that bring no bytes; a wrong or oversized answer, a 4xx and an abort fail the whole transfer at once.
 - Read HF bodies with `hfFetchText` (capped, deadline covers the body), never `res.text()`.
 - `gguf.ts` runs on the event loop: skip tokenizer arrays (`skipStrings`), bound every count and skip by `MAX_ARRAY` and file size, and read every key to the end of the key section (key order is not fixed).
 - Read `HF_ENDPOINT`, `LLAMA_RELEASES_URL`, `LLAMA_RELEASES_FRESH_MS`, `LLAMA_DOWNLOAD_STALL_MS`, `LLAMA_DOWNLOAD_CONNECTIONS`, `LLAMA_DOWNLOAD_MIN_RANGE_BYTES` at call time.

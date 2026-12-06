@@ -5,6 +5,7 @@ import http, { type IncomingMessage } from "node:http";
 import https from "node:https";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { hfEndpoint, hfHeaders } from "./hf.ts";
 
 /**
@@ -41,6 +42,10 @@ export function minRangeBytes(): number {
 const MAX_REDIRECTS = 5;
 const PERSIST_MS = 2000;
 const HASH_READ_BYTES = 4 * 1024 * 1024;
+/** Tries of one range in a row that bring no new bytes before the transfer
+ * gives up, and the wait before each (times the try). */
+const RANGE_RETRIES = 3;
+const RETRY_MS = 500;
 
 // ── Ranges (pure) ───────────────────────────────────────────────────────────
 
@@ -148,6 +153,22 @@ export class OversizeError extends Error {}
 export class ShortError extends Error {}
 class RangeIgnored extends Error {}
 
+const NETWORK_CODES = new Set(["ECONNRESET", "ECONNREFUSED", "ECONNABORTED", "ETIMEDOUT", "EPIPE", "ENOTFOUND", "EAI_AGAIN", "ENETDOWN", "ENETUNREACH", "EHOSTUNREACH"]);
+
+function networkError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === "string" && NETWORK_CODES.has(code);
+}
+
+/** A failure one connection can come back from: asking again from where its
+ * range stopped may work, and the other connections are unaffected. A wrong
+ * or oversized answer, a 4xx and an abort are not. */
+function transient(err: unknown): boolean {
+  if (err instanceof ShortError || err instanceof StallError) return true;
+  if (err instanceof HttpStatusError) return err.status >= 500 || err.status === 429;
+  return networkError(err);
+}
+
 /** The token goes only to the HuggingFace endpoint itself, never to the CDN
  * it redirects to. A redirect to plain http is followed only when the
  * endpoint is plain http itself (a local mirror, the tests' mock): from
@@ -241,6 +262,14 @@ function contentRange(res: IncomingMessage): { start: number; total: number | nu
   return { start: Number(m[1]), total: m[3] === "*" ? null : Number(m[3]) };
 }
 
+/** A 206 must start where it was asked to, and not say the file is larger
+ * than HuggingFace's file list does. */
+function checkContentRange(res: IncomingMessage, from: number, size: number): void {
+  const cr = contentRange(res);
+  if (cr && cr.start !== from) throw new Error(`HuggingFace answered bytes from ${String(cr.start)} when asked for ${String(from)}.`);
+  if (cr?.total != null && cr.total > size) throw new OversizeError("oversize");
+}
+
 // ── The transfer ────────────────────────────────────────────────────────────
 
 export interface TransferInput {
@@ -257,6 +286,22 @@ export function rangesPath(part: string): string {
   return `${part}.ranges`;
 }
 
+/** Remove a `.part`'s ranges record, and the copy a failed save left. */
+export async function removeRecord(part: string): Promise<void> {
+  await rm(rangesPath(part), { force: true });
+  await rm(`${rangesPath(part)}.tmp`, { force: true });
+}
+
+/** The ranges record, `undefined` when there is none, `null` when there is
+ * one that cannot be read or does not describe this file. */
+async function readRecord(part: string, size: number, sha256: string): Promise<Range[] | null | undefined> {
+  try {
+    return parseRanges(await readFile(rangesPath(part), "utf8"), size, sha256);
+  } catch (err) {
+    return (err as { code?: unknown }).code === "ENOENT" ? undefined : null;
+  }
+}
+
 /**
  * Fill `part` with the file's bytes and return their sha256. Throws
  * `StallError`, `OversizeError` (the `.part` is then removed), `ShortError`,
@@ -265,10 +310,7 @@ export function rangesPath(part: string): string {
  */
 export async function transfer(input: TransferInput): Promise<string> {
   const { part, size, sha256 } = input;
-  const recorded = await readFile(rangesPath(part), "utf8").then(
-    (t) => parseRanges(t, size, sha256),
-    () => undefined,
-  );
+  const recorded = await readRecord(part, size, sha256);
   const onDisk = (await stat(part).catch(() => null))?.size ?? null;
   let ranges: Range[] | null = null;
   let prefix = 0;
@@ -276,9 +318,10 @@ export async function transfer(input: TransferInput): Promise<string> {
     ranges = recorded;
   } else {
     // A ranges file without its `.part`, one claiming bytes the `.part` does
-    // not hold, or one that does not describe this file is no record of
-    // anything: start over. No ranges file means the `.part` is a prefix.
-    if (recorded !== undefined) await rm(rangesPath(part), { force: true });
+    // not hold, one that cannot be read or one that does not describe this
+    // file is no record of anything: start over. Only no ranges file at all
+    // means the `.part` is a prefix.
+    if (recorded !== undefined) await removeRecord(part);
     prefix = recorded === undefined && onDisk !== null && onDisk <= size ? onDisk : 0;
     if (onDisk !== null && prefix === 0) await truncate(part, 0);
   }
@@ -290,7 +333,7 @@ export async function transfer(input: TransferInput): Promise<string> {
     if (ranges) return await parallel(input, ranges);
   } catch (err) {
     if (!(err instanceof RangeIgnored)) throw err;
-    await rm(rangesPath(part), { force: true });
+    await removeRecord(part);
     prefix = 0;
   }
   return single(input, prefix);
@@ -311,6 +354,15 @@ async function single(input: TransferInput, offsetIn: number): Promise<string> {
   // A server that ignores Range answers 200 with the whole file: start over
   // rather than appending the beginning to the middle.
   if (offset > 0 && res.statusCode !== 206) offset = 0;
+  if (offset > 0) {
+    try {
+      checkContentRange(res, offset, size);
+    } catch (err) {
+      res.destroy();
+      if (err instanceof OversizeError) await rm(part, { force: true });
+      throw err;
+    }
+  }
   const hash = createHash("sha256");
   if (offset > 0) await hashFile(part, hash);
   let written = offset;
@@ -367,12 +419,15 @@ async function parallel(input: TransferInput, ranges: Range[]): Promise<string> 
   };
 
   // The record goes down before any byte lands outside the prefix, so a
-  // `.part` with gaps in it is never taken for a prefix. One failed write
-  // (a full disk) does not stop the next from being tried.
+  // `.part` with gaps in it is never taken for a prefix. Every later save
+  // syncs the `.part` first, so the record never claims bytes a power cut
+  // could still take away. One failed save (a full disk) does not stop the
+  // next from being tried.
   let persisting: Promise<void> = Promise.resolve();
-  const persist = () => {
+  const persist = (data?: FileHandle) => {
     const text = serializeRanges(ranges, size, sha256);
     persisting = persisting.catch(() => undefined).then(async () => {
+      if (data) await data.datasync();
       const tmp = `${rangesPath(part)}.tmp`;
       await writeFile(tmp, text);
       await rename(tmp, rangesPath(part));
@@ -400,13 +455,30 @@ async function parallel(input: TransferInput, ranges: Range[]): Promise<string> 
 
   input.onBytes(bytesWritten(ranges));
   const timer = setInterval(() => {
-    void persist().catch(() => undefined);
+    void persist(fh).catch(() => undefined);
     void advanceHash().catch(fail);
   }, PERSIST_MS);
 
   const next = (): Range | null => {
     const waiting = ranges.find((r) => r.pos < r.end && !running.has(r));
     return waiting ?? splitLargest(ranges, running, min);
+  };
+  // A range whose connection drops is asked for again from where it stopped;
+  // only tries in a row that bring nothing count towards giving up.
+  const fill = async (r: Range) => {
+    for (let tries = 0; r.pos < r.end; ) {
+      const from = r.pos;
+      try {
+        await pull(input, fh, r, signal, () => { input.onBytes(bytesWritten(ranges)); });
+        return;
+      } catch (err) {
+        if (signal.aborted || !transient(err)) throw err;
+        tries = r.pos > from ? 1 : tries + 1;
+        if (tries > RANGE_RETRIES) throw err;
+        // Still running while it waits, so an idle connection can take half.
+        await sleep(RETRY_MS * tries, undefined, { signal });
+      }
+    }
   };
   const worker = async () => {
     for (;;) {
@@ -415,7 +487,7 @@ async function parallel(input: TransferInput, ranges: Range[]): Promise<string> 
       if (!r) return;
       running.add(r);
       try {
-        await pull(input, fh, r, signal, () => { input.onBytes(bytesWritten(ranges)); });
+        await fill(r);
       } catch (err) {
         fail(err);
       } finally {
@@ -429,14 +501,23 @@ async function parallel(input: TransferInput, ranges: Range[]): Promise<string> 
     clearInterval(timer);
   }
   try {
-    await persist();
-    if (state.failure) {
-      if (state.failure instanceof OversizeError) {
+    // The last save settles before anything below, and its failure is not the
+    // transfer's: the record on disk is then an older one, which only claims
+    // less than is there.
+    await persist(fh).catch(() => undefined);
+    const failure = state.failure;
+    if (failure) {
+      if (failure instanceof OversizeError) {
         await fh.close();
         await rm(part, { force: true });
-        await rm(rangesPath(part), { force: true });
+        await removeRecord(part);
       }
-      throw state.failure;
+      // A cut-off connection: what the user can resume from is the bytes on
+      // disk, not where in the file that range stopped.
+      if (failure instanceof ShortError || (failure as { code?: unknown }).code === "ECONNRESET") {
+        throw new ShortError(String(bytesWritten(ranges)));
+      }
+      throw failure;
     }
     await advanceHash();
     return hash.digest("hex");
@@ -471,9 +552,7 @@ async function pull(input: TransferInput, fh: FileHandle, r: Range, signal: Abor
   }
   try {
     if (res.statusCode !== 206) throw new RangeIgnored("200");
-    const cr = contentRange(res);
-    if (cr && cr.start !== from) throw new Error(`HuggingFace answered bytes from ${String(cr.start)} when asked for ${String(from)}.`);
-    if (cr?.total != null && cr.total > input.size) throw new OversizeError("oversize");
+    checkContentRange(res, from, input.size);
     let received = 0;
     for await (const chunk of res as AsyncIterable<Buffer>) {
       // More than the range asked for is a server not sending the file that

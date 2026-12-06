@@ -1,9 +1,54 @@
-import { describe, expect, it } from "vitest";
-import { bytesWritten, contiguousEnd, parseRanges, planRanges, serializeRanges, splitLargest, type Range } from "../hf-transfer.ts";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import type * as FsPromises from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { bytesWritten, contiguousEnd, parseRanges, planRanges, serializeRanges, splitLargest, transfer, type Range } from "../hf-transfer.ts";
 
-/** How a file is cut into ranges, how an idle connection takes work, and how
- * the record of a parallel transfer is read back. The transfer itself runs
- * against a mock HuggingFace in downloads.test.ts. */
+/** How a file is cut into ranges, how an idle connection takes work, how the
+ * record of a parallel transfer is read back, and what a transfer does when
+ * the disk under it fails. The network side of the transfer runs against a
+ * mock HuggingFace in downloads.test.ts. */
+
+/** The disk as the transfer sees it: each save of the ranges record and each
+ * sync of the `.part` logged in order, and failures switched on per test. */
+const io = vi.hoisted(() => ({
+  log: [] as string[],
+  /** Saves of the record that succeed before every later one throws. */
+  savesBeforeFailing: Number.POSITIVE_INFINITY,
+  /** The error code reading the record throws, if any. */
+  readError: null as string | null,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof FsPromises>();
+  const failure = (code: string) => Object.assign(new Error(code), { code });
+  return {
+    ...real,
+    readFile: ((file: string, options: "utf8") => {
+      if (io.readError && file.endsWith(".ranges")) return Promise.reject(failure(io.readError));
+      return real.readFile(file, options);
+    }) as typeof real.readFile,
+    rename: (async (from: string, to: string) => {
+      if (to.endsWith(".ranges")) {
+        io.log.push("save");
+        if (io.log.filter((x) => x === "save").length > io.savesBeforeFailing) throw failure("EPERM");
+      }
+      await real.rename(from, to);
+    }) as typeof real.rename,
+    open: (async (file: string, flags: string) => {
+      const fh = await real.open(file, flags);
+      const datasync = fh.datasync.bind(fh);
+      fh.datasync = async () => {
+        io.log.push("sync");
+        await datasync();
+      };
+      return fh;
+    }) as typeof real.open,
+  };
+});
 
 const MB = 1024 * 1024;
 
@@ -101,5 +146,77 @@ describe("the ranges record", () => {
     expect(parseRanges(write([[0, 50, 1.5], [50, 100, 50]]), 100, sha)).toBeNull();
     expect(parseRanges("not json", 100, sha)).toBeNull();
     expect(parseRanges(JSON.stringify({ v: 2, size: 100, sha256: sha, ranges: [[0, 100, 0]] }), 100, sha)).toBeNull();
+  });
+});
+
+describe("a parallel transfer on a failing disk", () => {
+  const body = randomBytes(1024 * 1024);
+  const sha = createHash("sha256").update(body).digest("hex");
+  const dir = mkdtempSync(path.join(os.tmpdir(), "hf-transfer-"));
+  let server: Server;
+  let url = "";
+  let n = 0;
+  /** Closed-range requests served: four or more is the parallel path. */
+  let ranged = 0;
+
+  beforeAll(async () => {
+    server = createServer((req, res) => {
+      const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? "");
+      const start = m ? Number(m[1]) : 0;
+      const end = m?.[2] ? Number(m[2]) + 1 : body.length;
+      if (m?.[2]) ranged++;
+      res.writeHead(m ? 206 : 200, m ? { "content-range": `bytes ${String(start)}-${String(end - 1)}/${String(body.length)}` } : {});
+      res.end(body.subarray(start, end));
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address();
+    const endpoint = `http://127.0.0.1:${String(typeof addr === "object" && addr ? addr.port : 0)}`;
+    vi.stubEnv("HF_ENDPOINT", endpoint);
+    vi.stubEnv("LLAMA_DOWNLOAD_CONNECTIONS", "4");
+    vi.stubEnv("LLAMA_DOWNLOAD_MIN_RANGE_BYTES", String(64 * 1024));
+    url = `${endpoint}/file.gguf`;
+  });
+  afterAll(async () => {
+    vi.unstubAllEnvs();
+    server.closeAllConnections();
+    await new Promise<void>((r) => server.close(() => { r(); }));
+    rmSync(dir, { recursive: true, force: true });
+  });
+  beforeEach(() => {
+    io.log.length = 0;
+    io.savesBeforeFailing = Number.POSITIVE_INFINITY;
+    io.readError = null;
+    ranged = 0;
+  });
+
+  const run = async (part: string) => {
+    const got = await transfer({ url, part, size: body.length, sha256: sha, signal: new AbortController().signal, stallMs: 5000, onBytes: () => undefined });
+    expect(ranged).toBeGreaterThanOrEqual(4);
+    return got;
+  };
+
+  it("syncs the `.part` before every save of the record after the first", async () => {
+    const part = path.join(dir, `${String(++n)}.part`);
+    await expect(run(part)).resolves.toBe(sha);
+    const saves = io.log.flatMap((x, i) => (x === "save" ? [i] : []));
+    expect(saves.length).toBeGreaterThan(1);
+    // The first save comes before any byte is written, so has nothing to sync.
+    expect(saves[0]).toBe(0);
+    expect(saves.slice(1).every((i) => io.log[i - 1] === "sync")).toBe(true);
+  });
+
+  it("finishes a download whose last save of the record fails", async () => {
+    io.savesBeforeFailing = 1;
+    const part = path.join(dir, `${String(++n)}.part`);
+    await expect(run(part)).resolves.toBe(sha);
+    expect(io.log.filter((x) => x === "save").length).toBeGreaterThan(1);
+  });
+
+  it("starts over, rather than taking the `.part` for a prefix, when the record cannot be read", async () => {
+    io.readError = "EACCES";
+    const part = path.join(dir, `${String(++n)}.part`);
+    // A `.part` a parallel transfer left, with gaps that read as anything.
+    writeFileSync(part, randomBytes(512 * 1024));
+    await expect(run(part)).resolves.toBe(sha);
   });
 });

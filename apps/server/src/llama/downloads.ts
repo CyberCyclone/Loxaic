@@ -19,7 +19,7 @@ import { estimateFit, type FitEstimate, type MtpFitInput } from "./fit.ts";
 import { findTensor, hasNextnTensor, LOOKUP_TABLE_TENSOR, readGgufFacts, type GgufFacts } from "./gguf.ts";
 import { thinkingFromTemplate } from "../inference/thinking.ts";
 import { downloadErrorMessage, isRepoId, repoFiles, resolveUrl, type MtpHeadFile, type QuantFile, type QuantOption } from "./hf.ts";
-import { HttpStatusError, OversizeError, rangesPath, ShortError, StallError, transfer } from "./hf-transfer.ts";
+import { HttpStatusError, OversizeError, removeRecord, ShortError, StallError, transfer } from "./hf-transfer.ts";
 import { llamaDir, modelFilePath, repoDir } from "./paths.ts";
 import {
   forgetWeights,
@@ -371,7 +371,7 @@ async function removeHeadFile(row: LocalModelRow, head: MtpHead): Promise<void> 
   const full = modelFilePath(row.repo, head.revision, head.path);
   await rm(full, { force: true });
   await rm(`${full}.part`, { force: true });
-  await rm(rangesPath(`${full}.part`), { force: true });
+  await removeRecord(`${full}.part`);
 }
 
 function gib(bytes: number): string {
@@ -438,7 +438,7 @@ export async function removeFiles(row: LocalModelRow): Promise<void> {
     const full = modelFilePath(row.repo, row.revision, f.path);
     await rm(full, { force: true });
     await rm(`${full}.part`, { force: true });
-    await rm(rangesPath(`${full}.part`), { force: true });
+    await removeRecord(`${full}.part`);
   }
   if (others.length === 0) await rm(repoDir(row.repo), { recursive: true, force: true });
 }
@@ -701,11 +701,11 @@ async function downloadFile(
   // point, so every file that reaches its final name was verified.
   if (actual !== sha256) {
     await rm(part, { force: true });
-    await rm(rangesPath(part), { force: true });
+    await removeRecord(part);
     throw new Error(`${name} did not match HuggingFace's checksum and was discarded. Retry to download it again.`);
   }
   await rename(part, target);
-  await rm(rangesPath(part), { force: true });
+  await removeRecord(part);
 }
 
 /** The facts a downloaded file's header gives, or null when it could not be
