@@ -29,6 +29,7 @@ import {
   NODE_HELLO_DEADLINE_MS,
   NODE_MAX_FRAME_BYTES,
   NODE_PROTOCOL_VERSION,
+  nodePingMs,
   type HostToNode,
   type NodeHello,
   type NodeResultMessage,
@@ -192,7 +193,7 @@ export function nodeWsHandler(app: FastifyInstance) {
               socket.close(NODE_CLOSE.forgotten, "This device was forgotten");
               return;
             }
-            send({ type: "welcome", deviceId: device.id, slug: device.slug, disabled: device.adminDisabled });
+            send({ type: "welcome", deviceId: device.id, slug: device.slug, disabled: device.adminDisabled, pingMs: nodePingMs() });
           })
           .catch((err: unknown) => {
             if (err instanceof DeviceLimitError) {

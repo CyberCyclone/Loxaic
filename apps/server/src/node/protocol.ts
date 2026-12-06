@@ -52,6 +52,17 @@ export function nodePingMs(): number {
   return Number.isFinite(raw) && raw >= 100 ? raw : NODE_PING_MS_DEFAULT;
 }
 
+/**
+ * How long a node waits without a frame from its host before it gives the
+ * socket up and dials again: one ping longer than the host waits for pongs.
+ * A node whose path to the host died without a close (a relay such as the
+ * tsnet proxy keeps its local end open) would otherwise sit on that socket
+ * forever, saying it is connected while the host has long since dropped it.
+ */
+export function nodeSilenceLimitMs(pingMs: number): number {
+  return pingMs * (NODE_MISSED_PINGS + 1);
+}
+
 /** The largest frame either end accepts. A completion's request carries a
  * whole conversation, images included (as data URLs). */
 export const NODE_MAX_FRAME_BYTES = 64 * 1024 * 1024;
@@ -135,6 +146,10 @@ export interface NodeWelcome {
   slug: string;
   /** Whether an admin has switched this device off; `status` updates it. */
   disabled: boolean;
+  /** How often this host pings, so the node knows how long a silence means
+   * the socket is dead (`nodeSilenceLimitMs`). Absent from an older host,
+   * which pings every `NODE_PING_MS_DEFAULT`. */
+  pingMs?: number;
 }
 
 export interface NodeStatusMessage {

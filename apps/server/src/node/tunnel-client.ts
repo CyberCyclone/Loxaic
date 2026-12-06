@@ -7,6 +7,12 @@
  * refuses the session (4001) or the version (4004): retrying with the same
  * token or the same build cannot succeed, so the process says why on stdout
  * and exits, and the desktop starts a new one when something has changed.
+ *
+ * It also gives a socket up when the host goes quiet for longer than its
+ * heartbeat allows (`nodeSilenceLimitMs`). The host drops a node that stops
+ * answering pings, but on a path that died without a close (a relay such as
+ * the tsnet proxy keeps its local end open) the node never hears that, and
+ * would keep reporting itself connected to a host that no longer lists it.
  */
 import WebSocket from "ws";
 import {
@@ -14,6 +20,8 @@ import {
   NODE_MAX_FRAME_BYTES,
   NODE_PROTOCOL_VERSION,
   NODE_STDOUT,
+  nodePingMs,
+  nodeSilenceLimitMs,
   type HostToNode,
   type NodeToHost,
 } from "./protocol.ts";
@@ -21,6 +29,16 @@ import { toNodeFailure, type NodeService } from "./service.ts";
 
 const RECONNECT_BASE_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
+
+/** The most a host's welcome may set the ping interval to: past this, a
+ * dead socket would go unnoticed for most of an hour. */
+const MAX_HOST_PING_MS = 5 * 60_000;
+
+/** The host's ping interval from its welcome, or null when it gave none
+ * usable (an older host, which pings every `NODE_PING_MS_DEFAULT`). */
+export function welcomePingMs(raw: unknown): number | null {
+  return typeof raw === "number" && Number.isFinite(raw) && raw >= 100 ? Math.min(raw, MAX_HOST_PING_MS) : null;
+}
 
 function modelsPollMs(): number {
   const raw = Number(process.env.NODE_MODELS_POLL_MS);
@@ -90,6 +108,23 @@ export function startTunnel(opts: TunnelOptions): { stop(): void } {
     const socket = new WebSocket(`${wsBase}/ws/node?token=${encodeURIComponent(opts.token)}`, { maxPayload: NODE_MAX_FRAME_BYTES });
     ws = socket;
 
+    // Any frame from the host shows the path is alive. Armed from the dial,
+    // so a handshake that never completes is given up too; until the welcome
+    // says how often this host pings, this build's own interval is assumed.
+    let pingMs = nodePingMs();
+    let silence: NodeJS.Timeout | null = null;
+    const heard = () => {
+      if (silence) clearTimeout(silence);
+      const limit = nodeSilenceLimitMs(pingMs);
+      silence = setTimeout(() => {
+        console.error(`[node] nothing from the server for ${String(Math.round(limit / 1000))}s; reconnecting`);
+        // Not close(): its handshake cannot finish on a dead path. The close
+        // event that follows reports the disconnect and schedules the retry.
+        socket.terminate();
+      }, limit);
+    };
+    heard();
+
     socket.on("open", () => {
       void opts
         .offer()
@@ -109,6 +144,7 @@ export function startTunnel(opts: TunnelOptions): { stop(): void } {
     });
 
     socket.on("message", (data) => {
+      heard();
       let raw: unknown;
       try {
         raw = JSON.parse(frameText(data));
@@ -119,6 +155,8 @@ export function startTunnel(opts: TunnelOptions): { stop(): void } {
       const msg = raw as HostToNode;
       if (msg.type === "welcome") {
         attempt = 0;
+        pingMs = welcomePingMs(msg.pingMs) ?? pingMs;
+        heard();
         console.log(NODE_STDOUT.connected);
         console.log(`${NODE_STDOUT.disabled} ${msg.disabled ? "on" : "off"}`);
         if (pollTimer) clearInterval(pollTimer);
@@ -157,6 +195,8 @@ export function startTunnel(opts: TunnelOptions): { stop(): void } {
     });
 
     socket.on("close", (code, reason) => {
+      if (silence) clearTimeout(silence);
+      silence = null;
       if (ws === socket) ws = null;
       if (pollTimer) clearInterval(pollTimer);
       pollTimer = null;
