@@ -86,6 +86,7 @@ function MessageInner({ msg, onFork, liveThinking, elapsedSince, isNewest, liveC
   if (msg.role === 'summary') {
     return (
       <CompactionCard
+        id={msg.id}
         stats={msg.compaction}
         summaryText={msg.text || undefined}
         failed={msg.error}

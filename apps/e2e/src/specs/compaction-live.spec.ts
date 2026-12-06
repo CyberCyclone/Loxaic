@@ -22,6 +22,7 @@ import {
   sendAndAwaitReply,
   signIn,
   startNewThread,
+  summaryMessageIds,
   waitForComposerReady,
 } from '../helpers/app.ts';
 
@@ -131,11 +132,15 @@ describe('a compaction started elsewhere', () => {
     await sendAndAwaitReply('sixth thing to remember', mockEcho('sixth thing to remember'));
     const [conversation] = await listConversations(creds);
 
-    const ws = await compactFromElsewhere(await apiToken(creds), conversation.id, 'take your time');
+    // A minute's hold, not the default 8 s: Stop must land while the summary
+    // is still being written, and a slow lane can spend 8 s finding the card.
+    const ws = await compactFromElsewhere(await apiToken(creds), conversation.id, 'take your time 60000');
     try {
       await waitForTextIn('chat.compaction.live', 'Compacting…', 15_000);
+      // This thread's one summary: its row exists from the moment the card does.
+      const [summaryId] = await summaryMessageIds(creds, conversation.id);
       await tap('composer.stop');
-      await waitForTextIn('chat.compaction.stopped', 'Compaction stopped', 30_000);
+      await waitForTextIn(`chat.compaction.stopped.${summaryId}`, 'Compaction stopped', 30_000);
       expect(await isVisible('chat.compaction.live')).toBe(false);
       await waitForComposerReady(30_000);
       await shot('compaction-stopped');

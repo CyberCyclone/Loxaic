@@ -20,6 +20,8 @@ const SKIP_COPY: Record<NonNullable<CompactionStats['skipped']>, string> = {
 };
 
 interface CompactionCardProps {
+  /** The summary message's id, for testIDs: a thread can hold several of these cards. */
+  id?: string;
   /** Undefined until the run's `compaction` event lands — the card renders
    * as "Compacting…" with the growing summary text visible, same idiom as
    * ThinkingBlock's live state. */
@@ -46,14 +48,14 @@ interface CompactionCardProps {
  * is untouched and still on screen; this card just marks where prompt
  * assembly now starts.
  */
-export function CompactionCard({ stats, summaryText, failed, errorText, stopped, live: liveRun }: CompactionCardProps) {
+export function CompactionCard({ id, stats, summaryText, failed, errorText, stopped, live: liveRun }: CompactionCardProps) {
   const [open, setOpen] = useState(false);
   const state = compactionCardState(stats, failed, stopped);
 
   if (state === 'stopped') {
     return (
       <Box className="my-2 items-center px-4">
-        <Text testID="chat.compaction.stopped" size="xs" className="text-muted-foreground">
+        <Text testID={`chat.compaction.stopped.${id ?? ''}`} size="xs" className="text-muted-foreground">
           Compaction stopped, so the conversation was not compacted.
         </Text>
       </Box>
