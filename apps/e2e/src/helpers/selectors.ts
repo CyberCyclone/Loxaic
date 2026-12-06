@@ -114,21 +114,26 @@ export async function doubleTap(id: string): Promise<void> {
 const MENU_INSET_PT = 5;
 
 /**
- * Whether `text` is shown on the same row as the element `id`: any displayed
- * element containing it whose vertical span overlaps that element's. For
- * "said once" checks, where the words are the subject and a testID cannot
- * catch a second, untagged copy of them.
+ * Whether `text` is shown on the same row as the element `id`, to its left
+ * as far as the element `fromId` begins: any displayed element containing it
+ * whose vertical span overlaps `id`'s and which starts at or right of
+ * `fromId`. For "said once" checks, where the words are the subject and a
+ * testID cannot catch a second, untagged copy of them. The left bound keeps
+ * a list beside the pane (a thread list on a wide window) out of the row.
  */
-export async function isTextBeside(id: string, text: string): Promise<boolean> {
+export async function isTextBeside(id: string, text: string, fromId: string): Promise<boolean> {
   const anchor = byTestId(id);
   await anchor.waitForDisplayed();
   const top = (await anchor.getLocation()).y;
   const bottom = top + (await anchor.getSize()).height;
+  const from = byTestId(fromId);
+  await from.waitForDisplayed();
+  const left = (await from.getLocation()).x;
   for await (const el of $$(containsTextSelector(text))) {
     if (!(await el.isDisplayed().catch(() => false))) continue;
-    const y = (await el.getLocation()).y;
+    const { x, y } = await el.getLocation();
     const h = (await el.getSize()).height;
-    if (y < bottom && y + h > top) return true;
+    if (x >= left && y < bottom && y + h > top) return true;
   }
   return false;
 }

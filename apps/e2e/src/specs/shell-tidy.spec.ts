@@ -76,8 +76,11 @@ describe('shell: new chat, sidebar and the agent header', () => {
 
     // Said in the screen's header…
     await waitForTextIn('shell.header.title', title);
-    // …and not again in the run's status row below it.
-    expect(await isTextBeside('agent.run.status', title)).toBe(false);
+    // …and not again in the run's status row below it. The row is the run
+    // pane's: from its header's first control (the menu button where the
+    // sidebar is a slide-over, else the title), not the thread list beside.
+    const paneStart = (await isVisible('shell.menuButton').catch(() => false)) ? 'shell.menuButton' : 'shell.header.title';
+    expect(await isTextBeside('agent.run.status', title, paneStart)).toBe(false);
 
     // The terminal is offered from the menu, not as its own header button.
     expect(await isVisible('agent.terminal.toggle')).toBe(false);
