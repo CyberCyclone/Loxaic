@@ -6,10 +6,9 @@
  * newest chat again — so it is checked both from another screen and from
  * Chat itself, each time by the message list going away.
  */
-import { browser } from '@wdio/globals';
 import { provisionUser, uniqueCreds } from '../helpers/auth.ts';
 import { shot } from '../helpers/screenshot.ts';
-import { byTestId, isVisible, tap, tapMenuItem, waitForAbsent, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
+import { isTextBeside, isVisible, tap, tapMenuItem, waitForAbsent, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
 import {
   goToSurface,
   listConversations,
@@ -26,23 +25,6 @@ import {
 const FIRST = 'first chat about apples';
 const SECOND = 'second chat about pears';
 const RUN = 'tidy header run says hello';
-
-/** Every displayed element whose text contains `text`, by its own rect. */
-async function rectsContaining(text: string): Promise<{ y: number; height: number }[]> {
-  const quoted = JSON.stringify(text);
-  const selector = browser.isAndroid
-    ? `android=new UiSelector().textContains(${quoted})`
-    : browser.isIOS
-      ? `-ios predicate string:label CONTAINS ${quoted} OR name CONTAINS ${quoted} OR value CONTAINS ${quoted}`
-      : `//*[contains(text(), ${quoted})]`;
-  const rects: { y: number; height: number }[] = [];
-  for await (const el of $$(selector)) {
-    if (await el.isDisplayed().catch(() => false)) {
-      rects.push({ y: (await el.getLocation()).y, height: (await el.getSize()).height });
-    }
-  }
-  return rects;
-}
 
 describe('shell: new chat, sidebar and the agent header', () => {
   const creds = uniqueCreds();
@@ -94,13 +76,8 @@ describe('shell: new chat, sidebar and the agent header', () => {
 
     // Said in the screen's header…
     await waitForTextIn('shell.header.title', title);
-    // …and not again in the row below it.
-    const row = byTestId('agent.run.header');
-    await row.waitForDisplayed();
-    const top = (await row.getLocation()).y;
-    const { height } = await row.getSize();
-    const inRow = (await rectsContaining(title)).filter((r) => r.y >= top && r.y + r.height <= top + height);
-    expect(inRow).toHaveLength(0);
+    // …and not again in the run's status row below it.
+    expect(await isTextBeside('agent.run.status', title)).toBe(false);
 
     // The terminal is offered from the menu, not as its own header button.
     expect(await isVisible('agent.terminal.toggle')).toBe(false);

@@ -111,6 +111,28 @@ export async function doubleTap(id: string): Promise<void> {
  * items' testIDs: the item is tapped by its row in that element, found from
  * its `label`. Everywhere else, by its testID.
  */
+const MENU_INSET_PT = 5;
+
+/**
+ * Whether `text` is shown on the same row as the element `id`: any displayed
+ * element containing it whose vertical span overlaps that element's. For
+ * "said once" checks, where the words are the subject and a testID cannot
+ * catch a second, untagged copy of them.
+ */
+export async function isTextBeside(id: string, text: string): Promise<boolean> {
+  const anchor = byTestId(id);
+  await anchor.waitForDisplayed();
+  const top = (await anchor.getLocation()).y;
+  const bottom = top + (await anchor.getSize()).height;
+  for await (const el of $$(containsTextSelector(text))) {
+    if (!(await el.isDisplayed().catch(() => false))) continue;
+    const y = (await el.getLocation()).y;
+    const h = (await el.getSize()).height;
+    if (y < bottom && y + h > top) return true;
+  }
+  return false;
+}
+
 export async function tapMenuItem(id: string, label: string): Promise<void> {
   if (platform() !== 'ios') {
     await tap(id);
@@ -119,16 +141,21 @@ export async function tapMenuItem(id: string, label: string): Promise<void> {
   const quoted = JSON.stringify(label);
   const menu = $(`-ios predicate string:type == "XCUIElementTypeOther" AND label CONTAINS ${quoted} AND label CONTAINS "scroll bar"`);
   await menu.waitForDisplayed();
-  // The items come first in the label, then the scroll bars' own words.
-  const items = ((await menu.getAttribute('label')) ?? '').split(', ').filter((part) => !/scroll bar|\bpage\b/.test(part));
+  // The items come first in the label, then each scroll bar's own two
+  // fragments ("Vertical scroll bar", "1 page"); only those exact ones go.
+  const items = ((await menu.getAttribute('label')) ?? '')
+    .split(', ')
+    .filter((part) => !/^(?:Vertical|Horizontal) scroll bar$|^\d+ pages?$/.test(part));
   const index = items.indexOf(label);
   if (index < 0) throw new Error(`[e2e] menu has no "${label}": ${items.join(' | ')}`);
   const { x, y } = await menu.getLocation();
   const { width, height } = await menu.getSize();
-  const row = height / items.length;
+  // The rows sit inside the menu's own padding and border (`p-1` plus 1pt in
+  // components/ui/menu), which is not theirs to share out.
+  const row = (height - 2 * MENU_INSET_PT) / items.length;
   await browser
     .action('pointer', { parameters: { pointerType: 'touch' } })
-    .move({ x: Math.round(x + width / 2), y: Math.round(y + row * (index + 0.5)) })
+    .move({ x: Math.round(x + width / 2), y: Math.round(y + MENU_INSET_PT + row * (index + 0.5)) })
     .down()
     .up()
     .perform();

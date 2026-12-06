@@ -1520,8 +1520,9 @@ export async function openMcpServers(): Promise<void> {
 
 /** Opens or closes the agent run's terminal, from the header's ⋮ menu. */
 export async function toggleTerminal(): Promise<void> {
-  await tap('agent.header.menu');
+  // Read before the menu opens: on a phone the open menu can cover the panel.
   const label = (await isVisible('agent.terminal.panel').catch(() => false)) ? 'Close terminal' : 'Open terminal';
+  await tap('agent.header.menu');
   await tapMenuItem('agent.header.terminal', label);
 }
 

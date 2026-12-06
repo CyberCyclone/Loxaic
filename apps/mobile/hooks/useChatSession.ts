@@ -175,6 +175,10 @@ export function useChatSession(
   thinking?: { readonly current: ThinkingLevel | undefined },
   /** The conversation's run limits (`useRunLimits`). Absent on a routine's chat. */
   runLimits?: { readonly current: RunLimitsLink | null },
+  /** A new chat is already asked for as the screen mounts (the sidebar's New
+   * chat from another screen): nothing is opened from the first list, not
+   * even for a frame. Read once, on mount. */
+  startFresh = false,
 ) {
   // Re-run the socket effect when the API endpoint changes, so a desktop
   // mode switch or a Settings change reconnects to the new host instead of
@@ -299,7 +303,7 @@ export function useChatSession(
   const activeIdRef = useRef<string | null>(null);
   // A new chat the user asked for, so a list that lands after it does not
   // open the newest thread over it. Cleared by choosing any conversation.
-  const freshRef = useRef(false);
+  const freshRef = useRef(startFresh);
   const streamingByConvRef = useRef<Partial<Record<string, StreamState>>>({});
   const pendingLocalIdRef = useRef<string | null>(null);
   const pendingModelRef = useRef<string | null>(null);
@@ -553,6 +557,7 @@ export function useChatSession(
     lastScopeRef.current = scope;
     loadedConvIdsRef.current.clear();
     activeIdRef.current = null;
+    freshRef.current = false;
     setActiveIdState(null);
     setConversations([]);
     setListLoaded(false);

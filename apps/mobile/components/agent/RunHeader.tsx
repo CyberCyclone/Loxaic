@@ -23,7 +23,7 @@ interface RunHeaderProps {
 export function RunHeader({ state, mode, onModeChange, iteration, queuePosition }: RunHeaderProps) {
   return (
     // The run's title is MainHeader's, directly above; this row is its state.
-    <HStack testID="agent.run.header" space="sm" className="items-center justify-end border-b border-border px-4 py-2.5">
+    <HStack space="sm" className="items-center justify-end border-b border-border px-4 py-2.5">
       <HStack space="xs" className="shrink-0 items-center rounded-full bg-muted px-2 py-1">
         <Box className={`h-1.5 w-1.5 rounded-full ${STATE_DOT[state]}`} />
         <Text testID="agent.run.status" size="xs" className="text-muted-foreground">
