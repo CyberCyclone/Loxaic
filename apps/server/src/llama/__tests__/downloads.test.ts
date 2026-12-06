@@ -53,8 +53,30 @@ interface FileSpec {
   slow?: boolean;
   /** Sends one chunk and then nothing, holding the connection open. */
   stall?: boolean;
+  /** Sends its headers and then nothing, holding the connection open. */
+  silent?: boolean;
   /** The size the tree reports, when it differs from what is served. */
   declared?: number;
+  /** Served this many bytes every 20 ms per request. */
+  trickle?: number;
+  /** Only a request from the first byte trickles; the others are served at once. */
+  slowFirst?: boolean;
+  /** Answers every request 200 with the whole file, as a server without Range. */
+  noRange?: boolean;
+  /** Sends from the asked start to the end of the file, whatever end was asked. */
+  overserve?: boolean;
+  /** Redirected to another origin to be served, as huggingface.co hands off to its CDN. */
+  viaCdn?: boolean;
+  /** Labels a range's bytes as starting one byte later than they do. */
+  mislabel?: boolean;
+  /** Every response that reaches this byte of the file ends cleanly there. */
+  cutAt?: number;
+  /** The first response that reaches this byte of the file drops its connection there. */
+  resetAt?: number;
+  /** Every response ends cleanly after this many bytes. */
+  cutEvery?: number;
+  /** Its first requests are answered with these statuses, in order. */
+  errors?: number[];
 }
 
 const sha256 = (b: Buffer) => createHash("sha256").update(b).digest("hex");
@@ -111,6 +133,12 @@ const gemmaModel = buildGguf([
 ]);
 const gemmaDrafter = drafterFile("gemma4-assistant");
 
+/** Large enough, with the minimum range lowered to 256 KB, to be split over
+ * four connections. */
+const parRepo = `tester/Par-${uuid().slice(0, 6)}-GGUF`;
+const par = denseModel(3 * 1024 * 1024);
+const parSha = sha256(par);
+
 const embRepo = `tester/Emb-${uuid().slice(0, 6)}-GGUF`;
 const embedded = headFile("qwen3", { pad: 128 * 1024 });
 
@@ -162,6 +190,26 @@ const repos: Partial<Record<string, Partial<Record<string, FileSpec>>>> = {
     "Mini-Q2_K.gguf": { body: good, sha: goodSha, declared: 1024 * 1024 },
     // Sends a little, then goes quiet without closing.
     "Mini-Q3_K_M.gguf": { body: good, sha: goodSha, stall: true },
+    "Mini-Q4_1.gguf": { body: good, sha: goodSha, mislabel: true },
+  },
+  [parRepo]: {
+    "Par-Q4_K_M.gguf": { body: par, sha: parSha },
+    "Par-Q8_0.gguf": { body: par, sha: parSha, trickle: 8 * 1024 },
+    "Par-Q6_K.gguf": { body: par, sha: parSha, trickle: 8 * 1024, slowFirst: true },
+    "Par-Q5_K_M.gguf": { body: par, sha: parSha, noRange: true },
+    "Par-Q3_K_M.gguf": { body: par, sha: parSha, viaCdn: true },
+    "Par-Q2_K.gguf": { body: par, sha: parSha },
+    "Par-IQ4_XS.gguf": { body: par, sha: parSha, overserve: true },
+    "Par-IQ3_M.gguf": { body: par, sha: parSha, silent: true },
+    // The tree says 1 MB; each range's Content-Range says the file is 3 MB.
+    "Par-Q4_0.gguf": { body: par, sha: parSha, declared: 1024 * 1024 },
+    "Par-Q4_1.gguf": { body: par, sha: parSha, mislabel: true },
+    "Par-Q5_0.gguf": { body: par, sha: parSha, resetAt: 100 * 1024 },
+    "Par-Q5_1.gguf": { body: par, sha: parSha, errors: [503] },
+    "Par-Q3_K_S.gguf": { body: par, sha: parSha, errors: [403] },
+    "Par-Q3_K_L.gguf": { body: par, sha: parSha, cutAt: 100 * 1024 },
+    "Par-Q4_K_S.gguf": { body: par, sha: parSha, trickle: 8 * 1024 },
+    "Par-IQ4_NL.gguf": { body: par, sha: parSha, cutEvery: 128 * 1024 },
   },
   // Two quants that share one vision projector.
   [visionRepo]: {
@@ -176,6 +224,13 @@ const rangeRequests: string[] = [];
 const searches: string[] = [];
 /** GETs of each file's bytes, by `repo/path`. */
 const fetches = new Map<string, number>();
+/** Bytes sent of each file, by `repo/path`. */
+const served = new Map<string, number>();
+/** Every request for a file's bytes, the CDN's included. */
+const requests: { key: string; range: string | null; auth: boolean; cdn: boolean }[] = [];
+let port = 0;
+/** Files whose `resetAt` has dropped a connection already. */
+const wasReset = new Set<string>();
 
 beforeAll(async () => {
   server = createServer((req, res) => {
@@ -210,42 +265,88 @@ beforeAll(async () => {
       );
       return;
     }
-    const resolve = /^\/([^/]+\/[^/]+)\/resolve\/[0-9a-f]+\/(.+)$/.exec(url.pathname);
-    if (resolve) {
-      const key = `${resolve[1]}/${decodeURIComponent(resolve[2])}`;
-      const f = repos[resolve[1]]?.[decodeURIComponent(resolve[2])];
+    const resolve = /^\/(cdn\/)?([^/]+\/[^/]+)\/(?:resolve\/[0-9a-f]+\/)?(.+)$/.exec(url.pathname);
+    const cdn = url.pathname.startsWith("/cdn/");
+    if (resolve && (cdn || url.pathname.includes("/resolve/"))) {
+      const filePath = decodeURIComponent(resolve[3]);
+      const key = `${resolve[2]}/${filePath}`;
+      const f = repos[resolve[2]]?.[filePath];
       if (!f) {
         res.writeHead(404);
         res.end();
         return;
       }
+      requests.push({ key, range: req.headers.range ?? null, auth: req.headers.authorization !== undefined, cdn });
+      if (f.viaCdn && !cdn) {
+        // Another origin (localhost, not 127.0.0.1), as the CDN is.
+        res.writeHead(302, { location: `http://localhost:${String(port)}/cdn/${resolve[2]}/${resolve[3]}` });
+        res.end();
+        return;
+      }
       fetches.set(key, (fetches.get(key) ?? 0) + 1);
-      const range = /bytes=(\d+)-/.exec(req.headers.range ?? "");
+      const status = f.errors?.[(fetches.get(key) ?? 0) - 1];
+      if (status !== undefined) {
+        res.writeHead(status);
+        res.end();
+        return;
+      }
+      const range = f.noRange ? null : /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? "");
       const start = range ? Number(range[1]) : 0;
+      const end = range?.[2] && !f.overserve ? Number(range[2]) + 1 : f.body.length;
       if (range) rangeRequests.push(req.headers.range ?? "");
-      res.writeHead(range ? 206 : 200);
-      const body = f.body.subarray(start);
+      const labelled = f.mislabel ? start + 1 : start;
+      res.writeHead(range ? 206 : 200, range && !f.overserve ? { "content-range": `bytes ${String(labelled)}-${String(end - 1)}/${String(f.body.length)}` } : {});
+      const body = f.body.subarray(start, end);
+      const send = (b: Buffer) => {
+        served.set(key, (served.get(key) ?? 0) + b.length);
+        return res.write(b);
+      };
       if (f.stall) {
-        res.write(body.subarray(0, 64 * 1024));
+        send(body.subarray(0, 64 * 1024));
         return;
       }
-      if (!f.slow) {
-        res.end(body);
+      if (f.silent) {
+        res.flushHeaders();
         return;
       }
-      // 64 KB every 20 ms: slow enough to pause mid-file.
+      if (f.cutEvery !== undefined) {
+        const head = body.subarray(0, f.cutEvery);
+        served.set(key, (served.get(key) ?? 0) + head.length);
+        res.end(head);
+        return;
+      }
+      const cut = f.cutAt ?? (wasReset.has(key) ? undefined : f.resetAt);
+      if (cut !== undefined && cut >= start && cut < end) {
+        const head = body.subarray(0, cut - start);
+        served.set(key, (served.get(key) ?? 0) + head.length);
+        if (f.cutAt !== undefined) {
+          res.end(head);
+          return;
+        }
+        wasReset.add(key);
+        // Dropped once what came before it has reached the socket.
+        res.write(head, () => { res.destroy(); });
+        return;
+      }
+      // 64 KB every 20 ms for `slow`: slow enough to pause mid-file.
+      const per = f.trickle ?? (f.slow ? 64 * 1024 : 0);
+      if (per === 0 || (f.slowFirst && start !== 0)) {
+        send(body);
+        res.end();
+        return;
+      }
       let at = 0;
       const tick = setInterval(() => {
         if (res.destroyed) {
           clearInterval(tick);
           return;
         }
-        const next = body.subarray(at, at + 64 * 1024);
+        const next = body.subarray(at, at + per);
         at += next.length;
         if (next.length === 0) {
           clearInterval(tick);
           res.end();
-        } else res.write(next);
+        } else send(next);
       }, 20);
       return;
     }
@@ -254,7 +355,7 @@ beforeAll(async () => {
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const addr = server.address();
-  const port = typeof addr === "object" && addr ? addr.port : 0;
+  port = typeof addr === "object" && addr ? addr.port : 0;
   vi.stubEnv("HF_ENDPOINT", `http://127.0.0.1:${String(port)}`);
   vi.stubEnv("LLAMA_DIR", dir);
   vi.stubEnv("LOXAIC_INSTANCE_ID", host);
@@ -422,6 +523,16 @@ describe("downloads", () => {
     }
   });
 
+  it("refuses a resumed stream labelled as starting somewhere other than where it was asked from", async () => {
+    const prefix = 1024 * 1024;
+    const target = modelFilePath(repo, REV, "Mini-Q4_1.gguf");
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(`${target}.part`, good.subarray(0, prefix));
+    const row = await queueDownload({ repo, quant: "Q4_1" }, userId);
+    const failed = await until(row.id, (s) => s === "failed");
+    expect(failed?.error).toBe(`HuggingFace answered bytes from ${String(prefix + 1)} when asked for ${String(prefix)}.`);
+  });
+
   it("two quants sharing a vision projector download it once, and both finish", async () => {
     const a = await queueDownload({ repo: visionRepo, quant: "Q4_K_M", mmproj: "mmproj-F16.gguf" }, userId);
     const b = await queueDownload({ repo: visionRepo, quant: "Q8_0", mmproj: "mmproj-F16.gguf" }, userId);
@@ -446,6 +557,203 @@ describe("downloads", () => {
   it("refuses a quant the repo does not have and a repo name that is not one", async () => {
     await expect(queueDownload({ repo, quant: "IQ1_S" }, userId)).rejects.toThrow(/not a quant/);
     await expect(queueDownload({ repo: "../../etc", quant: "Q4_K_M" }, userId)).rejects.toThrow(/not a HuggingFace repository/);
+  });
+});
+
+describe("downloads over several connections", () => {
+  const file = (quant: string) => modelFilePath(parRepo, REV, `Par-${quant}.gguf`);
+  const asked = (quant: string) => requests.filter((r) => r.key === `${parRepo}/Par-${quant}.gguf` && !r.cdn && r.range !== null).map((r) => r.range ?? "");
+  const startOf = (range: string) => Number(/bytes=(\d+)-/.exec(range)?.[1]);
+
+  beforeAll(() => {
+    vi.stubEnv("LLAMA_DOWNLOAD_CONNECTIONS", "4");
+    vi.stubEnv("LLAMA_DOWNLOAD_MIN_RANGE_BYTES", String(256 * 1024));
+  });
+  afterAll(() => {
+    vi.stubEnv("LLAMA_DOWNLOAD_CONNECTIONS", "");
+    vi.stubEnv("LLAMA_DOWNLOAD_MIN_RANGE_BYTES", "");
+  });
+
+  it("fetches a large file as ranges over four connections, verifies it, and leaves no record behind", async () => {
+    const row = await queueDownload({ repo: parRepo, quant: "Q4_K_M" }, userId);
+    await until(row.id, (s) => s === "ready");
+    const ranges = asked("Q4_K_M");
+    // Four closed ranges, each starting where the one before it ends (and
+    // possibly more, if a connection finished early and took half of another).
+    expect(ranges.slice(0, 4).map(startOf).sort((a, b) => a - b)).toEqual([0, 786432, 1572864, 2359296]);
+    expect(ranges.every((r) => /^bytes=\d+-\d+$/.test(r))).toBe(true);
+    expect(readFileSync(file("Q4_K_M")).equals(par)).toBe(true);
+    expect(existsSync(`${file("Q4_K_M")}.part`)).toBe(false);
+    expect(existsSync(`${file("Q4_K_M")}.part.ranges`)).toBe(false);
+  });
+
+  it("pauses mid-file and resumes each range where it stopped, not from the start", async () => {
+    const key = `${parRepo}/Par-Q8_0.gguf`;
+    const row = await queueDownload({ repo: parRepo, quant: "Q8_0" }, userId);
+    const end = Date.now() + 10_000;
+    while ((served.get(key) ?? 0) < par.length / 3) {
+      if (Date.now() > end) throw new Error("no progress");
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    await pauseDownload(row.id);
+    await until(row.id, (s) => s === "paused");
+    expect(existsSync(`${file("Q8_0")}.part.ranges`)).toBe(true);
+    const before = served.get(key) ?? 0;
+    const firstAsked = asked("Q8_0").length;
+
+    await resumeDownload(row.id);
+    await until(row.id, (s) => s === "ready", 20_000);
+    expect(readFileSync(file("Q8_0")).equals(par)).toBe(true);
+    // Each range picked up from its own position: what was already on disk
+    // was not sent again (a little may be: sent, but still in a socket buffer
+    // when the pause came).
+    const resumed = asked("Q8_0").slice(firstAsked);
+    expect(resumed.length).toBeGreaterThan(0);
+    expect(resumed.every((r) => startOf(r) > 0)).toBe(true);
+    expect((served.get(key) ?? 0) - before).toBeLessThan(par.length - before + 256 * 1024);
+    expect(existsSync(`${file("Q8_0")}.part.ranges`)).toBe(false);
+  });
+
+  it("takes half of a slow connection's range for a connection that has finished", async () => {
+    const row = await queueDownload({ repo: parRepo, quant: "Q6_K" }, userId);
+    await until(row.id, (s) => s === "ready", 20_000);
+    // The first range (0 to 768 KB) trickles; the others arrive at once, and
+    // their connections come back for the rest of it.
+    const inside = asked("Q6_K").map(startOf).filter((s) => s > 0 && s < 786432);
+    expect(inside.length).toBeGreaterThan(0);
+    expect(readFileSync(file("Q6_K")).equals(par)).toBe(true);
+  });
+
+  it("falls back to one stream from the start when the server ignores Range", async () => {
+    const row = await queueDownload({ repo: parRepo, quant: "Q5_K_M" }, userId);
+    await until(row.id, (s) => s === "ready");
+    expect(readFileSync(file("Q5_K_M")).equals(par)).toBe(true);
+    expect(existsSync(`${file("Q5_K_M")}.part.ranges`)).toBe(false);
+  });
+
+  it("sends the token to HuggingFace but not to the CDN it redirects to", async () => {
+    vi.stubEnv("HF_TOKEN", "hf_test_token");
+    try {
+      const row = await queueDownload({ repo: parRepo, quant: "Q3_K_M" }, userId);
+      await until(row.id, (s) => s === "ready");
+    } finally {
+      vi.stubEnv("HF_TOKEN", "");
+    }
+    const mine = requests.filter((r) => r.key === `${parRepo}/Par-Q3_K_M.gguf`);
+    expect(mine.filter((r) => !r.cdn).length).toBeGreaterThan(1);
+    expect(mine.filter((r) => !r.cdn).every((r) => r.auth)).toBe(true);
+    expect(mine.filter((r) => r.cdn).length).toBe(mine.filter((r) => !r.cdn).length);
+    expect(mine.filter((r) => r.cdn).some((r) => r.auth)).toBe(false);
+    expect(readFileSync(file("Q3_K_M")).equals(par)).toBe(true);
+  });
+
+  it("continues a `.part` left by a single-stream download as a prefix", async () => {
+    const prefix = 1024 * 1024;
+    mkdirSync(path.dirname(file("Q2_K")), { recursive: true });
+    writeFileSync(`${file("Q2_K")}.part`, par.subarray(0, prefix));
+    const row = await queueDownload({ repo: parRepo, quant: "Q2_K" }, userId);
+    await until(row.id, (s) => s === "ready");
+    expect(asked("Q2_K").map(startOf).every((s) => s >= prefix)).toBe(true);
+    expect(readFileSync(file("Q2_K")).equals(par)).toBe(true);
+  });
+
+  it("discards a file whose server sends more than a range asked for", async () => {
+    const row = await queueDownload({ repo: parRepo, quant: "IQ4_XS" }, userId);
+    const failed = await until(row.id, (s) => s === "failed");
+    expect(failed?.error).toMatch(/larger than HuggingFace said/);
+    expect(existsSync(`${file("IQ4_XS")}.part`)).toBe(false);
+    expect(existsSync(`${file("IQ4_XS")}.part.ranges`)).toBe(false);
+  });
+
+  it("discards a file whose ranges say it is larger than HuggingFace's file list does", async () => {
+    const row = await queueDownload({ repo: parRepo, quant: "Q4_0" }, userId);
+    const failed = await until(row.id, (s) => s === "failed");
+    expect(failed?.error).toMatch(/larger than HuggingFace said/);
+    expect(existsSync(`${file("Q4_0")}.part`)).toBe(false);
+  });
+
+  it("refuses bytes labelled as starting somewhere other than where they were asked from", async () => {
+    const row = await queueDownload({ repo: parRepo, quant: "Q4_1" }, userId);
+    const failed = await until(row.id, (s) => s === "failed");
+    // Whichever range answered first; each is labelled one byte late.
+    const m = /answered bytes from (\d+) when asked for (\d+)/.exec(failed?.error ?? "");
+    expect(Number(m?.[1])).toBe(Number(m?.[2]) + 1);
+  });
+
+  it("asks again for a range whose connection drops, from where it stopped", async () => {
+    const row = await queueDownload({ repo: parRepo, quant: "Q5_0" }, userId);
+    await until(row.id, (s) => s === "ready");
+    // Asked again from what reached the disk: at the drop, or a little before
+    // it (bytes still buffered when the socket closed are lost with it), and
+    // well before where a split of the range would start.
+    expect(asked("Q5_0").map(startOf).some((s) => s > 0 && s <= 100 * 1024)).toBe(true);
+    expect(readFileSync(file("Q5_0")).equals(par)).toBe(true);
+  });
+
+  it("asks again for a range HuggingFace answered with a server error", async () => {
+    const row = await queueDownload({ repo: parRepo, quant: "Q5_1" }, userId);
+    await until(row.id, (s) => s === "ready");
+    expect(asked("Q5_1").length).toBeGreaterThan(4);
+    expect(readFileSync(file("Q5_1")).equals(par)).toBe(true);
+  });
+
+  it("keeps asking for a range as long as each try brings more of it", async () => {
+    const row = await queueDownload({ repo: parRepo, quant: "IQ4_NL" }, userId);
+    await until(row.id, (s) => s === "ready", 30_000);
+    // Each 768 KB range took six tries of 128 KB, more than the three a range
+    // gets when tries bring nothing.
+    expect(asked("IQ4_NL").length).toBeGreaterThanOrEqual(24);
+    expect(readFileSync(file("IQ4_NL")).equals(par)).toBe(true);
+  });
+
+  it("does not ask again for a range HuggingFace refused", async () => {
+    const row = await queueDownload({ repo: parRepo, quant: "Q3_K_S" }, userId);
+    await until(row.id, (s) => s === "failed");
+    expect(asked("Q3_K_S")).toHaveLength(4);
+  });
+
+  it("gives up on a range that keeps ending early, and counts what is on disk, not where it stopped", async () => {
+    const row = await queueDownload({ repo: parRepo, quant: "Q3_K_L" }, userId);
+    const failed = await until(row.id, (s) => s === "failed");
+    // Asked again from the cut until three tries in a row brought nothing.
+    expect(asked("Q3_K_L").filter((r) => startOf(r) === 100 * 1024)).toHaveLength(3);
+    // The other ranges finished: far more than the 100 KB before the cut.
+    const m = /ended after (\d+) of (\d+) bytes/.exec(failed?.error ?? "");
+    expect(Number(m?.[2])).toBe(par.length);
+    expect(Number(m?.[1])).toBeGreaterThan(par.length / 2);
+    expect(Number(m?.[1])).toBeLessThan(par.length);
+    expect(existsSync(`${file("Q3_K_L")}.part.ranges`)).toBe(true);
+  });
+
+  it("removes a left-over copy of the record with the rest when a download is cancelled", async () => {
+    const key = `${parRepo}/Par-Q4_K_S.gguf`;
+    const row = await queueDownload({ repo: parRepo, quant: "Q4_K_S" }, userId);
+    const end = Date.now() + 10_000;
+    while ((served.get(key) ?? 0) < 64 * 1024 || !existsSync(`${file("Q4_K_S")}.part.ranges`)) {
+      if (Date.now() > end) throw new Error("no progress");
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    // What a save that failed between writing its copy and renaming it leaves.
+    writeFileSync(`${file("Q4_K_S")}.part.ranges.tmp`, "{}");
+    await cancelDownload(row.id);
+    expect(existsSync(`${file("Q4_K_S")}.part`)).toBe(false);
+    expect(existsSync(`${file("Q4_K_S")}.part.ranges`)).toBe(false);
+    expect(existsSync(`${file("Q4_K_S")}.part.ranges.tmp`)).toBe(false);
+    // Other quants of the repo keep its folder, so only the cleanup removed it.
+    expect(existsSync(path.dirname(file("Q4_K_S")))).toBe(true);
+  });
+
+  it("gives up on a range that answers and then sends nothing, keeping what it has for Resume", async () => {
+    vi.stubEnv("LLAMA_DOWNLOAD_STALL_MS", "500");
+    try {
+      const row = await queueDownload({ repo: parRepo, quant: "IQ3_M" }, userId);
+      const failed = await until(row.id, (s) => s === "failed");
+      expect(failed?.error).toMatch(/sent nothing for 0.5 s/);
+      expect(existsSync(`${file("IQ3_M")}.part`)).toBe(true);
+      expect(existsSync(`${file("IQ3_M")}.part.ranges`)).toBe(true);
+    } finally {
+      vi.stubEnv("LLAMA_DOWNLOAD_STALL_MS", "");
+    }
   });
 });
 
