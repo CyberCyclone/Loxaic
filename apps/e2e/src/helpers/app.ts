@@ -473,6 +473,21 @@ export async function listRoutineConversations(
   }[];
 }
 
+/** The ids of a conversation's summary messages (compaction cards), in the
+ * API's order, whatever their status — for a card's id-qualified testIDs. */
+export async function summaryMessageIds(
+  creds: Pick<Credentials, 'email' | 'password'>,
+  conversationId: string,
+): Promise<string[]> {
+  const token = await apiToken(creds);
+  const res = await fetch(`${BASE_URL}/v1/conversations/${conversationId}/messages`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error(`[e2e] GET messages failed (${String(res.status)})`);
+  const body = (await res.json()) as { messages: { id: string; authorType: string }[] };
+  return body.messages.filter((m) => m.authorType === 'summary').map((m) => m.id);
+}
+
 /** The model each assistant message was answered on — how a spec proves a
  * routine ran on the model it was given and not on something else. */
 export async function assistantModels(

@@ -57,6 +57,19 @@ describe("mockStream (via streamCompletion, MOCK_INFERENCE=true)", () => {
     expect(events).not.toContain("done");
   });
 
+  it("holds for N ms when told 'take your time N', instead of the fixed 8 s", async () => {
+    // What a spec uses to keep a run going long enough to act on it.
+    const started = Date.now();
+    let done = false;
+    for await (const event of streamCompletion("mock-model", [{ role: "user" as const, content: "take your time 400" }], {})) {
+      if (event.type === "done") done = true;
+    }
+    const took = Date.now() - started;
+    expect(done).toBe(true);
+    expect(took).toBeGreaterThanOrEqual(400);
+    expect(took).toBeLessThan(3_000);
+  });
+
   it("refuses a system message anywhere but first, as a Qwen3.5-or-later template on llama.cpp does", async () => {
     const drain = async (messages: ChatMessage[]): Promise<string[]> => {
       const events: string[] = [];

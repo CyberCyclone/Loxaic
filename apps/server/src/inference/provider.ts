@@ -341,7 +341,10 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
 }
 
-const MOCK_SLOW_MATCH = /\btake your time\b/i;
+/** "take your time", or "take your time N" to hold N ms instead — for a spec
+ * that must act on the run while it holds, where 8 s can be gone before a
+ * slow lane's lookup and tap land. */
+const MOCK_SLOW_MATCH = /\btake your time(?: (\d+))?\b/i;
 /** Long enough for a second conversation to be started by hand or by a test
  * and observed waiting; short enough not to dominate a suite. */
 const MOCK_SLOW_MS = 8_000;
@@ -849,11 +852,12 @@ async function* mockStream(
       if (progress) yield { type: "progress", progress };
     }
   } else if (MOCK_SLOW_MATCH.test(prompt)) {
+    const holdMs = Number(MOCK_SLOW_MATCH.exec(prompt)?.[1] ?? MOCK_SLOW_MS);
     // Interruptible, because a real backend's fetch is: `signal` aborts the
     // live HTTP request in liveStream, so a mock that slept through a stop
     // would make the mock lane the *only* place where stopping mid-response
     // does nothing — precisely the bug being tested (#113).
-    await sleepUnlessAborted(MOCK_SLOW_MS, options.signal);
+    await sleepUnlessAborted(holdMs, options.signal);
     // Cut short is not the same as stopped. `liveStream`'s fetch throws
     // AbortError, which is what puts the engine on its cancel path; a mock
     // that merely woke early and then streamed its whole reply ended the
