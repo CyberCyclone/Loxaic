@@ -388,6 +388,26 @@ export async function listConversations(
   return (await res.json()) as { id: string; title: string; kind?: 'chat' | 'agent' }[];
 }
 
+/** Creates empty chat conversations through the API, in order, and returns
+ * their ids: for specs that need a list longer than the screen. */
+export async function createChats(
+  creds: Pick<Credentials, 'email' | 'password'>,
+  titles: string[],
+): Promise<string[]> {
+  const token = await apiToken(creds);
+  const ids: string[] = [];
+  for (const title of titles) {
+    const res = await fetch(`${BASE_URL}/v1/conversations`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ title, kind: 'chat' }),
+    });
+    if (!res.ok) throw new Error(`[e2e] creating a conversation failed (${String(res.status)})`);
+    ids.push(((await res.json()) as { id: string }).id);
+  }
+  return ids;
+}
+
 /** One conversation as the API returns it: the fields a spec reads. */
 export async function getConversation(
   creds: Pick<Credentials, 'email' | 'password'>,

@@ -105,7 +105,7 @@ export function ThreadList({
 
   return (
     <VStack className="h-full w-[280px] border-r border-border bg-background">
-      <HStack className="items-center justify-between px-3 py-3">
+      <HStack className="shrink-0 items-center justify-between px-3 py-3">
         <Text size="sm" className="font-semibold text-foreground">
           {title}
         </Text>
@@ -120,15 +120,19 @@ export function ThreadList({
         </Pressable>
       </HStack>
 
-      <Box className="px-3 pb-2">
+      {/* shrink-0 here and on the header, flex:1 + minHeight:0 on the list:
+          gluestack's min-h-0 otherwise lets a long list squeeze these rows to
+          nothing and draw over them. */}
+      <Box className="shrink-0 px-3 pb-2">
         <Input className="border-border bg-card">
-          <InputField placeholder="Search..." value={search} onChangeText={setSearch} />
+          <InputField testID="threadList.search" placeholder="Search..." value={search} onChangeText={setSearch} />
         </Input>
       </Box>
 
       <FlatList
         data={filtered}
         keyExtractor={(c) => c.id}
+        style={{ flex: 1, minHeight: 0 }}
         // A thread answers the first tap while the keyboard is up — after a
         // search, or with the composer focused behind the list on a phone.
         // Without this the first tap only closed the keyboard.
