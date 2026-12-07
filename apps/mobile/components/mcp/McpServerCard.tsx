@@ -11,6 +11,9 @@ import { useServerReachable } from '@/lib/connection';
 import { serverDefaults } from '@/lib/mcpSwitches';
 
 function statusLine(server: McpServer): { text: string; error: boolean } {
+  if (server.blocked === 'admin_required') {
+    return { text: 'Runs a command on the host, which only an administrator can allow', error: true };
+  }
   if (server.lastError) return { text: server.lastError, error: true };
   if (server.lastConnectedAt) {
     return { text: `Connected ${new Date(server.lastConnectedAt).toLocaleString()}`, error: false };
@@ -45,6 +48,9 @@ export function McpServerCard({
   const reachable = useServerReachable();
   const status = statusLine(server);
   const toolCount = Object.keys(server.knownTools).length;
+  // A blocked server can still be switched off, never on: the server refuses
+  // that, and a switch that flips back says less than one that cannot move.
+  const blocked = server.blocked === 'admin_required';
 
   return (
     <Box testID={`mcp.serverRow.${server.id}`} className="rounded-md border border-border bg-card p-3">
@@ -59,6 +65,15 @@ export function McpServerCard({
                 built-in
               </Text>
             )}
+            {blocked && (
+              <Text
+                testID={`mcp.serverBlocked.${server.id}`}
+                size="2xs"
+                className="rounded-full bg-destructive/15 px-2 py-0.5 text-destructive"
+              >
+                needs an administrator
+              </Text>
+            )}
           </HStack>
           <Text size="xs" className="mt-0.5 text-muted-foreground" numberOfLines={1}>
             {server.transport === 'stdio'
@@ -69,7 +84,7 @@ export function McpServerCard({
         <Switch
           testID={`mcp.serverToggle.${server.id}`}
           value={server.enabled}
-          disabled={!reachable}
+          disabled={!reachable || (blocked && !server.enabled)}
           onValueChange={onToggle}
         />
       </HStack>

@@ -57,9 +57,13 @@ interface McpServerModalProps {
   onClose: () => void;
   onSave: (input: McpServerInput) => Promise<void>;
   editing?: McpServer | null;
+  /** Whether this person may add or change a command the host runs: an admin.
+   * Anyone else is offered HTTP servers only, and sees an existing stdio
+   * server's command without being able to change it (the server refuses). */
+  canRunHostCommands: boolean;
 }
 
-export function McpServerModal({ open, onClose, onSave, editing }: McpServerModalProps) {
+export function McpServerModal({ open, onClose, onSave, editing, canRunHostCommands }: McpServerModalProps) {
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
   const [slugTouched, setSlugTouched] = useState(false);
@@ -75,15 +79,19 @@ export function McpServerModal({ open, onClose, onSave, editing }: McpServerModa
   const [saving, setSaving] = useState(false);
   const reachable = useServerReachable();
 
-  // Built-in servers keep their launch config; only name/env/secrets are editable.
+  // Built-in servers keep their launch config; only name and secrets are editable.
   const builtin = !!editing?.builtinKey;
+  const transports = canRunHostCommands ? TRANSPORTS : (['http'] as const);
+  // What the host runs is an admin's to change; the server compares and
+  // refuses, so the fields are shown read-only rather than hidden.
+  const launchLocked = !builtin && !canRunHostCommands && editing?.transport === 'stdio';
 
   useEffect(() => {
     if (open) {
       setName(editing?.name ?? '');
       setSlug(editing?.slug ?? '');
       setSlugTouched(!!editing);
-      setTransport(editing?.transport ?? 'stdio');
+      setTransport(editing?.transport ?? (canRunHostCommands ? 'stdio' : 'http'));
       setCommand(editing?.command ?? '');
       setArgsText(Array.isArray(editing?.args) ? (editing.args as string[]).join('\n') : '');
       setUrl(editing?.url ?? '');
@@ -94,7 +102,7 @@ export function McpServerModal({ open, onClose, onSave, editing }: McpServerModa
       setSsrfPrompt(false);
       setSaving(false);
     }
-  }, [open, editing]);
+  }, [open, editing, canRunHostCommands]);
 
   const updateName = (v: string) => {
     setName(v);
@@ -119,7 +127,9 @@ export function McpServerModal({ open, onClose, onSave, editing }: McpServerModa
     }
 
     const input: McpServerInput = { name: name.trim() };
-    if (Object.keys(env.record).length || editing) input.env = env.record;
+    // A built-in's child gets only its declared secrets (the server refuses
+    // anything else), so its form has no environment to send.
+    if (!builtin && (Object.keys(env.record).length || editing)) input.env = env.record;
     if (Object.keys(secrets.record).length) input.secrets = secrets.record;
     if (allowPrivateNetwork) input.allowPrivateNetwork = true;
 
@@ -238,7 +248,7 @@ export function McpServerModal({ open, onClose, onSave, editing }: McpServerModa
                   Transport
                 </Text>
                 <HStack space="xs">
-                  {TRANSPORTS.map((t) => (
+                  {transports.map((t) => (
                     <Pressable
                       key={t}
                       onPress={() => { setTransport(t); }}
@@ -250,7 +260,18 @@ export function McpServerModal({ open, onClose, onSave, editing }: McpServerModa
                     </Pressable>
                   ))}
                 </HStack>
+                {!canRunHostCommands && (
+                  <Text testID="mcp.serverModal.httpOnly" size="xs" className="text-muted-foreground">
+                    A local process would run on the host server, so only an administrator can add one.
+                  </Text>
+                )}
               </VStack>
+            )}
+
+            {launchLocked && (
+              <Text testID="mcp.serverModal.launchLocked" size="xs" className="text-muted-foreground">
+                This server runs a command on the host. Only an administrator can change or switch on what it runs, or its environment and secrets.
+              </Text>
             )}
 
             {!builtin && transport === 'stdio' && (
@@ -262,6 +283,7 @@ export function McpServerModal({ open, onClose, onSave, editing }: McpServerModa
                   <Input className="border-border bg-card">
                     <InputField
                       testID="mcp.serverModal.command"
+                      editable={!launchLocked}
                       value={command}
                       onChangeText={setCommand}
                       placeholder="/usr/local/bin/my-mcp-server"
@@ -277,6 +299,7 @@ export function McpServerModal({ open, onClose, onSave, editing }: McpServerModa
                   </Text>
                   <Textarea size="md" className="border-border bg-card">
                     <TextareaInput
+                      editable={!launchLocked}
                       value={argsText}
                       onChangeText={setArgsText}
                       placeholder={'--stdio'}
@@ -327,7 +350,7 @@ export function McpServerModal({ open, onClose, onSave, editing }: McpServerModa
               </>
             )}
 
-            {(!builtin || transport === 'stdio') && (
+            {!builtin && (
               <VStack space="xs">
                 <Text size="xs" className="text-muted-foreground">
                   Environment (KEY=value, one per line)
@@ -335,6 +358,7 @@ export function McpServerModal({ open, onClose, onSave, editing }: McpServerModa
                 <Textarea size="md" className="border-border bg-card">
                   <TextareaInput
                     testID="mcp.serverModal.env"
+                    editable={!launchLocked}
                     value={envText}
                     onChangeText={setEnvText}
                     placeholder={'MY_SETTING=value'}
@@ -372,6 +396,7 @@ export function McpServerModal({ open, onClose, onSave, editing }: McpServerModa
               <Textarea size="md" className="border-border bg-card">
                 <TextareaInput
                   testID="mcp.serverModal.secrets"
+                  editable={!launchLocked}
                   value={secretsText}
                   onChangeText={setSecretsText}
                   placeholder={'API_KEY=sk-...'}

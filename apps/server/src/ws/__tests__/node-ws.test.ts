@@ -219,6 +219,9 @@ describe("/ws/node", () => {
     const { welcome } = await connectedNode();
     expect(welcome.slug).toBe(`owner-s-macbook-${run}`);
     expect(welcome.disabled).toBe(false);
+    // How often this host pings (NODE_PING_MS above), so the node can tell a
+    // socket the host has dropped from a quiet one.
+    expect(welcome.pingMs).toBe(300);
     expect(registry.isNodeOnline(welcome.deviceId)).toBe(true);
 
     const mine = await app.inject({ method: "GET", url: "/v1/devices", headers: as(OWNER) });

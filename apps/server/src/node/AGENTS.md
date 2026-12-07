@@ -13,6 +13,7 @@ A device node (#371): `main.ts` is a tsup entry (`dist/node.js`) that a desktop 
 
 - The session token arrives on stdin, first line only; never env, argv, logs or disk.
 - Exit on close 4001 (session) or 4004 (version); reconnect with backoff otherwise.
+- Give a socket up after `nodeSilenceLimitMs` with no frame from the host, armed from the dial, with `terminate()` (never `close()`, which waits on a dead path). Take the interval from the welcome's `pingMs` through `welcomePingMs`, else `NODE_PING_MS_DEFAULT` (never the node's own env); the host must keep sending it, capped at `NODE_PING_MS_MAX` as the node caps it.
 - Never `registerHost` or start the server's reapers: a node is not a member of the host's cluster.
 - `__tests__/isolation.test.ts`: the graph must not reach the server entry, `ws/` or any route but `admin-local-models.ts`.
 
