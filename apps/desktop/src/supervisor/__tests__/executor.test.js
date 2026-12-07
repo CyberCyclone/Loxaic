@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node
 import os from "node:os";
 import path from "node:path";
 import { startExecutor, WINDOWS_ENV_NAMES, windowsEnv } from "../executor.js";
-import { addRoot, ensureDefaultFolder, loadDefaultFolder, loadNewAgentsHere, loadOrCreateExecutorId, loadRoots, removeRoot, rootsPath, setNewAgentsHere } from "../executor-store.js";
+import { addRoot, defaultFolderSeeder, ensureDefaultFolder, loadDefaultFolder, loadNewAgentsHere, loadOrCreateExecutorId, loadRoots, removeRoot, rootsPath, setNewAgentsHere } from "../executor-store.js";
 
 /**
  * A stand-in for dist/executor.js that reports what it was given, so the
@@ -279,6 +279,25 @@ describe("the environment a Windows executor gets", () => {
 
   it("never names a token or credential", () => {
     expect(WINDOWS_ENV_NAMES.some((n) => /token|secret|key|session|password/i.test(n))).toBe(false);
+  });
+});
+
+describe("making the desktop's own Loxaic folder", () => {
+  it("tries again after a failure, and stops once it has worked", () => {
+    let calls = 0;
+    const warned = [];
+    const seed = defaultFolderSeeder(
+      () => {
+        calls += 1;
+        if (calls === 1) throw new Error("home not mounted");
+      },
+      (err) => warned.push(err.message),
+    );
+    seed();
+    seed();
+    seed();
+    expect(calls).toBe(2);
+    expect(warned).toEqual(["home not mounted"]);
   });
 });
 

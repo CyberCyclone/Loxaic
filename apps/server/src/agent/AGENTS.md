@@ -27,7 +27,7 @@ The agent's server-side pieces: builtin tool execution (`executor.ts`), the per-
 ## Local workspaces (workspace.ts)
 
 - A `newFolder` workspace's folder is named by the server (`newFolderName`) inside the executor's `defaultRoot`, never by the client.
-- On an executor with `makeDir`, a folder outside its `defaultRoot` is only for a request from the session that registered it (`sessionId`, via `authenticateWithSession`); from any other session refuse it.
+- On an executor with `makeDir`, a folder outside its `defaultRoot` is only for a request from the session that registered it (`sessionId`, via `authenticateWithSession`); from any other session refuse it. It picks where work starts, not what its commands reach; never describe it as containing the agent.
 
 ## Workspace prompt (workspace.ts)
 

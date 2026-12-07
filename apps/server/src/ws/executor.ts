@@ -216,8 +216,14 @@ export function executorWsHandler(app: FastifyInstance) {
 
       if (msg.type === "roots") {
         const roots = validateRoots(msg.roots);
+        // Absent (an older executor) leaves it as it was; anything said that
+        // is not one of the new roots clears it.
         const defaultRoot =
-          msg.defaultRoot === null ? null : typeof msg.defaultRoot === "string" && roots?.includes(msg.defaultRoot) ? msg.defaultRoot : undefined;
+          msg.defaultRoot === undefined
+            ? undefined
+            : typeof msg.defaultRoot === "string" && roots?.includes(msg.defaultRoot)
+              ? msg.defaultRoot
+              : null;
         if (roots && executorId) updateExecutorRoots(executorId, roots, defaultRoot);
       } else if (msg.type === "node") {
         const node = parseNodeControl(msg);
