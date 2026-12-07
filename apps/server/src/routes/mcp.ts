@@ -12,8 +12,16 @@ import {
   type McpServerRow,
 } from "../mcp/client-manager.ts";
 import { reconcileTools, type ToolPolicies, type ToolPolicy } from "../mcp/change-detection.ts";
+import {
+  ADMIN_REQUIRED_CODE,
+  ADMIN_REQUIRED_MESSAGE,
+  McpAdminRequiredError,
+  runsHostCommand,
+  stdioPolicy,
+} from "../mcp/host-commands.ts";
 import { isValidSlug, namespaceTool } from "../mcp/naming.ts";
 import { decryptSecrets, encryptSecrets, redact, secretKeys } from "../mcp/secrets.ts";
+import { isAdmin } from "../streams/authz.ts";
 
 async function findOwnedServer(id: string, userId: string) {
   return db.query.mcpServers.findFirst({
@@ -21,10 +29,56 @@ async function findOwnedServer(id: string, userId: string) {
   });
 }
 
-/** What the API exposes about a server row — never the secret blob. */
-function toApi(row: McpServerRow) {
+/** What the API exposes about a server row — never the secret blob. Rows are
+ * only ever listed to their owner, so the caller's role is the owner's. */
+function toApi(row: McpServerRow, ownerIsAdmin: boolean) {
   const { secrets, ...rest } = row;
-  return { ...rest, secretKeys: secretKeys(secrets) };
+  const blocked = stdioPolicy(row, ownerIsAdmin) === "admin_required" ? ADMIN_REQUIRED_CODE : null;
+  return { ...rest, secretKeys: secretKeys(secrets), blocked };
+}
+
+function adminRequired(reply: { code(n: number): unknown }) {
+  reply.code(403);
+  return { error: ADMIN_REQUIRED_MESSAGE, code: ADMIN_REQUIRED_CODE };
+}
+
+/** The secret names a catalog row may hold: the ones its entry declares. A
+ * null (clearing) is allowed for any name, so an older row can be tidied. */
+function undeclaredSecret(patch: Record<string, unknown>, declared: readonly { env: string }[]): string | null {
+  const allowed = new Set(declared.map((k) => k.env));
+  return Object.entries(patch).find(([key, value]) => value !== null && !allowed.has(key))?.[0] ?? null;
+}
+
+/** Whether a stdio patch changes what the server runs. Compared against the
+ * row rather than refused on sight: a form that sends every field back on a
+ * rename must not read as an attempt to change the command. Both sides are
+ * normalised the way the edit form normalises what it sends back (args trimmed,
+ * empty ones dropped; env values as trimmed strings, in any key order). A
+ * secret is part of the child's environment, so setting one changes it too. */
+function changesLaunch(existing: McpServerRow, body: Record<string, unknown>): boolean {
+  if (typeof body.command === "string" && body.command.trim() !== (existing.command ?? "").trim()) return true;
+  if (Array.isArray(body.args) && !sameList(launchArgs(body.args), launchArgs(existing.args))) return true;
+  const env = asOptionalRecord(body.env);
+  if (env && !sameEnv(env, asOptionalRecord(existing.env) ?? {})) return true;
+  const secrets = asOptionalRecord(body.secrets);
+  if (secrets && Object.values(secrets).some((v) => typeof v === "string" && v.length > 0)) return true;
+  return false;
+}
+
+function launchArgs(value: unknown): string[] {
+  return Array.isArray(value) ? value.map((a) => String(a).trim()).filter(Boolean) : [];
+}
+
+function sameList(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+function sameEnv(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((k) => Object.hasOwn(b, k) && String(a[k]).trim() === String(b[k]).trim())
+  );
 }
 
 function asOptionalRecord(value: unknown): Record<string, unknown> | undefined {
@@ -103,7 +157,8 @@ export function mcpRoutes(app: FastifyInstance) {
   app.get("/v1/mcp/servers", async (request, reply) => {
     const userId = await authenticate(request, reply);
     const rows = await db.select().from(mcpServers).where(eq(mcpServers.ownerId, userId));
-    return rows.map(toApi);
+    const admin = await isAdmin(userId);
+    return rows.map((row) => toApi(row, admin));
   });
 
   app.get("/v1/mcp/catalog", async (request, reply) => {
@@ -130,12 +185,19 @@ export function mcpRoutes(app: FastifyInstance) {
       return { error: defaults.error };
     }
 
+    const admin = await isAdmin(userId);
+    const secretsPatch = asOptionalRecord(body.secrets);
     let insert: Partial<typeof mcpServers.$inferInsert>;
     if (typeof body.builtinKey === "string") {
       const entry = catalogEntry(body.builtinKey);
       if (!entry) {
         reply.code(400);
         return { error: `Unknown builtin "${body.builtinKey}"` };
+      }
+      const undeclared = secretsPatch ? undeclaredSecret(secretsPatch, entry.secretKeys) : null;
+      if (undeclared) {
+        reply.code(400);
+        return { error: `${entry.name} takes no secret named "${undeclared}"` };
       }
       insert = {
         name: entry.name,
@@ -161,6 +223,7 @@ export function mcpRoutes(app: FastifyInstance) {
       }
       const allowPrivateNetwork = body.allowPrivateNetwork === true;
       if (transport === "stdio") {
+        if (!admin) return adminRequired(reply);
         if (typeof body.command !== "string" || !body.command.trim()) {
           reply.code(400);
           return { error: "command is required for stdio servers" };
@@ -189,7 +252,6 @@ export function mcpRoutes(app: FastifyInstance) {
       };
     }
 
-    const secretsPatch = asOptionalRecord(body.secrets);
     const [row] = await db
       .insert(mcpServers)
       .values({
@@ -212,7 +274,7 @@ export function mcpRoutes(app: FastifyInstance) {
       reply.code(409);
       return { error: "A server with that slug already exists" };
     }
-    return toApi(row);
+    return toApi(row, admin);
   });
 
   app.patch<{ Params: { id: string } }>("/v1/mcp/servers/:id", async (request, reply) => {
@@ -225,19 +287,46 @@ export function mcpRoutes(app: FastifyInstance) {
     const body = (request.body ?? {}) as Record<string, unknown>;
     const patch: Partial<typeof mcpServers.$inferInsert> = {};
 
-
     const defaults = readSurfaceDefaults(body);
     if ("error" in defaults) {
       reply.code(400);
       return { error: defaults.error };
     }
 
+    const admin = await isAdmin(userId);
+    // A non-admin keeps every control over their own stdio row except what
+    // makes it run: they can rename it, set its tools, switch it off and
+    // delete it, but not switch it on or change its command, env or secrets.
+    // What they send back unchanged is not written either, so the form's
+    // trimming never rewrites what an admin set.
+    const launchFrozen = runsHostCommand(existing) && !admin;
+    if (launchFrozen) {
+      if ((body.enabled === true && !existing.enabled) || changesLaunch(existing, body)) return adminRequired(reply);
+    }
+    const catalog = existing.builtinKey ? catalogEntry(existing.builtinKey) : undefined;
+    if (catalog) {
+      // An empty one is what an edit form sends back; it clears the column.
+      const env = asOptionalRecord(body.env);
+      if (env && Object.keys(env).length > 0) {
+        reply.code(400);
+        return { error: `${catalog.name} takes no environment variables` };
+      }
+      const secretsBody = asOptionalRecord(body.secrets);
+      const undeclared = secretsBody ? undeclaredSecret(secretsBody, catalog.secretKeys) : null;
+      if (undeclared) {
+        reply.code(400);
+        return { error: `${catalog.name} takes no secret named "${undeclared}"` };
+      }
+    }
+
     if (typeof body.name === "string" && body.name.trim()) patch.name = body.name.trim();
     if (typeof body.enabled === "boolean") patch.enabled = body.enabled;
     Object.assign(patch, defaults.values);
-    if (typeof body.command === "string" && existing.builtinKey === null) patch.command = body.command.trim();
-    if (Array.isArray(body.args) && existing.builtinKey === null) patch.args = body.args.map(String);
-    if (asOptionalRecord(body.env)) patch.env = asOptionalRecord(body.env);
+    if (!launchFrozen) {
+      if (typeof body.command === "string" && existing.builtinKey === null) patch.command = body.command.trim();
+      if (Array.isArray(body.args) && existing.builtinKey === null) patch.args = body.args.map(String);
+      if (asOptionalRecord(body.env)) patch.env = asOptionalRecord(body.env);
+    }
     if (asOptionalRecord(body.headers)) patch.headers = asOptionalRecord(body.headers);
 
     const allowPrivateNetwork =
@@ -277,7 +366,7 @@ export function mcpRoutes(app: FastifyInstance) {
     if (touchesConnection || Object.keys(patch).length === 0) patch.updatedAt = new Date();
     const [updated] = await db.update(mcpServers).set(patch).where(eq(mcpServers.id, existing.id)).returning();
     if (touchesConnection) await closeServerClients(existing.id);
-    return toApi(updated);
+    return toApi(updated, admin);
   });
 
   app.delete<{ Params: { id: string } }>("/v1/mcp/servers/:id", async (request, reply) => {
@@ -330,6 +419,7 @@ export function mcpRoutes(app: FastifyInstance) {
         })),
       };
     } catch (err) {
+      if (err instanceof McpAdminRequiredError) return { ok: false, error: err.message, code: err.code };
       return { ok: false, error: redact((err as Error).message, redactionsFor(existing)) };
     }
   });

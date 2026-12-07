@@ -22,7 +22,7 @@ type Row =
   | { type: 'server'; server: McpServer };
 
 export function McpPage() {
-  const { token } = useSession();
+  const { token, isAdmin } = useSession();
   const { servers, catalog, loading, create, update, toggle, setDefaults, remove, test } = useMcpServers(token);
   const { showToast } = useToastHelper();
   const [modalOpen, setModalOpen] = useState(false);
@@ -130,6 +130,7 @@ export function McpPage() {
         onClose={() => { setModalOpen(false); }}
         onSave={handleSave}
         editing={editing}
+        canRunHostCommands={isAdmin}
       />
       <McpToolsSheet server={toolsFor} onClose={() => { setToolsFor(null); }} test={test} update={update} />
     </VStack>

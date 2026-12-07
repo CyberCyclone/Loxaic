@@ -6,7 +6,8 @@
  * node — the packaged dist/node.js on the install's own embedded Postgres —
  * which connects to the server under the signed-in person's session, and the
  * server lists the device as theirs and connected. Signing out stops it, and
- * the server sees the device leave.
+ * the server sees the device leave. A server that goes quiet without closing
+ * the socket is noticed by the node itself, which says it is reconnecting.
  *
  * Not in self-contained mode: there the app hosts its own stack, and a node
  * is only ever a client's.
@@ -19,8 +20,9 @@ import { SELF_CONTAINED, appDataDir } from '../../../scripts/electron-env.ts';
 import { BASE_URL } from '../../../scripts/standup.ts';
 import { provisionUser, uniqueCreds } from '../../helpers/auth.ts';
 import { shot } from '../../helpers/screenshot.ts';
+import { pauseServer, resumeServer } from '../../helpers/server.ts';
 import { isSwitchOn, scrollTo, tap, waitForAbsent, waitForFreshText } from '../../helpers/selectors.ts';
-import { myDesktops, myDevices, openThisDeviceSettings, setDesktopRunModels, signIn, signOut } from '../../helpers/app.ts';
+import { closeSettingsPanel, myDesktops, myDevices, openThisDeviceSettings, setDesktopRunModels, signIn, signOut } from '../../helpers/app.ts';
 
 interface NodeState {
   state: string;
@@ -67,6 +69,10 @@ describe('electron: this desktop runs models for its host (#371)', () => {
     writeFileSync(configFile, JSON.stringify({ version: 1, mode: 'client', instanceId: randomUUID(), client: { hostUrl: BASE_URL } }));
     await provisionUser(creds);
     await signIn(creds);
+  });
+
+  afterEach(() => {
+    resumeServer();
   });
 
   after(async () => {
@@ -124,6 +130,31 @@ describe('electron: this desktop runs models for its host (#371)', () => {
     expect(await isSwitchOn('devices.thisDevice.runModels')).toBe(true);
     expect(storedRunModels()).toBe(true);
     await shot('device-node-remote-on');
+  });
+
+  it('says it is reconnecting when the server goes quiet, and connected once it answers again', async function () {
+    this.timeout(4 * 60_000);
+    await closeSettingsPanel();
+    await openThisDeviceSettings();
+    await waitForNode((s) => s.state === 'online');
+    await waitForFreshText('devices.thisDevice.status', 'Connected.');
+    // SIGSTOP: the socket stays open and nothing more arrives on it, which is
+    // how a path that died behind a relay (the tsnet proxy) looks to the
+    // node. No close ever comes; the node has to notice the silence itself,
+    // three of this run's 2 s pings (standup.ts NODE_PING_MS).
+    pauseServer();
+    const quiet = await waitForNode((s) => s.state === 'connecting', 30_000);
+    expect(quiet.reason).toBe('reconnecting to the server');
+    await waitForFreshText('devices.thisDevice.status', 'Reconnecting');
+    await shot('device-node-server-quiet');
+
+    resumeServer();
+    await waitForNode((s) => s.state === 'online', 2 * 60_000);
+    await waitForFreshText('devices.thisDevice.status', 'Connected.');
+    await browser.waitUntil(async () => (await myDevices(creds)).some((d) => d.online), {
+      timeout: 30_000,
+      timeoutMsg: 'the server never listed the device as connected again',
+    });
   });
 
   it('stops the node on sign-out, and the server sees the device leave', async function () {

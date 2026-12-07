@@ -46,10 +46,26 @@ export const NODE_CLOSE = {
 export const NODE_PING_MS_DEFAULT = 15_000;
 export const NODE_MISSED_PINGS = 2;
 
+/** The longest ping interval either end uses: past this, a dead socket would
+ * go unnoticed for most of an hour. The host caps its own interval here too,
+ * so its welcome never names one the node would not honour. */
+export const NODE_PING_MS_MAX = 5 * 60_000;
+
 /** Read at call time so a test can shorten the heartbeat. */
 export function nodePingMs(): number {
   const raw = Number(process.env.NODE_PING_MS);
-  return Number.isFinite(raw) && raw >= 100 ? raw : NODE_PING_MS_DEFAULT;
+  return Number.isFinite(raw) && raw >= 100 ? Math.min(raw, NODE_PING_MS_MAX) : NODE_PING_MS_DEFAULT;
+}
+
+/**
+ * How long a node waits without a frame from its host before it gives the
+ * socket up and dials again: one ping longer than the host waits for pongs.
+ * A node whose path to the host died without a close (a relay such as the
+ * tsnet proxy keeps its local end open) would otherwise sit on that socket
+ * forever, saying it is connected while the host has long since dropped it.
+ */
+export function nodeSilenceLimitMs(pingMs: number): number {
+  return pingMs * (NODE_MISSED_PINGS + 1);
 }
 
 /** The largest frame either end accepts. A completion's request carries a
@@ -135,6 +151,10 @@ export interface NodeWelcome {
   slug: string;
   /** Whether an admin has switched this device off; `status` updates it. */
   disabled: boolean;
+  /** How often this host pings, so the node knows how long a silence means
+   * the socket is dead (`nodeSilenceLimitMs`). Absent from an older host,
+   * which pings every `NODE_PING_MS_DEFAULT`. */
+  pingMs?: number;
 }
 
 export interface NodeStatusMessage {

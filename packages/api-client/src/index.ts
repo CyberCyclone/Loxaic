@@ -2221,6 +2221,10 @@ export interface McpServer {
   updatedAt: string;
   /** Names of stored secrets; values never leave the server. */
   secretKeys: string[];
+  /** Why the server will not start it: a custom stdio server runs a command
+   * on the host, which only an administrator may have. Absent from an older
+   * server, where nothing is blocked. */
+  blocked?: "admin_required" | null;
 }
 
 export interface McpDiscoveredTool {
@@ -2234,7 +2238,7 @@ export interface McpDiscoveredTool {
 
 export type McpTestResult =
   | { ok: true; changedTools: string[]; tools: McpDiscoveredTool[] }
-  | { ok: false; error: string };
+  | { ok: false; error: string; code?: "admin_required" };
 
 export interface McpCatalogEntry {
   key: string;
