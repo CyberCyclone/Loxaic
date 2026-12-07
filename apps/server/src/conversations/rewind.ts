@@ -459,7 +459,7 @@ async function refreshAttachments(refs: string[]): Promise<void> {
   await db.update(attachments).set({ createdAt: new Date() }).where(inArray(attachments.id, refs));
 }
 
-function textOf(blocks: ContentBlock[]): string {
+export function textOf(blocks: ContentBlock[]): string {
   return blocks
     .filter((b): b is Extract<ContentBlock, { kind: "text" }> => b.kind === "text")
     .map((b) => b.text)

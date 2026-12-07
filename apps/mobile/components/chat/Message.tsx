@@ -1,5 +1,5 @@
 import { memo, useState } from 'react';
-import { AlertCircle, Copy, GitFork, RefreshCw, Square, Undo2 } from 'lucide-react-native';
+import { AlertCircle, Copy, GitFork, Play, RefreshCw, Square, Undo2 } from 'lucide-react-native';
 import * as Clipboard from 'expo-clipboard';
 import { attachmentClass, attachmentUrl, CHECKIN_ANSWER_NUDGE } from '@loxaic/api-client';
 import { Box } from '@/components/ui/box';
@@ -22,7 +22,7 @@ import { describeMtpAcceptance } from '@/lib/mtp';
 import { answerNowNotice } from '@/lib/checkinNotice';
 import { progressNoteView } from '@/lib/progressReview';
 import { instructionsUpdateLine } from '@/lib/projectInstructions';
-import { COMPACTION_CONTINUE_NUDGE, PLAN_REQUIRED_NUDGE } from '@loxaic/types';
+import { COMPACTION_CONTINUE_NUDGE, PLAN_REQUIRED_NUDGE, RUN_CONTINUE_NUDGE } from '@loxaic/types';
 import { CONTEXT_OVERFLOW_HINT } from '@/lib/rewind';
 import type { Message as MessageType } from '@/lib/types';
 import type { LiveCompaction } from './compactionState';
@@ -47,6 +47,8 @@ interface MessageProps {
   onRewind?: (messageId: string) => void;
   /** Answer the newest message again, on this reply only. */
   onRetry?: () => void;
+  /** Pick this failed reply up where it stopped, keeping its steps. */
+  onContinue?: () => void;
   /** On a reply that could not fit: put its message back to edit. */
   onEdit?: () => void;
   /** A progress note whose review card, above it in the thread, already says
@@ -69,7 +71,7 @@ function listOmitted(atts: { mime: string; name?: string }[], max = 4): string {
   return rest > 0 ? `${shown} and ${String(rest)} more` : shown;
 }
 
-function MessageInner({ msg, onFork, liveThinking, elapsedSince, isNewest, liveCompaction, onRewind, onRetry, onEdit, noteOnCard }: MessageProps) {
+function MessageInner({ msg, onFork, liveThinking, elapsedSince, isNewest, liveCompaction, onRewind, onRetry, onContinue, onEdit, noteOnCard }: MessageProps) {
   // Hoisted above the summary early-return below: hooks can't be called
   // conditionally, and a summary card renders no attachments anyway.
   const { token, user } = useSession();
@@ -162,6 +164,18 @@ function MessageInner({ msg, onFork, liveThinking, elapsedSince, isNewest, liveC
       <Box className="px-4 py-2">
         <Text testID="chat.message.compactionNudge" size="xs" className="text-center italic text-muted-foreground">
           Compacted mid-reply — carrying on from the summary
+        </Text>
+      </Box>
+    );
+  }
+
+  // Written by the server when someone pressed Continue under a failed reply
+  // (conversations/continue.ts). Nobody typed it.
+  if (msg.role === 'user' && msg.text === RUN_CONTINUE_NUDGE) {
+    return (
+      <Box className="px-4 py-2">
+        <Text testID="chat.message.continueNudge" size="xs" className="text-center italic text-muted-foreground">
+          Continued from where the reply stopped
         </Text>
       </Box>
     );
@@ -417,6 +431,19 @@ function MessageInner({ msg, onFork, liveThinking, elapsedSince, isNewest, liveC
 
             {!isUser && (
               <HStack space="sm" className="pt-1">
+                {onContinue && (
+                  <Pressable
+                    testID="chat.message.continue"
+                    accessibilityLabel="Continue from where this reply stopped"
+                    onPress={onContinue}
+                    className="flex-row items-center gap-1 rounded-sm p-1 web:hover:bg-muted/50"
+                  >
+                    <Icon as={Play} size="xs" className="text-muted-foreground" />
+                    <Text size="xs" className="text-muted-foreground">
+                      Continue
+                    </Text>
+                  </Pressable>
+                )}
                 {onRetry && (
                   <Pressable
                     testID="chat.message.retry"
@@ -482,6 +509,7 @@ export const Message = memo(
     // them, and a newer reply moves Retry off this one.
     prev.onRewind === next.onRewind &&
     prev.onRetry === next.onRetry &&
+    prev.onContinue === next.onContinue &&
     prev.onEdit === next.onEdit &&
     // The reviews are read apart from the messages: after a reload the note
     // is drawn first, and its card arrives a moment later.

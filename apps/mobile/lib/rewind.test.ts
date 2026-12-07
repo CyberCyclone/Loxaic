@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CHECKIN_ANSWER_NUDGE, progressNoteText } from '@loxaic/api-client';
-import { applyRewound, canRewind, filesMessage, isContextFailure, PendingSeeds, rewindClearsLiveRun, restoreReportLine, retryIndex, rewindMessage, type Rewound } from './rewind';
+import { RUN_CONTINUE_NUDGE } from '@loxaic/types';
+import { applyRewound, canContinue, canRewind, filesMessage, isContextFailure, PendingSeeds, rewindClearsLiveRun, restoreReportLine, retryIndex, rewindMessage, type Rewound } from './rewind';
 import type { Message } from './types';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -64,6 +65,31 @@ describe('canRewind and retryIndex', () => {
     // A reply still streaming in has no server id yet.
     expect(retryIndex([user(1), { role: 'assistant', text: 'typing' }])).toBe(-1);
     expect(retryIndex([])).toBe(-1);
+  });
+});
+
+describe('canContinue', () => {
+  const failed = (n: number): Message => ({ ...reply(n), error: true });
+  const offered = (msgs: Message[]) => canContinue(msgs, retryIndex(msgs));
+
+  it('is offered on the failed newest reply, beside Retry', () => {
+    expect(offered([user(1), reply(2), failed(3)])).toBe(true);
+    // After an earlier continue's note, which nobody typed.
+    expect(offered([user(1), failed(2), { ...user(3), text: RUN_CONTINUE_NUDGE, authorUserId: null }, failed(4)])).toBe(true);
+  });
+
+  it('is not offered on a reply that finished, was stopped, or could not fit', () => {
+    expect(offered([user(1), reply(2)])).toBe(false);
+    expect(offered([user(1), { ...reply(2), stopped: true }])).toBe(false);
+    expect(offered([user(1), { ...failed(2), errorCode: 'context_cannot_fit' }])).toBe(false);
+    expect(offered([user(1), { ...failed(2), errorCode: 'context_overflow' }])).toBe(false);
+  });
+
+  it('is not offered when the failed reply is not the newest thing in the thread', () => {
+    // Something came after it: the server would refuse.
+    expect(offered([user(1), failed(2), { ...user(3), text: CHECKIN_ANSWER_NUDGE }])).toBe(false);
+    expect(offered([user(1), failed(2), reply(3)])).toBe(false);
+    expect(canContinue([user(1), failed(2)], -1)).toBe(false);
   });
 });
 

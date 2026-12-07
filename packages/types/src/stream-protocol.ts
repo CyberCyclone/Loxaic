@@ -151,6 +151,16 @@ export const COMPACTION_CONTINUE_NUDGE =
   "The conversation above was compacted into the summary. Continue the task from where it left off.";
 
 /**
+ * Persisted as a user row when someone presses Continue under a reply that
+ * failed (`chat.continue` / `agent.continue`): the steps the run finished stay,
+ * and a new run picks the task up from them. Fixed text, never interpolated,
+ * so the next turn replays it byte for byte and the client can show it as a
+ * notice. Its row's author is null: nobody typed it.
+ */
+export const RUN_CONTINUE_NUDGE =
+  "The previous reply was interrupted before it finished. Continue the task from where it left off.";
+
+/**
  * Whether a user row's text is one the server wrote rather than a person:
  * a progress note, the plan and compaction nudges, or an old check-in's.
  * Rewind and retry target only what someone typed, and the author alone cannot
@@ -162,6 +172,7 @@ export function isNudgeText(text: string): boolean {
     text === CHECKIN_ANSWER_NUDGE ||
     text === PLAN_REQUIRED_NUDGE ||
     text === COMPACTION_CONTINUE_NUDGE ||
+    text === RUN_CONTINUE_NUDGE ||
     parseProgressNote(text) !== null
   );
 }
@@ -1196,6 +1207,27 @@ export type ClientMessage =
       thinking_level?: ThinkingLevel;
       /** As on `chat.retry`. */
       restore_files?: boolean;
+    }
+  /**
+   * Pick up a reply that failed where it stopped: nothing is removed. Allowed
+   * only while the conversation's newest message is that failed reply. A
+   * `RUN_CONTINUE_NUDGE` row is written after it and a new run answers that
+   * row, on `model` like a retry. `client_ref` works as on a send.
+   */
+  | {
+      type: "chat.continue";
+      conversation_id: string;
+      model?: string;
+      client_ref?: string;
+      thinking_level?: ThinkingLevel;
+    }
+  | {
+      type: "agent.continue";
+      conversation_id: string;
+      model?: string;
+      mode?: PermissionMode;
+      client_ref?: string;
+      thinking_level?: ThinkingLevel;
     }
   /** Run a built-in slash command against an existing conversation. The
    * surface is implied by which socket this arrives on (chat vs agent), which

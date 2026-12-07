@@ -25,6 +25,7 @@ import { claimConversation, unregisterRun, type RunHandle } from "../registry.ts
 import { hasNoMessages } from "./stageRun.ts";
 import { startRunOnRow, type LoopOptions, type StartedRun } from "./start-run.ts";
 import { removeAfterForRetry } from "../../conversations/rewind.ts";
+import { writeContinueNote } from "../../conversations/continue.ts";
 import { assertModelUsable } from "../../inference/providers.ts";
 import { recordModelUse } from "../../inference/recent-models.ts";
 import { rememberTimeZone, sentAtBlock, type SentFrom } from "./local-time.ts";
@@ -317,7 +318,59 @@ export async function retryAgentRun(input: {
   }
 }
 
-/** What an agent run is, whether a send or a retry started it. */
+/**
+ * Picks up an agent conversation's failed reply where it stopped
+ * (`agent.continue`, conversations/continue.ts): nothing is removed, and the
+ * new run answers a continue note. In `mode`, on `model`, as a retry.
+ */
+export async function continueAgentRun(input: {
+  userId: string;
+  conversationId: string;
+  model: string;
+  mode: PermissionMode;
+  thinkingLevel?: ThinkingLevel;
+}): Promise<StartAgentRunResult> {
+  const { userId, conversationId: convId, model, mode } = input;
+  const grant = await assertConversationAccess(userId, convId, "editor");
+  if (grant.kind !== "agent") throw new NotFoundError();
+  await assertModelUsable(model, { userId });
+  const loaded = await loadWorkspace(convId);
+  const workspace: Workspace = loaded?.workspace ?? { kind: "scratch" };
+  const ownerId = loaded?.ownerId ?? userId;
+
+  const claim: RunHandle = {
+    streamId: uuid(),
+    conversationId: convId,
+    userId,
+    abort: new AbortController(),
+    approvals: new Map(),
+    model,
+    mode,
+  };
+  claimConversation(claim);
+  try {
+    if (ownerId === userId) await recordPermissionMode(convId, mode);
+    const { row, turnMessageId } = await writeContinueNote(convId);
+    await recordModelUse(userId, model);
+    return await startRunOnRow({
+      claim,
+      surface: "agent",
+      row,
+      loop: (producer) => ({
+        ...agentLoop({ convId, ownerId, workspace, mode, model, userMsgId: row.id, producer, abort: claim.abort }),
+        thinkingLevel: input.thinkingLevel,
+        // Still the typed message's turn: a later rewind or retry of it puts
+        // back the files as they were before the first attempt.
+        checkpointTurn: { conversationId: convId, turnMessageId },
+      }),
+    });
+  } catch (err) {
+    unregisterRun(claim.streamId);
+    throw err;
+  }
+}
+
+/** What an agent run is, whether a send, a retry or a continue started it. */
 function agentLoop(input: {
   convId: string;
   ownerId: string;

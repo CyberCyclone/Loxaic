@@ -3,6 +3,7 @@ import {
   createChatSocket,
   sendChatMessage,
   sendRetry,
+  sendContinue,
   sendCommand,
   subscribeStreams,
   askSendStatus,
@@ -1225,9 +1226,12 @@ export function useChatSession(
    * composer's choice. The old reply leaves when the server says so
    * (`conversation.rewound`), on every device at once. False when it could not
    * be sent, which has already been said.
+   *
+   * With `continue`, picks up the newest reply where it failed instead,
+   * removing nothing (`chat.continue`).
    */
   const handleRetry = useCallback(
-    (model: string, opts: { restoreFiles?: boolean } = {}): boolean => {
+    (model: string, opts: { restoreFiles?: boolean; continue?: boolean } = {}): boolean => {
       const id = activeIdRef.current;
       if (!wsRef.current || !id || !isServerConvId(id)) return false;
       if (isOffline()) {
@@ -1238,13 +1242,15 @@ export function useChatSession(
       // pull the person back here if they have moved to another thread.
       const clientRef = newClientRef();
       sendsRef.current.remember(clientRef, retrySend(clientRef));
-      const sent = sendRetry(wsRef.current, 'chat', {
-        conversationId: id,
-        model,
-        clientRef,
-        thinkingLevel: thinking?.current,
-        restoreFiles: opts.restoreFiles,
-      });
+      const sent = opts.continue
+        ? sendContinue(wsRef.current, 'chat', { conversationId: id, model, clientRef, thinkingLevel: thinking?.current })
+        : sendRetry(wsRef.current, 'chat', {
+            conversationId: id,
+            model,
+            clientRef,
+            thinkingLevel: thinking?.current,
+            restoreFiles: opts.restoreFiles,
+          });
       if (!sent) showToast(NOT_SENT_RECONNECTING);
       else dismissStageCard(id);
       return sent;

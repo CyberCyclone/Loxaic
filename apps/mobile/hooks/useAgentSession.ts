@@ -3,6 +3,7 @@ import {
   createAgentSocket,
   sendAgentMessage,
   sendRetry,
+  sendContinue,
   sendCommand,
   subscribeStreams,
   askSendStatus,
@@ -1000,10 +1001,11 @@ export function useAgentSession(
     [mode, handleModeChange, setActiveId, showToast, pendingMcp, pendingStage, thinking, runLimits, dismissStageCard],
   );
 
-  /** Answers the run's newest message again (#166) — see useChatSession. In
-   * `sendMode`, on `model`: the composer's current choices. */
+  /** Answers the run's newest message again (#166), or with `continue` picks
+   * up its failed reply — see useChatSession. In `sendMode`, on `model`: the
+   * composer's current choices. */
   const handleRetry = useCallback(
-    (model: string, sendMode: PermissionMode, opts: { restoreFiles?: boolean } = {}): boolean => {
+    (model: string, sendMode: PermissionMode, opts: { restoreFiles?: boolean; continue?: boolean } = {}): boolean => {
       const id = activeIdRef.current;
       if (!wsRef.current || !id || !isServerConvId(id)) return false;
       if (isOffline()) {
@@ -1014,14 +1016,16 @@ export function useAgentSession(
       // pull the person back here if they have moved to another thread.
       const clientRef = newClientRef();
       sendsRef.current.remember(clientRef, retrySend(clientRef));
-      const sent = sendRetry(wsRef.current, 'agent', {
-        conversationId: id,
-        model,
-        mode: sendMode,
-        clientRef,
-        thinkingLevel: thinking?.current,
-        restoreFiles: opts.restoreFiles,
-      });
+      const sent = opts.continue
+        ? sendContinue(wsRef.current, 'agent', { conversationId: id, model, mode: sendMode, clientRef, thinkingLevel: thinking?.current })
+        : sendRetry(wsRef.current, 'agent', {
+            conversationId: id,
+            model,
+            mode: sendMode,
+            clientRef,
+            thinkingLevel: thinking?.current,
+            restoreFiles: opts.restoreFiles,
+          });
       if (!sent) showToast(NOT_SENT_RECONNECTING);
       else dismissStageCard(id);
       return sent;

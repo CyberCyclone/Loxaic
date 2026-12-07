@@ -192,6 +192,10 @@ export default function ChatScreen() {
       bumpRecentModel(selectedModel);
       return handleRetry(selectedModel, { restoreFiles });
     },
+    continueRun: () => {
+      bumpRecentModel(selectedModel);
+      return handleRetry(selectedModel, { continue: true });
+    },
     applyLocalRewind,
     onSeed: setComposerSeed,
   });
