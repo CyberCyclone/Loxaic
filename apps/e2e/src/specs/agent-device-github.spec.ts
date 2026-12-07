@@ -94,6 +94,14 @@ describe('a GitHub repository on one of your desktops, started from another devi
     await goToSurface('agent');
     await startNewAgentRun();
     await chooseRepoOn(desktop);
+    await tap('agent.workspace.confirm');
+    // Reopened, it is still a repository on that machine, asked for again
+    // like a remote one: Confirm alone must not turn it into an empty folder.
+    await tap('agent.workspace.button');
+    await waitForVisible('agent.workspace.deviceRepo');
+    expect(await byTestId('agent.workspace.confirm').isEnabled()).toBe(false);
+    await waitForVisible(`agent.workspace.repo.${String(BUGFIX_APP)}`);
+    await tap(`agent.workspace.repo.${String(BUGFIX_APP)}`);
     await scrollTo('agent.workspace.branchName');
     const field = byTestId('agent.workspace.branchName');
     const branch = await field.getValue();
@@ -116,13 +124,13 @@ describe('a GitHub repository on one of your desktops, started from another devi
     const [folder] = readdirSync(loxaic);
     const clone = path.join(loxaic, folder);
     const branchBefore = git(clone, 'rev-parse', '--abbrev-ref', 'HEAD');
-    // Still one uncommitted change of the person's, and no notes.txt for the run to write.
+    // The person's own change stays as it is, and no notes.txt for the run to write.
     renameSync(path.join(clone, 'notes.txt'), path.join(clone, 'notes-before.txt'));
 
     await startNewAgentRun();
     await chooseRepoOn(desktop);
     await waitForVisible('agent.workspace.repoExisting');
-    await waitForFreshText(`agent.workspace.repoExisting.detail.${encodeURIComponent(toWirePath(clone))}`, `${folder} · on ${branchBefore} · 1 uncommitted change`);
+    await waitForFreshText(`agent.workspace.repoExisting.detail.${encodeURIComponent(toWirePath(clone))}`, `${folder} · on ${branchBefore}`);
     await shot('agent-device-repo-existing');
     // An existing copy is used on whatever branch it is on: no branch to name.
     expect(await isVisible('agent.workspace.branchName')).toBe(false);

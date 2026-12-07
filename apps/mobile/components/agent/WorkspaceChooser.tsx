@@ -154,7 +154,10 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
     setWhere(value.kind === 'local' ? 'local' : 'remote');
     setSource(value.kind === 'github' ? 'github' : 'scratch');
     setNewFolder(value.kind === 'local' && value.newFolder === true);
-    setDeviceRepo(false);
+    // A repository on a machine stays chosen as a repository, and is asked
+    // for again like a remote one: confirming without it would quietly turn
+    // the clone into an empty folder.
+    setDeviceRepo(value.kind === 'local' && value.github !== undefined);
     setCopies(null);
     setRepoTarget(null);
     setImageId(value.kind !== 'local' ? (value.image?.id ?? null) : null);
@@ -501,6 +504,9 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
                           setDeviceRepo(true);
                           setNewFolder(false);
                           setLocalPath(null);
+                          // It runs with that machine's own GitHub login,
+                          // which a container there does not have.
+                          setIsolation('direct');
                         }}
                         className={`flex-row items-center justify-between rounded-md border px-3 py-2 ${
                           deviceRepo ? 'border-primary bg-primary/10' : 'border-border bg-card'
@@ -608,12 +614,14 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
                     icon={Container}
                     title="Container"
                     detail={
-                      selectedExecutor?.capabilities.container
-                        ? 'The folder is mounted into a container on that machine. The agent sees it and nothing else of the filesystem.'
-                        : 'Needs Docker or Podman running on that machine.'
+                      deviceRepo
+                        ? "Not for a GitHub repository: it runs with that machine's own GitHub login, which a container there doesn't have."
+                        : selectedExecutor?.capabilities.container
+                          ? 'The folder is mounted into a container on that machine. The agent sees it and nothing else of the filesystem.'
+                          : 'Needs Docker or Podman running on that machine.'
                     }
                     selected={isolation === 'container'}
-                    disabled={!selectedExecutor?.capabilities.container}
+                    disabled={deviceRepo || !selectedExecutor?.capabilities.container}
                     onPress={() => { setIsolation('container'); }}
                   />
                 </VStack>
@@ -739,7 +747,7 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
                           className="text-muted-foreground"
                           numberOfLines={1}
                         >
-                          {`${folderLabel(c.path)}${c.branch ? ` · on ${c.branch}` : ''} · ${String(c.changes)} uncommitted change${c.changes === 1 ? '' : 's'}`}
+                          {`${folderLabel(c.path)}${c.branch ? ` · on ${c.branch}` : ''}`}
                         </Text>
                       </Pressable>
                     ))}

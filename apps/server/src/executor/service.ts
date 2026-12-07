@@ -328,9 +328,9 @@ export function createExecutorService(opts: ExecutorServiceOptions): ExecutorSer
         // The clones directly inside an approved folder, for the chooser's
         // "this repository is already on that machine" (repos.ts).
         case "listRepos": {
-          const { handle, ref, confined } = await handleFor(params, method);
+          const { ref, confined } = await handleFor(params, method);
           if (!confined) throw new ExecutorRequestError("listRepos: not for a container workspace");
-          return listRepos(ref, handle, wire);
+          return listRepos(ref, wire);
         }
 
         case "grep":

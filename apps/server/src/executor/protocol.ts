@@ -322,12 +322,11 @@ export type SearchResult = string[];
 export interface LocalRepo {
   /** On the wire form (`C:/…` from Windows). */
   path: string;
-  /** `git remote get-url origin`, or null without one. */
+  /** `remote.origin.url` as its config file spells it, with any credentials
+   * removed; null without one. Read as a file, never by running git. */
   origin: string | null;
   /** The checked-out branch, or null (detached, or unreadable). */
   branch: string | null;
-  /** Files with uncommitted changes. */
-  changes: number;
 }
 
 /** How long the server waits for a `result` before giving up on a call.

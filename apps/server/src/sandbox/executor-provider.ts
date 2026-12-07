@@ -218,10 +218,25 @@ async function cloneOnMachine(
   clone: { repo: string; url: string; baseBranch: string; branch: string },
   machine: string,
 ): Promise<void> {
+  const git = (args: string[]) => handle.exec(["git", ...args], { workdir: handle.workdir, timeoutMs: 15_000 });
   // The folder's own clone, not one it merely sits inside: an empty prefix is
   // the top of a work tree, and a Loxaic folder kept in git is not this repo.
-  const already = await handle.exec(["git", "rev-parse", "--show-prefix"], { workdir: handle.workdir, timeoutMs: 15_000 });
-  if (already.exitCode === 0 && already.stdout.trim() === "") return;
+  const already = await git(["rev-parse", "--show-prefix"]);
+  if (already.exitCode === 0 && already.stdout.trim() === "") {
+    // A clone that was stopped part-way (the timeout kills it) leaves a .git
+    // with no commit: not a clone to work in, and not one to clone over.
+    if ((await git(["rev-parse", "--verify", "-q", "HEAD"])).exitCode !== 0) {
+      throw new Error(
+        `The clone of ${clone.repo} on ${machine} did not finish. Delete its folder there (${handle.workdir}) and start a new conversation.`,
+      );
+    }
+    // Cloned, but its branch never started (that step failed last time):
+    // start it now. Present is done; whatever branch it is on stays.
+    if ((await git(["rev-parse", "--verify", "-q", `refs/heads/${clone.branch}`])).exitCode !== 0) {
+      await startBranch(handle, clone, machine);
+    }
+    return;
+  }
   const cloned = await handle.exec(["git", "clone", "--branch", clone.baseBranch, "--", clone.url, "."], {
     workdir: handle.workdir,
     timeoutMs: CLONE_TIMEOUT_MS,
@@ -234,6 +249,10 @@ async function cloneOnMachine(
     const signIn = `Sign in to GitHub on ${machine} (\`gh auth login\`, or Git Credential Manager), then try again.`;
     throw new Error(`Could not clone ${clone.repo} on ${machine}${why ? `: ${why}` : ""}. ${signIn}`);
   }
+  await startBranch(handle, clone, machine);
+}
+
+async function startBranch(handle: SandboxHandle, clone: { repo: string; branch: string }, machine: string): Promise<void> {
   const branched = await handle.exec(["git", "checkout", "-b", clone.branch], { workdir: handle.workdir, timeoutMs: 30_000 });
   if (branched.exitCode !== 0) {
     throw new Error(`Cloned ${clone.repo} on ${machine}, but could not start branch ${clone.branch}: ${branched.stderr.trim()}`);

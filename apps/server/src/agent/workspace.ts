@@ -148,7 +148,7 @@ function localFolder(
 async function localGithub(
   raw: unknown,
   folder: { path: string; newFolder: boolean },
-  executorId: string,
+  executor: ExecutorInfo,
   ctx: { userId: string; sessionId?: string },
 ): Promise<LocalGithub> {
   const input = (raw ?? {}) as Record<string, unknown>;
@@ -158,12 +158,20 @@ async function localGithub(
     if (gh.kind !== "github") throw new WorkspaceError("workspace.github could not be checked");
     return { repo: gh.repo, cloneUrl: gh.cloneUrl, baseBranch: gh.baseBranch, branch: gh.branch };
   }
-  const repos = await listLocalRepos(executorId).catch(() => null);
+  let repos;
+  try {
+    repos = await listLocalRepos(executor.executorId);
+  } catch {
+    // Asked and not answered: not the same as "no such clone".
+    throw new WorkspaceError(`Couldn't ask ${executor.name} which clones are in its Loxaic folder — try again.`);
+  }
   const match = repos?.find((r) => samePath(r.path, folder.path) && r.repo !== null && sameRepo(r.repo, input.repo as string));
-  if (!match?.repo || !match.origin) {
+  if (!match?.repo) {
     throw new WorkspaceError(`That folder is not a clone of ${input.repo} in that machine's Loxaic folder`);
   }
-  return { repo: match.repo, cloneUrl: match.origin, reused: true };
+  // The canonical address, not the clone's own origin: that is stored and
+  // broadcast with the conversation, and an origin can carry a token.
+  return { repo: match.repo, cloneUrl: `https://github.com/${match.repo}.git`, reused: true };
 }
 
 function samePath(a: string, b: string): boolean {
@@ -301,10 +309,13 @@ export async function parseWorkspaceInput(raw: unknown, ctx: { userId: string; s
       );
     }
     const folder = localFolder(executor, path, input.newFolder === true, ctx.sessionId);
-    const github =
-      input.github === undefined || input.github === null
-        ? undefined
-        : await localGithub(input.github, folder, executor.executorId, ctx);
+    const wantsGithub = input.github !== undefined && input.github !== null;
+    // The clone and every git command after it use the machine's own GitHub
+    // login, which a container on it does not have.
+    if (wantsGithub && isolation === "container") {
+      throw new WorkspaceError("A GitHub repository on a machine runs directly there, with its own GitHub login — choose Direct.");
+    }
+    const github = wantsGithub ? await localGithub(input.github, folder, executor, ctx) : undefined;
     // `executorName` comes from the live executor, never the client: it
     // goes into the system prompt, and a client naming the machine could
     // put anything there.

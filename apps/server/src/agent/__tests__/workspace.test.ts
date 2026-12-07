@@ -294,34 +294,36 @@ describe("parseWorkspaceInput", () => {
 
     describe("a GitHub repository on that machine", () => {
       /** The desktop, answering `listRepos` with these clones of its Loxaic folder. */
-      function connectWithClones(clones: { path: string; origin: string | null }[], repos = true) {
+      function connectWithClones(clones: { path: string; origin: string | null }[] | Error, repos = true, container = false) {
         const calls: string[] = [];
         registerExecutor({
           executorId: "laptop-1",
           userId,
           name: "Casey's laptop",
           platform: "darwin",
-          capabilities: { direct: true, container: false, shell: true, makeDir: true, ...(repos ? { repos: true } : {}) },
+          capabilities: { direct: true, container, shell: true, makeDir: true, ...(repos ? { repos: true } : {}) },
           roots: ["/Users/casey/code", "/Users/casey/Loxaic"],
           defaultRoot: "/Users/casey/Loxaic",
           sessionId: "desk-session",
           send: (msg: ServerToExecutor) => {
             if (msg.type !== "call") return;
             calls.push(msg.method);
-            handleExecutorResult("laptop-1", {
-              type: "result",
-              id: msg.id,
-              ok: true,
-              value: clones.map((c) => ({ ...c, branch: "main", changes: 2 })),
-            });
+            handleExecutorResult(
+              "laptop-1",
+              clones instanceof Error
+                ? { type: "result", id: msg.id, ok: false, error: clones.message }
+                : { type: "result", id: msg.id, ok: true, value: clones.map((c) => ({ ...c, branch: "main" })) },
+            );
           },
           close: () => undefined,
         });
         return calls;
       }
 
-      it("works in a folder the machine says is a clone of it, as the machine spells its origin", async () => {
+      it("works in a folder the machine says is a clone of it, recording GitHub's own address for it", async () => {
         connectWithClones([{ path: "/Users/casey/Loxaic/real", origin: "git@github.com:Octo/Real.git" }]);
+        // The origin's own spelling is not stored: it is broadcast with the
+        // conversation, and an https origin can carry a token.
         const ws = await parseWorkspaceInput(
           {
             kind: "local",
@@ -335,7 +337,7 @@ describe("parseWorkspaceInput", () => {
         expect(ws).toMatchObject({
           kind: "local",
           path: "/Users/casey/Loxaic/real",
-          github: { repo: "Octo/Real", cloneUrl: "git@github.com:Octo/Real.git", reused: true },
+          github: { repo: "Octo/Real", cloneUrl: "https://github.com/Octo/Real.git", reused: true },
         });
         expect(ws).not.toHaveProperty("newFolder");
       });
@@ -362,7 +364,35 @@ describe("parseWorkspaceInput", () => {
             { kind: "local", executorId: "laptop-1", path: "/Users/casey/code/real", github: { repo: "octo/real", reused: true } },
             { userId, sessionId: "phone-session" },
           ),
-        ).rejects.toThrow(/stays in its Loxaic folder/);
+        ).rejects.toThrow(/starts in its Loxaic folder/);
+        expect(calls).toEqual([]);
+      });
+
+      it("says the machine could not be asked, rather than that it is not a clone", async () => {
+        connectWithClones(new Error("listRepos: disk unreadable"));
+        await expect(
+          parseWorkspaceInput(
+            { kind: "local", executorId: "laptop-1", path: "/Users/casey/Loxaic/real", github: { repo: "octo/real", reused: true } },
+            { userId, sessionId: "phone-session" },
+          ),
+        ).rejects.toThrow("Couldn't ask Casey's laptop which clones are in its Loxaic folder");
+      });
+
+      it("refuses a repository in a container on that machine, which has none of its GitHub login", async () => {
+        const calls = connectWithClones([], true, true);
+        await expect(
+          parseWorkspaceInput(
+            {
+              kind: "local",
+              executorId: "laptop-1",
+              path: "/Users/casey/Loxaic",
+              newFolder: true,
+              isolation: "container",
+              github: { repo: "octo/real" },
+            },
+            { userId, sessionId: "phone-session" },
+          ),
+        ).rejects.toThrow(/runs directly there, with its own GitHub login/);
         expect(calls).toEqual([]);
       });
 

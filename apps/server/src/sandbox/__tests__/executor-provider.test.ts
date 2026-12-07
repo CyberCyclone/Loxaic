@@ -275,6 +275,39 @@ describe("a GitHub repository cloned on the machine", () => {
     expect(clones).toHaveLength(1);
   });
 
+  it("refuses a clone that was stopped part-way, rather than work in it", async () => {
+    unregister = registerExecutor(inProcessExecutor("laptop-partial", ownerId, () => [root]));
+    const dir = path.join(root, "2026-12-07-part01");
+    mkdirSync(dir);
+    // What a killed `git clone` leaves: a repository with no commit yet.
+    execFileSync("git", ["init"], { cwd: dir, stdio: "pipe" });
+    const convId = await cloneConversation("laptop-partial", dir, bareRepo());
+    await expect(getConversationSandbox(ownerId, convId)).rejects.toThrow("The clone of octo/real on Casey's laptop did not finish");
+  });
+
+  it("starts the branch a clone never got, without cloning again", async () => {
+    const bare = bareRepo();
+    const dir = path.join(root, "2026-12-07-nobr01");
+    // Cloned on the base branch; the step that starts the agent's branch failed.
+    execFileSync("git", ["clone", "--branch", "main", "--", bare, dir], { stdio: "pipe" });
+    const clones: string[] = [];
+    const inner = inProcessExecutor("laptop-nobranch", ownerId, () => [root]);
+    unregister = registerExecutor({
+      ...inner,
+      send(message) {
+        if (message.type === "call" && message.method === "exec") {
+          const command = (message.params as { command: string[] }).command;
+          if (command[0] === "git" && command[1] === "clone") clones.push(command.join(" "));
+        }
+        inner.send(message);
+      },
+    });
+    const convId = await cloneConversation("laptop-nobranch", dir, bare);
+    const handle = await getConversationSandbox(ownerId, convId);
+    expect((await handle.exec(["git", "rev-parse", "--abbrev-ref", "HEAD"])).stdout.trim()).toBe("loxaic/test");
+    expect(clones).toHaveLength(0);
+  });
+
   it("says to sign in to GitHub on that machine when the clone fails", async () => {
     unregister = registerExecutor(inProcessExecutor("laptop-noauth", ownerId, () => [root]));
     const convId = await cloneConversation("laptop-noauth", path.join(root, "2026-12-07-zzz999"), path.join(root, "no-such-repo.git"));

@@ -262,8 +262,8 @@ describe("GET /v1/executors/:id/repos", () => {
     const res = await app.inject({ method: "GET", url: "/v1/executors/laptop-1/repos" });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual([
-      { path: "/Users/casey/Loxaic/app", origin: "git@github.com:octo/app.git", repo: "octo/app", branch: "main", changes: 3 },
-      { path: "/Users/casey/Loxaic/mine", origin: null, repo: null, branch: null, changes: 0 },
+      { path: "/Users/casey/Loxaic/app", origin: "git@github.com:octo/app.git", repo: "octo/app", branch: "main" },
+      { path: "/Users/casey/Loxaic/mine", origin: null, repo: null, branch: null },
     ]);
     expect(asked).toEqual([{ method: "listRepos", params: { ref: "/Users/casey/Loxaic" } }]);
   });

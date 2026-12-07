@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DeviceRepo } from '@loxaic/api-client';
 import { copiesOf, deviceRepoWorkspace, initialTarget } from './deviceRepo';
 
-const copy = (path: string, repo: string | null): DeviceRepo => ({ path, repo, origin: null, branch: 'main', changes: 0 });
+const copy = (path: string, repo: string | null): DeviceRepo => ({ path, repo, origin: null, branch: 'main' });
 const executor = { id: 'pc', name: "Casey's PC", defaultRoot: 'C:/Users/casey/Loxaic' };
 
 describe('copiesOf', () => {

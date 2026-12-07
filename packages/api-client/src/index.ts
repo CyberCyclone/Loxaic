@@ -2582,8 +2582,6 @@ export interface DeviceRepo {
   repo: string | null;
   origin: string | null;
   branch: string | null;
-  /** Files with uncommitted changes. */
-  changes: number;
 }
 
 /** The clones in that machine's Loxaic folder; empty when it has none, or cannot say. */

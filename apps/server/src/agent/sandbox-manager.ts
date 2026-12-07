@@ -206,6 +206,17 @@ export function hasActiveSandbox(conversationId: string): boolean {
  * because reviving it here would be an implicit side effect of something
  * that looks like a read.
  */
+/**
+ * Whether this conversation has ever had a sandbox, live or not. A local
+ * `newFolder` workspace's folder (and a device clone in it) exists from the
+ * first one on, and not before.
+ */
+export async function hasHadSandbox(conversationId: string): Promise<boolean> {
+  if (active.has(conversationId)) return true;
+  const row = await db.query.sandboxes.findFirst({ where: eq(sandboxes.conversationId, conversationId), columns: { id: true } });
+  return row !== undefined;
+}
+
 export async function attachActiveSandbox(conversationId: string): Promise<SandboxHandle | null> {
   const entry = active.get(conversationId);
   if (!entry) return null;
