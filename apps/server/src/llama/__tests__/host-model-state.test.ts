@@ -130,6 +130,9 @@ beforeAll(async () => {
   vi.stubEnv("LOXAIC_FAKE_DEVICES", "FAKE0: Fake GPU (24576 MiB, 24000 MiB free)");
   vi.stubEnv("LOXAIC_FAKE_MODEL_MIB", "23500");
   vi.stubEnv("LOXAIC_FAKE_VRAM_STATE", path.join(dir, "vram.json"));
+  // A restart detects the hardware afresh, so the GPU must be faked by env,
+  // not only by __setHardwareForTest, or it is the runner's own.
+  vi.stubEnv("LOXAIC_FAKE_HARDWARE", "gpu");
   vi.stubEnv("MOCK_INFERENCE", "false");
   vi.stubEnv("LLAMA_MODE", "managed");
   await db.insert(localModels).values([
@@ -365,16 +368,9 @@ describe("restarting", () => {
       expect(await statusOf(b)).toBe("loaded");
       expect(runtimeView().state).toBe("running");
     } finally {
-      vi.unstubAllEnvs();
-      vi.stubEnv("LOXAIC_INSTANCE_ID", host);
-      vi.stubEnv("LLAMA_DIR", dir);
-      vi.stubEnv("LOXAIC_LLAMA_SERVER_BIN", FAKE);
-      vi.stubEnv("LOXAIC_FAKE_ROUTER_LOG", loadLog);
-      vi.stubEnv("LOXAIC_FAKE_DEVICES", "FAKE0: Fake GPU (24576 MiB, 24000 MiB free)");
-      vi.stubEnv("LOXAIC_FAKE_MODEL_MIB", "23500");
-      vi.stubEnv("LOXAIC_FAKE_VRAM_STATE", path.join(dir, "vram.json"));
-      vi.stubEnv("MOCK_INFERENCE", "false");
-      vi.stubEnv("LLAMA_MODE", "managed");
+      // Put back only what this case changed: unstubbing everything would also drop
+      // the hardware fake, and the next restart would find the runner's own.
+      vi.stubEnv("LOXAIC_FAKE_LOAD_MS", "0");
     }
   });
 
