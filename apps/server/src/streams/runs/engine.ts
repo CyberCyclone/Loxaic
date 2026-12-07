@@ -89,7 +89,7 @@ import {
 import { buildToolset, type Toolset } from "../../mcp/registry.ts";
 import { decideBash } from "../../permissions/bash/policy.ts";
 import type { CommandRule } from "../../permissions/bash/rules.ts";
-import { isolationFor, isSensitiveWrite, WHERE_HOST, type Isolation } from "../../permissions/isolation.ts";
+import { isolationFor, isSensitiveWrite, WHERE_FETCH, WHERE_HOST, type Isolation } from "../../permissions/isolation.ts";
 import { permissionCheckPrompt, runPermissionCheck, type CheckJudgement, type CheckOutcome } from "../../permissions/check.ts";
 import { addCommandRules, loadCommandRules } from "../../permissions/store.ts";
 import { getBrowserSettings, getInferenceSettings } from "../../settings.ts";
@@ -2390,6 +2390,10 @@ async function runOneToolCall(
       await addCommandRules(userId, gate.rules, "allow", "prompt").catch((err: unknown) => {
         console.warn(`could not save the command rules ${gate.rules.join(", ")}: ${(err as Error).message}`);
       });
+    } else if (gate.kind === "ask" && gate.check) {
+      // The permission check sent this one call here (a fetch, a sensitive
+      // write): trusting the whole tool would switch the check off for every
+      // later URL or path, which no one was shown. It approves this call.
     } else {
       await toolset.grantTrust(resolved);
     }
@@ -2610,19 +2614,38 @@ async function permissionGate(
       const path = typeof args.path === "string" ? args.path : "";
       const isolation = await ctx.isolation();
       if (!isolation.isolated && isSensitiveWrite(path, isolation.roots)) {
-        const verb = resolved.name === "fs_write" ? "write the file" : "edit the file";
-        return checkOrAsk(ctx, resolved.name, `${verb} ${path}`, [], isolation);
+        return checkOrAsk(ctx, resolved.name, writeAction(resolved.name, path, args), [], isolation);
       }
     }
     // A fetch runs on the server whatever the sandbox, and its URL can carry
-    // anything the run has read: checked in auto mode unless the person
-    // trusts the tool outright (their allowlist, or "Allow always").
+    // anything the run has read: checked in auto mode unless the person put
+    // the tool on their allowlist. Told where the request goes from, never
+    // the sandbox's own network, which says nothing about a fetch.
     if (resolved.name === "web_fetch" && !ctx.toolset.trusted(resolved)) {
       const url = typeof args.url === "string" ? args.url : "";
-      return checkOrAsk(ctx, "web_fetch", `fetch the URL: ${url}`, [], await ctx.isolation());
+      return checkOrAsk(ctx, "web_fetch", `fetch the URL: ${url}`, [], { isolated: false, roots: [], where: WHERE_FETCH });
     }
   }
   return ctx.toolset.requiresApproval(resolved, ctx.mode()) ? { kind: "ask", rules: [] } : { kind: "run" };
+}
+
+/** Each piece of a write the check is shown, capped so a large file does not
+ * crowd out the policy; the cut is said, so the judge knows it saw a part. */
+const WRITE_ACTION_MAX_CHARS = 2000;
+
+function capped(text: string): string {
+  return text.length > WRITE_ACTION_MAX_CHARS
+    ? `${text.slice(0, WRITE_ACTION_MAX_CHARS)}\n[… ${String(text.length - WRITE_ACTION_MAX_CHARS)} more characters not shown]`
+    : text;
+}
+
+/** A sensitive write as the check sees it: the path and what goes into it,
+ * since its predicted effect is shown to the person as fact. */
+function writeAction(tool: "fs_write" | "fs_edit", path: string, args: Record<string, unknown>): string {
+  const text = (key: string) => (typeof args[key] === "string" ? args[key] : "");
+  return tool === "fs_write"
+    ? `write the file ${path} with this content:\n${capped(text("content"))}`
+    : `edit the file ${path}, replacing this text:\n${capped(text("oldText"))}\nwith this text:\n${capped(text("newText"))}`;
 }
 
 /** The check's judgement as wire fields, leaving out what it did not say. */

@@ -38,6 +38,10 @@ export interface Isolation {
  * isolation cannot be read. */
 export const WHERE_HOST = "directly on the server's own machine, with no sandbox";
 
+/** Where a `web_fetch` happens, whatever the conversation's sandbox: the
+ * server makes the request itself (agent/executor.ts), with the internet. */
+export const WHERE_FETCH = "from the server itself, with internet access, whatever sandbox the run's commands use";
+
 function withWhere(isolated: boolean, roots: string[]): Isolation {
   return { isolated, roots, where: isolated ? "a server container with no network access" : "a server container with network access" };
 }
@@ -50,9 +54,11 @@ export async function isolationFor(conversationId: string): Promise<Isolation> {
       : { isolated: false, roots: [workspace.path], where: "directly on the person's own computer, with no sandbox" };
   }
   const mode = getSandboxMode();
-  if (mode !== "container") return { isolated: false, roots: [], where: WHERE_HOST };
-  const roots = [CONTAINER_WORKDIR];
-  if (workspace.kind === "github") return { isolated: false, roots, where: "a server container with network access, holding a clone of a GitHub repository" };
+  if (mode === "off") return { isolated: false, roots: [], where: WHERE_HOST };
+  // A sandbox row keeps its provider and network for life, and is reattached
+  // by its own kind whatever the mode is now (agent/sandbox-manager.ts): a
+  // host row made before a switch to container mode still runs commands on
+  // the server itself, and a container row outlives a switch to host mode.
   const row = await db.query.sandboxes
     .findFirst({
       where: and(eq(sandboxes.conversationId, conversationId), ne(sandboxes.status, "destroyed")),
@@ -60,11 +66,11 @@ export async function isolationFor(conversationId: string): Promise<Isolation> {
       columns: { provider: true, limits: true },
     })
     .catch(() => undefined);
-  if (row) {
-    const network = (row.limits as { network?: unknown } | null)?.network;
-    return withWhere(row.provider === "container" && network === false, roots);
-  }
-  return withWhere(!getSandboxSettings().allowNetwork, roots);
+  if ((row?.provider ?? mode) !== "container") return { isolated: false, roots: [], where: WHERE_HOST };
+  const roots = [CONTAINER_WORKDIR];
+  if (workspace.kind === "github") return { isolated: false, roots, where: "a server container with network access, holding a clone of a GitHub repository" };
+  const network = row ? (row.limits as { network?: unknown } | null)?.network !== false : getSandboxSettings().allowNetwork;
+  return withWhere(!network, roots);
 }
 
 /**

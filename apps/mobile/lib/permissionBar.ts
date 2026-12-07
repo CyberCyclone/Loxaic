@@ -154,7 +154,9 @@ export function permissionBarView(
       ...checked,
     };
   }
-  return { mcp, canAllowAlways: isGranter, primary: 'once', note: null, alwaysLabel: null, checkNote, modeNote, ...checked };
+  // A fetch or write the permission check sent here is this one call: the
+  // server records no grant of the whole tool for it, so none is offered.
+  return { mcp, canAllowAlways: isGranter && !approval.check, primary: 'once', note: null, alwaysLabel: null, checkNote, modeNote, ...checked };
 }
 
 /**

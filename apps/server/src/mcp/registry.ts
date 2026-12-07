@@ -37,10 +37,10 @@ export interface Toolset {
    */
   grantTrust(tool: ResolvedTool): Promise<void>;
   /**
-   * Whether the person has put this builtin on their tool allowlist, or
-   * granted it "Allow always" in this run: standing trust, which also skips
-   * auto mode's permission check on a tool that otherwise never asks
-   * (`web_fetch`). Never true for an MCP tool or `bash`.
+   * Whether this builtin was on the person's tool allowlist when the run
+   * began: standing trust, which also skips auto mode's permission check on
+   * a tool that otherwise never asks (`web_fetch`). A grant made during the
+   * run does not count. Never true for an MCP tool or `bash`.
    */
   trusted(tool: ResolvedTool): boolean;
 }
@@ -94,8 +94,7 @@ export async function buildToolset(
     location?: boolean;
   },
 ): Promise<Toolset> {
-  // A copy: `grantTrust` adds to it for the rest of this run.
-  const allowlist = new Set(opts.allowlist ?? (await builtinAllowlist(userId)));
+  const allowlist = opts.allowlist ?? (await builtinAllowlist(userId));
   // An allowlisted `bash` (from before command rules) is ignored: whether a
   // command asks is decided per command (permissions/bash/policy.ts).
   const resolved = resolveBuiltinTools(opts.mode, {
@@ -134,10 +133,7 @@ export async function buildToolset(
     requiresApproval: toolsetRequiresApproval,
     systemPromptAddendum: addendum === "" ? null : addendum,
     dispatchMcp: (tool, args) => dispatchMcpTool(userId, tool, args, mcpEntries),
-    grantTrust: (tool) => {
-      if (tool.source.kind === "builtin" && isAllowlistableTool(tool.name)) allowlist.add(tool.name);
-      return grantTrust(userId, tool, mcpEntries);
-    },
+    grantTrust: (tool) => grantTrust(userId, tool, mcpEntries),
     trusted: (tool) => tool.source.kind === "builtin" && isAllowlistableTool(tool.name) && allowlist.has(tool.name),
   };
 }

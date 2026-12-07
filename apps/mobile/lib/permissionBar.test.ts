@@ -43,6 +43,15 @@ describe('permissionBarView', () => {
     // Nor when this device does not know who is signed in.
     expect(permissionBarView({ tool: 'fs_write', mode: 'manual', granterUserId: ME }, null).canAllowAlways).toBe(false);
   });
+
+  it('offers none for a fetch or write the permission check sent: it approves that one call', () => {
+    const check = { by: 'classifier' as const, outcome: 'ask' as const };
+    for (const tool of ['web_fetch', 'fs_write', 'fs_edit']) {
+      expect(permissionBarView({ tool, mode: 'auto', granterUserId: ME, check }, ME).canAllowAlways).toBe(false);
+    }
+    // The same tool asking in manual mode, with no check, still offers it.
+    expect(permissionBarView({ tool: 'web_fetch', mode: 'manual', granterUserId: ME }, ME).canAllowAlways).toBe(true);
+  });
 });
 
 describe('bash approvals', () => {
