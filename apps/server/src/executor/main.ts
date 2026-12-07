@@ -21,13 +21,16 @@
  * rejected session will not become accepted by retrying, so the process
  * exits and lets the desktop start a new one when it has a new token.
  */
-import { readFileSync } from "node:fs";
 import os from "node:os";
 import { createInterface } from "node:readline";
 import WebSocket from "ws";
 import { containerCapability } from "./container.ts";
 import { SandboxGoneError } from "../sandbox/errors.ts";
 import { createExecutorService, createRefResolver } from "./service.ts";
+import { findShell, mergeEnv } from "./shell.ts";
+import { toWirePath } from "./paths.ts";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createExecutorTerminals } from "./terminal.ts";
 import {
   EXECUTOR_PROTOCOL_VERSION,
@@ -70,8 +73,30 @@ function loadRoots(): string[] {
   }
 }
 
+/**
+ * The bash this machine's commands run in (shell.ts): Git Bash on Windows,
+ * found once at start. On Windows without it, commands are refused with what
+ * to install, and the server is told (`shell: false`) so the chooser says so
+ * before anyone starts a conversation here.
+ */
+const shell = findShell({
+  platform: process.platform,
+  env: process.env,
+  exists: existsSync,
+  realpath: realpathSync,
+  run: (bash, env) => {
+    const res = spawnSync(bash, ["-c", "uname -o"], {
+      env: mergeEnv(process.env, [env]),
+      encoding: "utf8",
+      timeout: 10_000,
+      windowsHide: true,
+    });
+    return res.status === 0 ? res.stdout : null;
+  },
+});
+
 let roots = loadRoots();
-const service = createExecutorService({ roots: () => roots, executorId });
+const service = createExecutorService({ roots: () => roots, executorId, shell, platform: process.platform });
 
 /**
  * In-flight calls, so an `exec.cancel` can reach one. Keyed by the server's
@@ -83,7 +108,7 @@ const service = createExecutorService({ roots: () => roots, executorId });
  */
 const inFlight = new Map<string, AbortController>();
 const terminals = createExecutorTerminals({
-  resolver: createRefResolver({ roots: () => roots, executorId }),
+  resolver: createRefResolver({ roots: () => roots, executorId, shell }),
   executorId,
   send: (message) => { send(message); },
 });
@@ -135,8 +160,8 @@ function connect(): void {
           executorId,
           name,
           platform: process.platform,
-          capabilities: { direct: true, container },
-          roots,
+          capabilities: { direct: true, container, shell: shell !== null, files: true },
+          roots: roots.map((r) => toWirePath(r)),
           ...(nodeControl ? { node: nodeControl } : {}),
         });
       });
@@ -272,7 +297,7 @@ stdin.on("line", (line) => {
   }
   if (cmd.type === "roots") {
     roots = loadRoots();
-    send({ type: "roots", roots });
+    send({ type: "roots", roots: roots.map((r) => toWirePath(r)) });
   } else if (cmd.type === "node") {
     const state = parseNodeControl(cmd);
     if (!state) return;

@@ -64,8 +64,10 @@ export function startExecutor({
       env: {
         // Deliberately not `...process.env`: nothing this process happens to
         // hold in its environment belongs in a child that talks to a server.
+        // On Windows, the fixed set its commands need to work at all.
+        ...windowsEnv(process.env, process.platform),
         PATH: process.env.PATH ?? "",
-        HOME: process.env.HOME ?? "",
+        HOME: process.env.HOME ?? process.env.USERPROFILE ?? "",
         NODE_ENV: "production",
         ELECTRON_RUN_AS_NODE: "1",
         LOXAIC_API_URL: apiBaseUrl,
@@ -189,4 +191,47 @@ export function startExecutor({
       });
     },
   };
+}
+
+/**
+ * What a Windows executor's commands need from this process's environment, by
+ * name and nothing else: where Windows and the user's folders are, a temp
+ * directory, how to find a program (`PATHEXT`), and where Git for Windows may
+ * be installed, which the executor looks for at start (executor/shell.ts).
+ * Never the session token, which goes on stdin. Empty elsewhere.
+ */
+export const WINDOWS_ENV_NAMES = [
+  "SystemRoot",
+  "windir",
+  "SystemDrive",
+  "USERPROFILE",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "ProgramFiles",
+  "ProgramFiles(x86)",
+  "ProgramW6432",
+  "ProgramData",
+  "TEMP",
+  "TMP",
+  "PATHEXT",
+  "ComSpec",
+  "USERNAME",
+  "COMPUTERNAME",
+  "PROCESSOR_ARCHITECTURE",
+  "NUMBER_OF_PROCESSORS",
+  "LOXAIC_BASH",
+];
+
+export function windowsEnv(env, platform) {
+  if (platform !== "win32") return {};
+  const out = {};
+  for (const name of WINDOWS_ENV_NAMES) {
+    // Windows names are case-insensitive, and Node's copy may spell them
+    // either way (`ComSpec`, `COMSPEC`).
+    const key = Object.keys(env).find((k) => k.toLowerCase() === name.toLowerCase());
+    if (key !== undefined && env[key] !== undefined) out[name] = env[key];
+  }
+  return out;
 }

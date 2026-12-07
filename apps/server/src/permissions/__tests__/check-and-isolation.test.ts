@@ -59,6 +59,19 @@ describe("isSensitiveWrite", () => {
       expect(isSensitiveWrite(p, roots)).toBe(true);
     },
   );
+  describe("on a Windows machine", () => {
+    const winRoots = ["C:/Users/Me/Work"];
+    it.each(["C:/Users/Me/Work/a.ts", "c:/users/me/work/src/b.ts", "C:/Users/Me/Work"])("%s is not", (p) => {
+      expect(isSensitiveWrite(p, winRoots)).toBe(false);
+    });
+    it.each(["C:/Users/Me/.bashrc", "C:/Users/Me/Workx/a.ts", "D:/Users/Me/Work/a.ts", "C:/Windows/System32/x.dll", "C:/Users/Me/Work/.git/hooks/pre-commit"])(
+      "%s is",
+      (p) => {
+        expect(isSensitiveWrite(p, winRoots)).toBe(true);
+      },
+    );
+  });
+
   it("treats every absolute path as outside when the root is not known", () => {
     expect(isSensitiveWrite("/tmp/x", [])).toBe(true);
   });

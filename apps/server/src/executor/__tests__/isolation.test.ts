@@ -75,8 +75,8 @@ describe("the executor's module graph", () => {
     // directory provider and the container mechanics, which are the two
     // things the executor reaches into and the two places a settings import
     // would most plausibly reappear.
-    expect([...visited].some((f) => f.endsWith("sandbox/host-provider.ts"))).toBe(true);
-    expect([...visited].some((f) => f.endsWith("sandbox/container-engine.ts"))).toBe(true);
+    expect([...visited].some((f) => f.endsWith(path.join("sandbox", "host-provider.ts")))).toBe(true);
+    expect([...visited].some((f) => f.endsWith(path.join("sandbox", "container-engine.ts")))).toBe(true);
     expect(offences).toEqual([]);
   });
 });

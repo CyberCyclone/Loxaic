@@ -28,6 +28,13 @@ export interface ExecutorCapabilities {
    * so the agent sees the folder and nothing else of the filesystem. False
    * when no container engine is running there. */
   container: boolean;
+  /** Commands can run here: a bash the tools are written for. False on a
+   * Windows machine without Git for Windows. Absent from an older executor,
+   * which only ever ran where bash was (read as true). */
+  shell?: boolean;
+  /** Answers `readLines`, `grep` and `glob` itself, without awk or rg.
+   * Absent from an older executor, whose files are read with those. */
+  files?: boolean;
 }
 
 /** First message on the socket, executor → server. Anything else first is a
@@ -202,6 +209,9 @@ export type ExecutorMethod =
   | "writeFile"
   | "writeFileBinary"
   | "fileTree"
+  | "readLines"
+  | "grep"
+  | "glob"
   | "isRunning"
   | "exists"
   | "start"
@@ -266,6 +276,23 @@ export interface FileTreeParams extends RefParams {
   path?: string;
 }
 export type FileTreeResult = FileNode[];
+
+/** Only sent to an executor that announced `files`. */
+export interface ReadLinesParams extends RefParams {
+  path: string;
+  offset: number;
+  limit: number;
+}
+export interface ReadLinesResult {
+  text: string;
+  total: number;
+}
+export interface SearchParams extends RefParams {
+  /** A file or directory to search; the ref's own directory when absent. */
+  path?: string;
+  pattern: string;
+}
+export type SearchResult = string[];
 
 /** How long the server waits for a `result` before giving up on a call.
  * `exec` gets the command's own timeout plus this margin, so the executor's

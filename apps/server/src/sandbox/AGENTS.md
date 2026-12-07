@@ -33,6 +33,7 @@ Sandbox providers behind `provider.ts`'s `SandboxHandle`/`SandboxProvider`: cont
 ## Killing commands
 
 - On all three providers, never start a command whose signal is already aborted.
+- `SANDBOX_MODE=host` on a Windows server is unsupported; `host-provider.ts`'s Windows handling (`killTree`, `windowsHide`, the shell option) is for the executor.
 - An abort listener added after an await never hears an abort that already fired. `execInContainer` re-checks after `container.exec` (return without starting) and after attaching the listener (take the kill path); `exec-cancel.test.ts` covers each window.
 
 ## Tests

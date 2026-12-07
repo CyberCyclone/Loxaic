@@ -140,6 +140,21 @@ describe("/ws/executor", () => {
     expect(getExecutor("laptop-1")?.userId).toBe(userId);
   });
 
+  it("keeps what a newer executor says it can do, and reads an older one's silence as unknown", async () => {
+    await connectedExecutor({ capabilities: { direct: true, container: false, shell: false, files: true } });
+    expect(getExecutor("laptop-1")?.capabilities).toEqual({ direct: true, container: false, shell: false, files: true });
+  });
+
+  it("still takes a hello from an executor too old to say whether it has a shell", async () => {
+    await connectedExecutor();
+    expect(getExecutor("laptop-1")?.capabilities).toEqual({ direct: true, container: false });
+  });
+
+  it("drops a malformed optional flag rather than the machine", async () => {
+    await connectedExecutor({ capabilities: { direct: true, container: false, shell: "yes", files: 1 } });
+    expect(getExecutor("laptop-1")?.capabilities).toEqual({ direct: true, container: false });
+  });
+
   it("strips control characters from the name and caps its length", async () => {
     await connectedExecutor({ name: `  Lap\x00top${"x".repeat(200)}  ` });
     const name = getExecutor("laptop-1")?.name ?? "";

@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { startExecutor } from "../executor.js";
+import { startExecutor, WINDOWS_ENV_NAMES, windowsEnv } from "../executor.js";
 import { addRoot, loadOrCreateExecutorId, loadRoots, removeRoot, rootsPath } from "../executor-store.js";
 
 /**
@@ -111,7 +111,14 @@ describe("startExecutor", () => {
       // Only what we set, plus whatever the OS itself stamps on every
       // process (macOS adds __CF_USER_TEXT_ENCODING, for one).
       const ours = new Set(["ELECTRON_RUN_AS_NODE", "HOME", "LOXAIC_API_URL", "LOXAIC_EXECUTOR_ID", "LOXAIC_EXECUTOR_NAME", "LOXAIC_EXECUTOR_ROOTS_FILE", "NODE_ENV", "PATH"]);
-      expect(parsed.envKeys.filter((k) => !ours.has(k) && !k.startsWith("__"))).toEqual([]);
+      // On Windows, also the fixed set a command there needs (windowsEnv).
+      // Windows also stamps a couple of its own on every process, as macOS
+      // stamps __CF_USER_TEXT_ENCODING.
+      const windows =
+        process.platform === "win32"
+          ? new Set([...WINDOWS_ENV_NAMES, "LOGONSERVER", "USERDOMAIN"].map((n) => n.toLowerCase()))
+          : new Set();
+      expect(parsed.envKeys.filter((k) => !ours.has(k) && !windows.has(k.toLowerCase()) && !k.startsWith("__"))).toEqual([]);
       await waitFor(() => controller.state.state === "online");
     } finally {
       delete process.env.LOXAIC_TEST_SENTINEL;
@@ -241,5 +248,36 @@ describe("executor store", () => {
     } finally {
       rmSync(store, { recursive: true, force: true });
     }
+  });
+});
+
+describe("the environment a Windows executor gets", () => {
+  const env = {
+    Path: String.raw`C:\Windows`,
+    SystemRoot: String.raw`C:\Windows`,
+    COMSPEC: String.raw`C:\Windows\system32\cmd.exe`,
+    USERPROFILE: String.raw`C:\Users\me`,
+    "ProgramFiles(x86)": String.raw`C:\Program Files (x86)`,
+    AWS_SECRET_ACCESS_KEY: "must-not-leak",
+    LOXAIC_SESSION: "must-not-leak",
+  };
+
+  it("is the fixed set of names, whatever their case, and nothing else", () => {
+    const out = windowsEnv(env, "win32");
+    expect(out).toEqual({
+      SystemRoot: String.raw`C:\Windows`,
+      ComSpec: String.raw`C:\Windows\system32\cmd.exe`,
+      USERPROFILE: String.raw`C:\Users\me`,
+      "ProgramFiles(x86)": String.raw`C:\Program Files (x86)`,
+    });
+  });
+
+  it("is nothing on any other OS", () => {
+    expect(windowsEnv(env, "darwin")).toEqual({});
+    expect(windowsEnv(env, "linux")).toEqual({});
+  });
+
+  it("never names a token or credential", () => {
+    expect(WINDOWS_ENV_NAMES.some((n) => /token|secret|key|session|password/i.test(n))).toBe(false);
   });
 });
