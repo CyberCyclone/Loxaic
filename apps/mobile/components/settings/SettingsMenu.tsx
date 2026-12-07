@@ -133,6 +133,7 @@ export function SettingsMenu({
   const desktopMode = electronBridge() ? (instance?.mode ?? instance?.storedMode ?? null) : null;
   const rows = settingsRows({
     isAdmin,
+    isDesktop: electronBridge() !== null,
     desktopMode,
     runModelsAvailable: useRunModelsAvailable(),
     images: imageScreens(config?.sandbox.customImages, isAdmin),

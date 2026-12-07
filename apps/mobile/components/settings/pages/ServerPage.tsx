@@ -6,7 +6,6 @@ import { Text } from '@/components/ui/text';
 import { Spinner } from '@/components/ui/spinner';
 import { Button, ButtonText } from '@/components/ui/button';
 import { SettingsPageHeader } from '@/components/settings/SettingsPageHeader';
-import { useShell } from '@/components/shell/AppShell';
 import { RunQueueSettings } from '@/components/server/RunQueueSettings';
 import { PermissionCheckSettings } from '@/components/server/PermissionCheckSettings';
 import { WebBrowsingSettings } from '@/components/server/WebBrowsingSettings';
@@ -28,7 +27,6 @@ import { serverScreenView } from '@/lib/serverScreen';
  * kept. Admin only. The Server sandbox page is for where tool calls run.
  */
 export function ServerPage() {
-  const shell = useShell();
   const reachable = useServerReachable();
   const { token, isAdmin } = useSession();
   const {
@@ -129,10 +127,6 @@ export function ServerPage() {
         onSelect={(id) => {
           void updateInference({ permissionCheckModel: id });
           setPickingCheckModel(false);
-        }}
-        onOpenSettings={() => {
-          setPickingCheckModel(false);
-          shell.openSettings();
         }}
       />
     </VStack>

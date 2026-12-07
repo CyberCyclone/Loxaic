@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { SETTINGS_PAGES } from './settingsNav';
 import { hostDisplayName, PAGE_SCOPE, PAGE_TITLE, scopeLabel, SETTINGS_SCOPES, settingsRows, type SettingsRow } from './settingsScopes';
 
-const base = { isAdmin: false, desktopMode: null, runModelsAvailable: false, images: { shared: false, personal: false } } as const;
+const base = { isAdmin: false, isDesktop: false, desktopMode: null, runModelsAvailable: false, images: { shared: false, personal: false } } as const;
 
 function pages(rows: SettingsRow[]): string[] {
   return rows.flatMap((r) => (r.kind === 'page' ? [r.page] : []));
@@ -53,19 +53,26 @@ describe('the settings menu', () => {
     expect(pages(settingsRows({ ...base, isAdmin: true }).account)).not.toContain('myImages');
   });
 
-  it('files a desktop’s own server under the host, for an admin only', () => {
+  it('files a desktop’s own server under the host, for whoever sits at that desktop', () => {
     for (const mode of ['solo', 'host'] as const) {
-      expect(kinds(settingsRows({ ...base, isAdmin: true, desktopMode: mode }).host)).toContain('thisServer');
-      expect(kinds(settingsRows({ ...base, desktopMode: mode }).host)).not.toContain('thisServer');
+      expect(kinds(settingsRows({ ...base, isDesktop: true, isAdmin: true, desktopMode: mode }).host)).toContain('thisServer');
+      // A member, or an account not known because the server will not start:
+      // the machine's own server config is how that gets repaired.
+      expect(kinds(settingsRows({ ...base, isDesktop: true, desktopMode: mode }).host)).toContain('thisServer');
     }
-    expect(kinds(settingsRows({ ...base, isAdmin: true, desktopMode: 'client' }).host)).not.toContain('thisServer');
+    expect(kinds(settingsRows({ ...base, isDesktop: true, isAdmin: true, desktopMode: 'client' }).host)).not.toContain('thisServer');
+    expect(kinds(settingsRows({ ...base, isAdmin: true }).host)).not.toContain('thisServer');
   });
 
   it('files a desktop’s connection, its models and leaving under this device', () => {
-    const client = kinds(settingsRows({ ...base, desktopMode: 'client', runModelsAvailable: true }).device);
+    const client = kinds(settingsRows({ ...base, isDesktop: true, desktopMode: 'client', runModelsAvailable: true }).device);
     expect(client).toEqual(['deviceDefaults', 'appearance', 'serverAddress', 'connection', 'runModels', 'updates', 'changelog', 'detach']);
     const web = kinds(settingsRows(base).device);
     expect(web).toEqual(['deviceDefaults', 'appearance', 'serverAddress', 'updates', 'changelog']);
+  });
+
+  it('offers leaving the host on the desktop before its mode is known', () => {
+    expect(kinds(settingsRows({ ...base, isDesktop: true, desktopMode: null }).device)).toContain('detach');
   });
 });
 
