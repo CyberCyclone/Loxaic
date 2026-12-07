@@ -418,6 +418,33 @@ describe("other workspaces", () => {
       expect(await ensureInstructions(id, userId, local())).toMatchObject({ status: "found", path: "AGENTS.md", text: "linked rules\n" });
     });
 
+    describe("in a new folder", () => {
+      const fresh = (): Workspace => ({ ...local(), path: path.join(root, "2026-12-07-new00001"), newFolder: true } as Workspace);
+      const clone = (): Workspace =>
+        ({
+          ...fresh(),
+          github: { repo: "octo/real", cloneUrl: "https://github.com/octo/real.git", baseBranch: "trunk", branch: "loxaic/x" },
+        }) as Workspace;
+
+      it("asks the machine nothing before its first sandbox has made the folder", async () => {
+        const calls: string[] = [];
+        connectMachine([root], calls);
+        const id = await conversation(fresh());
+        expect(await ensureInstructions(id, userId, fresh())).toBeNull();
+        expect(await stored(id)).toBeNull();
+        expect(calls).toEqual([]);
+      });
+
+      it("reads a repository about to be cloned there from GitHub, at its base branch", async () => {
+        files["octo/real"] = { "AGENTS.md": "clone rules\n" };
+        const calls: string[] = [];
+        connectMachine([root], calls);
+        const id = await conversation(clone());
+        expect(await ensureInstructions(id, userId, clone())).toMatchObject({ status: "found", path: "AGENTS.md", text: "clone rules\n" });
+        expect(calls).toEqual([]);
+      });
+    });
+
     describe("isolated in a container", () => {
       const isolated = (): Workspace => ({ ...local(), isolation: "container" } as Workspace);
 

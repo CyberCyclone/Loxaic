@@ -116,6 +116,7 @@ The Fastify API, WebSockets, run engine, sandboxes and llama.cpp runtime. These 
 - Disconnecting hard-deletes the row, and must call `forgetEgressToken` (the egress proxy caches tokens 30 s).
 - GitHub access belongs to the conversation owner, never the sender.
 - Redact the token from every error message here, and again in `routes/github.ts`.
+- A GitHub repository on a user's own machine (a local workspace's `github`) is cloned and pushed by that machine's own git login; the token only lists repos and branches for the chooser. `GET /v1/executors/:id/repos` is the owner's only, 404 for anyone else.
 
 ### The client (`client.ts`)
 

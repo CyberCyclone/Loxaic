@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { v4 as uuid } from "uuid";
@@ -200,6 +201,119 @@ describe("cancellation on the executor path", () => {
     expect(result.exitCode).toBe(130);
     expect(calls.length).toBe(before);
     expect(existsSync(path.join(root, "ran.txt"))).toBe(false);
+  });
+});
+
+describe("a GitHub repository cloned on the machine", () => {
+  /** A bare repository with one commit on `main`, standing in for GitHub. */
+  function bareRepo(): string {
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "init.defaultBranch=main", ...args], { cwd, stdio: "pipe" });
+    const seed = path.join(root, "seed");
+    mkdirSync(seed);
+    git(seed, "init");
+    writeFileSync(path.join(seed, "README.md"), "hello\n");
+    git(seed, "add", ".");
+    git(seed, "commit", "-m", "first");
+    const bare = path.join(root, "origin.git");
+    git(root, "clone", "--bare", seed, bare);
+    return bare;
+  }
+
+  async function cloneConversation(executorId: string, dir: string, cloneUrl: string): Promise<string> {
+    const [row] = await db
+      .insert(conversations)
+      .values({
+        ownerId,
+        title: "local clone",
+        kind: "agent",
+        workspace: {
+          kind: "local",
+          executorId,
+          executorName: "Casey's laptop",
+          path: dir,
+          isolation: "direct",
+          newFolder: true,
+          github: { repo: "octo/real", cloneUrl, baseBranch: "main", branch: "loxaic/test" },
+        },
+      })
+      .returning();
+    return row.id;
+  }
+
+  it("clones into the new folder on a new branch, once, even inside a Loxaic folder kept in git", async () => {
+    const bare = bareRepo();
+    const loxaic = path.join(root, "Loxaic");
+    mkdirSync(loxaic);
+    // The Loxaic folder is itself in git: the new folder is not yet a clone of anything.
+    execFileSync("git", ["init"], { cwd: loxaic, stdio: "pipe" });
+    const clones: string[] = [];
+    const inner = inProcessExecutor("laptop-clone", ownerId, () => [loxaic]);
+    unregister = registerExecutor({
+      ...inner,
+      send(message) {
+        if (message.type === "call" && message.method === "exec") {
+          const command = (message.params as { command: string[] }).command;
+          if (command[0] === "git" && command[1] === "clone") clones.push(command.join(" "));
+        }
+        inner.send(message);
+      },
+    });
+    const dir = path.join(loxaic, "2026-12-07-abc123");
+    const convId = await cloneConversation("laptop-clone", dir, bare);
+
+    const handle = await getConversationSandbox(ownerId, convId);
+    // CRLF where git on Windows checks out with autocrlf.
+    expect(readFileSync(path.join(dir, "README.md"), "utf8")).toMatch(/^hello\r?\n$/);
+    const branch = await handle.exec(["git", "rev-parse", "--abbrev-ref", "HEAD"]);
+    expect(branch.stdout.trim()).toBe("loxaic/test");
+    expect(clones).toHaveLength(1);
+
+    // Recreated after the row was stopped: the folder is already the clone.
+    await stopAllSandboxes("executor");
+    await getConversationSandbox(ownerId, convId);
+    expect(clones).toHaveLength(1);
+  });
+
+  it("refuses a clone that was stopped part-way, rather than work in it", async () => {
+    unregister = registerExecutor(inProcessExecutor("laptop-partial", ownerId, () => [root]));
+    const dir = path.join(root, "2026-12-07-part01");
+    mkdirSync(dir);
+    // What a killed `git clone` leaves: a repository with no commit yet.
+    execFileSync("git", ["init"], { cwd: dir, stdio: "pipe" });
+    const convId = await cloneConversation("laptop-partial", dir, bareRepo());
+    await expect(getConversationSandbox(ownerId, convId)).rejects.toThrow("The clone of octo/real on Casey's laptop did not finish");
+  });
+
+  it("starts the branch a clone never got, without cloning again", async () => {
+    const bare = bareRepo();
+    const dir = path.join(root, "2026-12-07-nobr01");
+    // Cloned on the base branch; the step that starts the agent's branch failed.
+    execFileSync("git", ["clone", "--branch", "main", "--", bare, dir], { stdio: "pipe" });
+    const clones: string[] = [];
+    const inner = inProcessExecutor("laptop-nobranch", ownerId, () => [root]);
+    unregister = registerExecutor({
+      ...inner,
+      send(message) {
+        if (message.type === "call" && message.method === "exec") {
+          const command = (message.params as { command: string[] }).command;
+          if (command[0] === "git" && command[1] === "clone") clones.push(command.join(" "));
+        }
+        inner.send(message);
+      },
+    });
+    const convId = await cloneConversation("laptop-nobranch", dir, bare);
+    const handle = await getConversationSandbox(ownerId, convId);
+    expect((await handle.exec(["git", "rev-parse", "--abbrev-ref", "HEAD"])).stdout.trim()).toBe("loxaic/test");
+    expect(clones).toHaveLength(0);
+  });
+
+  it("says to sign in to GitHub on that machine when the clone fails", async () => {
+    unregister = registerExecutor(inProcessExecutor("laptop-noauth", ownerId, () => [root]));
+    const convId = await cloneConversation("laptop-noauth", path.join(root, "2026-12-07-zzz999"), path.join(root, "no-such-repo.git"));
+    await expect(getConversationSandbox(ownerId, convId)).rejects.toThrow(
+      /Could not clone octo\/real on Casey's laptop.*Sign in to GitHub on Casey's laptop \(`gh auth login`, or Git Credential Manager\)/s,
+    );
   });
 });
 

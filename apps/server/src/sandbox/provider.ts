@@ -219,6 +219,8 @@ export interface CreateSandboxConfig {
     isolation: "direct" | "container";
     /** Make `path` (one new folder) before using it. */
     makeDir?: boolean;
+    /** Then clone this into it, unless it already holds a clone. */
+    clone?: { repo: string; url: string; baseBranch: string; branch: string };
     /** The conversation owner — the machine must be registered by them,
      * whoever's tool call is creating the sandbox. */
     ownerId: string;

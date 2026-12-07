@@ -14,7 +14,7 @@
 import { randomInt } from "node:crypto";
 import { db, eq } from "@loxaic/db";
 import { conversations } from "@loxaic/db/schema";
-import type { Workspace, WorkspaceImage } from "@loxaic/types";
+import type { LocalGithub, Workspace, WorkspaceImage } from "@loxaic/types";
 import type { SandboxMode } from "../sandbox/provider.ts";
 import { getConnection } from "../github/connection.ts";
 import { getOwnerToken, GithubTokenUnreadableError } from "../github/connection.ts";
@@ -23,6 +23,8 @@ import { describeGithubPermissionFailure } from "../github/permissions.ts";
 import { getExecutor, type ExecutorInfo } from "../executor/registry.ts";
 import { isDrivePath, toWirePath } from "../executor/paths.ts";
 import { NO_SHELL_MESSAGE } from "../executor/shell.ts";
+import { listLocalRepos } from "../executor/local-repos.ts";
+import { sameRepo } from "../executor/origin.ts";
 
 export class WorkspaceError extends Error {
   constructor(message: string) {
@@ -130,6 +132,46 @@ function localFolder(
     );
   }
   return { path, newFolder: false };
+}
+
+/**
+ * A GitHub repository in a local workspace's folder.
+ *
+ * - In a new folder: cloned there when the sandbox is created. Checked here
+ *   exactly as a server-side GitHub workspace is (the repository, its base
+ *   branch, the token's read access), so a mistake is a 400 now rather than a
+ *   failed first tool call.
+ * - In a folder that is already there (`reused`): only if the machine itself
+ *   says that folder is a clone of that repository, asked now; a client
+ *   claiming so is not enough. Used as it is: no checkout, no reset.
+ */
+async function localGithub(
+  raw: unknown,
+  folder: { path: string; newFolder: boolean },
+  executor: ExecutorInfo,
+  ctx: { userId: string; sessionId?: string },
+): Promise<LocalGithub> {
+  const input = (raw ?? {}) as Record<string, unknown>;
+  if (typeof input.repo !== "string" || !isRepoSlug(input.repo)) throw new WorkspaceError("workspace.github.repo must be owner/name");
+  if (folder.newFolder) {
+    const gh = await parseWorkspaceInput({ kind: "github", repo: input.repo, baseBranch: input.baseBranch, branch: input.branch }, ctx);
+    if (gh.kind !== "github") throw new WorkspaceError("workspace.github could not be checked");
+    return { repo: gh.repo, cloneUrl: gh.cloneUrl, baseBranch: gh.baseBranch, branch: gh.branch };
+  }
+  let repos;
+  try {
+    repos = await listLocalRepos(executor.executorId);
+  } catch {
+    // Asked and not answered: not the same as "no such clone".
+    throw new WorkspaceError(`Couldn't ask ${executor.name} which clones are in its Loxaic folder — try again.`);
+  }
+  const match = repos?.find((r) => samePath(r.path, folder.path) && r.repo !== null && sameRepo(r.repo, input.repo as string));
+  if (!match?.repo) {
+    throw new WorkspaceError(`That folder is not a clone of ${input.repo} in that machine's Loxaic folder`);
+  }
+  // The canonical address, not the clone's own origin: that is stored and
+  // broadcast with the conversation, and an origin can carry a token.
+  return { repo: match.repo, cloneUrl: `https://github.com/${match.repo}.git`, reused: true };
 }
 
 function samePath(a: string, b: string): boolean {
@@ -267,6 +309,13 @@ export async function parseWorkspaceInput(raw: unknown, ctx: { userId: string; s
       );
     }
     const folder = localFolder(executor, path, input.newFolder === true, ctx.sessionId);
+    const wantsGithub = input.github !== undefined && input.github !== null;
+    // The clone and every git command after it use the machine's own GitHub
+    // login, which a container on it does not have.
+    if (wantsGithub && isolation === "container") {
+      throw new WorkspaceError("A GitHub repository on a machine runs directly there, with its own GitHub login — choose Direct.");
+    }
+    const github = wantsGithub ? await localGithub(input.github, folder, executor, ctx) : undefined;
     // `executorName` comes from the live executor, never the client: it
     // goes into the system prompt, and a client naming the machine could
     // put anything there.
@@ -277,6 +326,7 @@ export async function parseWorkspaceInput(raw: unknown, ctx: { userId: string; s
       path: folder.path,
       isolation,
       ...(folder.newFolder ? { newFolder: true as const } : {}),
+      ...(github ? { github } : {}),
     };
   }
 
@@ -426,18 +476,23 @@ export function describeWorkspace(workspace: Workspace, mode: SandboxMode): stri
         "or deleting anything is theirs to do." +
         image
       );
-    case "local":
-      return workspace.isolation === "container"
-        ? (
-            `on the user's own machine (${workspace.executorName}), inside an isolated container ` +
+    case "local": {
+      const where =
+        workspace.isolation === "container"
+          ? `on the user's own machine (${workspace.executorName}), inside an isolated container ` +
             `with their directory ${workspace.path} mounted at /home/loxaic/repo (your working ` +
             "directory; relative paths resolve there). Changes to that directory are real and " +
             "immediate; nothing else on their machine is visible to you."
-          )
-        : (
-            `directly on the user's own machine (${workspace.executorName}), in their directory ` +
-            `${workspace.path}, with no sandbox. Every change you make is immediate and real.`
-          );
+          : `directly on the user's own machine (${workspace.executorName}), in their directory ` +
+            `${workspace.path}, with no sandbox. Every change you make is immediate and real.`;
+      if (!workspace.github) return where;
+      const { repo, reused, branch, baseBranch } = workspace.github;
+      return reused
+        ? `${where} It is the user's own existing clone of ${repo}, on whatever branch they left it, possibly with ` +
+            "uncommitted changes of theirs: leave those alone unless asked. git uses that machine's own GitHub login."
+        : `${where} It is a fresh clone of ${repo}, on a new branch ${branch ?? ""} made from ${baseBranch ?? "its default branch"}. ` +
+            "git uses that machine's own GitHub login.";
+    }
   }
 }
 

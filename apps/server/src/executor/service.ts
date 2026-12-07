@@ -39,6 +39,7 @@ import { SandboxGoneError } from "../sandbox/errors.ts";
 import { attachLocalContainer, ContainerRefError, createLocalContainer, isContainerRef } from "./container.ts";
 import type { ExecOptions, FileNode, SandboxHandle } from "../sandbox/provider.ts";
 import { globFiles, grepFiles, readLines } from "./files.ts";
+import { listRepos } from "./repos.ts";
 import { toWirePath } from "./paths.ts";
 import type { Shell } from "./shell.ts";
 import type {
@@ -322,6 +323,14 @@ export function createExecutorService(opts: ExecutorServiceOptions): ExecutorSer
           const offset = Number.isInteger(obj.offset) && obj.offset > 0 ? obj.offset : 1;
           const limit = Number.isInteger(obj.limit) && obj.limit > 0 ? obj.limit : 2000;
           return readLines(file, offset, limit, signal ? { signal } : {});
+        }
+
+        // The clones directly inside an approved folder, for the chooser's
+        // "this repository is already on that machine" (repos.ts).
+        case "listRepos": {
+          const { ref, confined } = await handleFor(params, method);
+          if (!confined) throw new ExecutorRequestError("listRepos: not for a container workspace");
+          return listRepos(ref, wire);
         }
 
         case "grep":

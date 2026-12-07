@@ -43,7 +43,7 @@ import { getFileText } from "../github/client.ts";
 import { getOwnerToken } from "../github/connection.ts";
 import { callExecutor, ExecutorOfflineError } from "../executor/registry.ts";
 import { collectImports, importsEnabledFor, type ReadInstructionFile } from "./instruction-imports.ts";
-import { attachActiveSandbox } from "./sandbox-manager.ts";
+import { attachActiveSandbox, hasHadSandbox } from "./sandbox-manager.ts";
 
 /**
  * Looked for in each directory in this order; the first that exists is the
@@ -707,10 +707,21 @@ async function lookupRoot(
   | undefined
   | typeof NOT_YET
 > {
-  if (workspace.kind === "github") {
+  // A repository cloned into a new folder on the user's machine: until its
+  // sandbox has made the folder and cloned, read it as a server-side GitHub
+  // workspace is read, from GitHub at its base branch.
+  const fromGithub =
+    workspace.kind === "github"
+      ? { repo: workspace.repo, baseBranch: workspace.baseBranch }
+      : workspace.newFolder && workspace.github && !workspace.github.reused && workspace.github.baseBranch
+        ? (await hasHadSandbox(convId))
+          ? null
+          : { repo: workspace.github.repo, baseBranch: workspace.github.baseBranch }
+        : null;
+  if (fromGithub) {
     const token = await getOwnerToken(ownerId);
     if (!token) return undefined;
-    const [owner, repo] = workspace.repo.split("/");
+    const [owner, repo] = fromGithub.repo.split("/");
     // All at once — a repository with none of them would otherwise spend five
     // round trips finding that out — but settled one by one: the answer is
     // the first in order that exists, and a failure only matters when it is
@@ -719,7 +730,7 @@ async function lookupRoot(
     // deadline inside getFileText.
     const settled = await Promise.allSettled(
       ROOT_INSTRUCTION_FILES.map((file) =>
-        getFileText(token, owner, repo, file, workspace.baseBranch, MAX_INSTRUCTIONS_SOURCE_BYTES, signal),
+        getFileText(token, owner, repo, file, fromGithub.baseBranch, MAX_INSTRUCTIONS_SOURCE_BYTES, signal),
       ),
     );
     let hitAt = -1;
@@ -737,7 +748,7 @@ async function lookupRoot(
     const imports = await collectImports(
       path,
       hit.text,
-      (rel, max) => getFileText(token, owner, repo, rel, workspace.baseBranch, max, signal),
+      (rel, max) => getFileText(token, owner, repo, rel, fromGithub.baseBranch, max, signal),
       MAX_INSTRUCTIONS_SOURCE_BYTES - hit.bytes,
     );
     return { path, ...hit, imports };
@@ -752,7 +763,8 @@ async function lookupRoot(
  * starting something.
  *
  * - **A direct local folder**: on the user's machine, through the executor,
- *   with the folder itself as the ref. The executor accepts any approved
+ *   with the folder itself as the ref. A `newFolder` one only once it has
+ *   had a sandbox: the folder does not exist before the first one makes it. The executor accepts any approved
  *   directory as one and re-checks it by realpath, so no sandbox needs to
  *   exist yet. A direct workspace already runs the agent's commands as the
  *   user, so this reaches nothing it could not.
@@ -772,7 +784,10 @@ export async function workspaceExec(
   convId: string,
   signal?: AbortSignal,
 ): Promise<Exec | null> {
-  if (workspace.kind === "local" && workspace.isolation !== "container") return executorExec(workspace, signal);
+  if (workspace.kind === "local" && workspace.isolation !== "container") {
+    if (workspace.newFolder && !(await hasHadSandbox(convId))) return null;
+    return executorExec(workspace, signal);
+  }
   const handle = await attachActiveSandbox(convId);
   if (!handle) return null;
   return (command) => handle.exec(command, { ...(signal ? { signal } : {}), timeoutMs: STEP_EXEC_TIMEOUT_MS });

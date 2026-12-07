@@ -2571,12 +2571,26 @@ export interface ExecutorView {
   platform: string;
   /** `shell`: false on a Windows machine without Git for Windows, which
    * cannot run commands directly. Absent from an older executor (read as true). */
-  capabilities: { direct: boolean; container: boolean; shell?: boolean; makeDir?: boolean };
+  capabilities: { direct: boolean; container: boolean; shell?: boolean; makeDir?: boolean; repos?: boolean };
   roots: string[];
   /** The machine's own Loxaic folder: where work started from another device
    * goes, and where a new folder can be made. Null when it has none. */
   defaultRoot?: string | null;
   connectedAt: string;
+}
+
+/** A git clone already in one of the caller's machines' Loxaic folder. */
+export interface DeviceRepo {
+  path: string;
+  /** `owner/name`, or null when its origin is not on GitHub. */
+  repo: string | null;
+  origin: string | null;
+  branch: string | null;
+}
+
+/** The clones in that machine's Loxaic folder; empty when it has none, or cannot say. */
+export async function getExecutorRepos(executorId: string): Promise<DeviceRepo[]> {
+  return (await authedFetch(`/v1/executors/${encodeURIComponent(executorId)}/repos`)).json() as Promise<DeviceRepo[]>;
 }
 
 export async function getExecutors(): Promise<ExecutorView[]> {

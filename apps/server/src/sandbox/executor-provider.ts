@@ -202,6 +202,63 @@ function makeHandle(executorId: string, ref: string): SandboxHandle {
   };
 }
 
+/** How long a clone on the user's machine may take: a big repository over a
+ * home connection. */
+const CLONE_TIMEOUT_MS = 10 * 60_000;
+
+/**
+ * Clones a GitHub repository into a new folder on the user's machine, through
+ * that machine's own git login (Git Credential Manager, `gh auth`): the Loxaic
+ * GitHub token stays on the server, as everywhere a local workspace is
+ * concerned. Skipped when the folder already holds a clone (a sandbox
+ * recreated after a reap), so it is never cloned twice over itself.
+ */
+async function cloneOnMachine(
+  handle: SandboxHandle,
+  clone: { repo: string; url: string; baseBranch: string; branch: string },
+  machine: string,
+): Promise<void> {
+  const git = (args: string[]) => handle.exec(["git", ...args], { workdir: handle.workdir, timeoutMs: 15_000 });
+  // The folder's own clone, not one it merely sits inside: an empty prefix is
+  // the top of a work tree, and a Loxaic folder kept in git is not this repo.
+  const already = await git(["rev-parse", "--show-prefix"]);
+  if (already.exitCode === 0 && already.stdout.trim() === "") {
+    // A clone that was stopped part-way (the timeout kills it) leaves a .git
+    // with no commit: not a clone to work in, and not one to clone over.
+    if ((await git(["rev-parse", "--verify", "-q", "HEAD"])).exitCode !== 0) {
+      throw new Error(
+        `The clone of ${clone.repo} on ${machine} did not finish. Delete its folder there (${handle.workdir}) and start a new conversation.`,
+      );
+    }
+    // Cloned, but its branch never started (that step failed last time):
+    // start it now. Present is done; whatever branch it is on stays.
+    if ((await git(["rev-parse", "--verify", "-q", `refs/heads/${clone.branch}`])).exitCode !== 0) {
+      await startBranch(handle, clone, machine);
+    }
+    return;
+  }
+  const cloned = await handle.exec(["git", "clone", "--branch", clone.baseBranch, "--", clone.url, "."], {
+    workdir: handle.workdir,
+    timeoutMs: CLONE_TIMEOUT_MS,
+    // Never wait on a username prompt: there is no terminal, and the person
+    // may be on another device. Not signed in fails now, with what to do.
+    env: { GIT_TERMINAL_PROMPT: "0" },
+  });
+  if (cloned.exitCode !== 0) {
+    const why = (cloned.stderr || cloned.stdout).trim().split("\n").slice(-3).join(" ");
+    const signIn = `Sign in to GitHub on ${machine} (\`gh auth login\`, or Git Credential Manager), then try again.`;
+    throw new Error(`Could not clone ${clone.repo} on ${machine}${why ? `: ${why}` : ""}. ${signIn}`);
+  }
+  await startBranch(handle, clone, machine);
+}
+
+async function startBranch(handle: SandboxHandle, clone: { repo: string; branch: string }, machine: string): Promise<void> {
+  const branched = await handle.exec(["git", "checkout", "-b", clone.branch], { workdir: handle.workdir, timeoutMs: 30_000 });
+  if (branched.exitCode !== 0) {
+    throw new Error(`Cloned ${clone.repo} on ${machine}, but could not start branch ${clone.branch}: ${branched.stderr.trim()}`);
+  }
+}
+
 let provider: SandboxProvider | null = null;
 
 export function getExecutorProvider(): SandboxProvider {
@@ -239,7 +296,9 @@ export function getExecutorProvider(): SandboxProvider {
         // over a check that takes milliseconds.
         local.isolation === "container" ? { timeoutMs: CREATE_TIMEOUT_MS } : {},
       );
-      return makeHandle(local.executorId, ref);
+      const handle = makeHandle(local.executorId, ref);
+      if (local.clone) await cloneOnMachine(handle, local.clone, executor.name);
+      return handle;
     },
 
     // Does not verify — the interface says so — but does refuse an offline

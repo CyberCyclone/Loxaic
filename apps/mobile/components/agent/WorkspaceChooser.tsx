@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShell } from '@/components/shell/AppShell';
+import { getExecutorRepos, type DeviceRepo } from '@loxaic/api-client';
+import { copiesOf, deviceRepoWorkspace, initialTarget, type RepoTarget } from '@/lib/deviceRepo';
 import { Check, Server, Laptop, Monitor, FolderGit2, FolderOpen, FolderPlus, ShieldOff, Container, Layers, X } from 'lucide-react-native';
 import {
   Modal,
@@ -99,6 +101,11 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
   const [localPath, setLocalPath] = useState<string | null>(value.kind === 'local' ? value.path : null);
   // A new folder made in the machine's Loxaic folder (named by the server).
   const [newFolder, setNewFolder] = useState(value.kind === 'local' && value.newFolder === true);
+  // A GitHub repository on that machine, and where it goes: 'new' for a new
+  // clone, or the folder of a clone already there.
+  const [deviceRepo, setDeviceRepo] = useState(value.kind === 'local' && value.github !== undefined);
+  const [copies, setCopies] = useState<DeviceRepo[] | null>(null);
+  const [repoTarget, setRepoTarget] = useState<RepoTarget | null>(null);
   const [isolation, setIsolation] = useState<'direct' | 'container'>(value.kind === 'local' ? value.isolation : 'direct');
   const [picking, setPicking] = useState(false);
   const [pickError, setPickError] = useState<string | null>(null);
@@ -147,6 +154,12 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
     setWhere(value.kind === 'local' ? 'local' : 'remote');
     setSource(value.kind === 'github' ? 'github' : 'scratch');
     setNewFolder(value.kind === 'local' && value.newFolder === true);
+    // A repository on a machine stays chosen as a repository, and is asked
+    // for again like a remote one: confirming without it would quietly turn
+    // the clone into an empty folder.
+    setDeviceRepo(value.kind === 'local' && value.github !== undefined);
+    setCopies(null);
+    setRepoTarget(null);
     setImageId(value.kind !== 'local' ? (value.image?.id ?? null) : null);
     getCluster()
       .then((c) => { setHostName(c?.hosts.find((h) => h.self)?.name ?? null); })
@@ -189,13 +202,37 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
 
   // Repos load once the GitHub source is chosen and a connection exists.
   useEffect(() => {
-    if (!open || where !== 'remote' || source !== 'github' || !connected) return;
+    const wantsRepos = (where === 'remote' && source === 'github') || (where === 'local' && deviceRepo);
+    if (!open || !wantsRepos || !connected) return;
     setReposLoading(true);
     getGithubRepos()
       .then(setRepos)
       .catch(() => { setRepos([]); })
       .finally(() => { setReposLoading(false); });
-  }, [open, where, source, connected]);
+  }, [open, where, source, connected, deviceRepo]);
+
+  // A repository chosen for one of the person's machines: is it already there?
+  // Asked of the machine; until it answers, nothing can be confirmed.
+  useEffect(() => {
+    if (where !== 'local' || !deviceRepo || !repo || !executorId) return;
+    let current = true;
+    setCopies(null);
+    setRepoTarget(null);
+    getExecutorRepos(executorId)
+      .then((list) => {
+        if (!current) return;
+        const same = copiesOf(list, repo.full_name);
+        setCopies(same);
+        setRepoTarget(initialTarget(same));
+      })
+      .catch(() => {
+        if (!current) return;
+        // Could not ask: a new clone is still possible.
+        setCopies([]);
+        setRepoTarget('new');
+      });
+    return () => { current = false; };
+  }, [where, deviceRepo, repo, executorId]);
 
   // Branches follow the chosen repo; the base defaults to the repo's default.
   useEffect(() => {
@@ -230,6 +267,7 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
     setExecutorId(mine?.id ?? null);
     setLocalPath(null);
     setNewFolder(false);
+    setDeviceRepo(false);
     // A choice made against one machine must not survive onto another that
     // cannot honour it.
     if (!mine?.capabilities.container) setIsolation('direct');
@@ -325,14 +363,29 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
   const imageLabel = options.find((o) => o.id === chosenImage)?.label ?? '';
   const showImages = options.length > 1 || imageChoices === null;
 
+  const deviceRepoChoice =
+    where === 'local' && deviceRepo && selectedExecutor && repo && repoTarget
+      ? deviceRepoWorkspace({
+          executor: { id: selectedExecutor.id, name: selectedExecutor.name, defaultRoot: selectedExecutor.defaultRoot ?? null },
+          isolation,
+          repo: repo.full_name,
+          target: repoTarget,
+          baseBranch,
+          branch: branchName,
+        })
+      : null;
   const canConfirm =
     where === 'local'
-      ? selectedExecutor !== null && localPath !== null && !(noShell && isolation === 'direct')
+      ? selectedExecutor !== null &&
+        !(noShell && isolation === 'direct') &&
+        (deviceRepo ? deviceRepoChoice !== null : localPath !== null)
       : images.ready && (source === 'scratch' || (repo !== null && baseBranch !== '' && branchName.trim() !== ''));
 
   const confirm = () => {
     if (where === 'local') {
-      if (selectedExecutor && localPath) {
+      if (deviceRepo) {
+        if (deviceRepoChoice) onChange(deviceRepoChoice);
+      } else if (selectedExecutor && localPath) {
         onChange({
           kind: 'local',
           executorId: selectedExecutor.id,
@@ -425,6 +478,7 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
                         aria-selected={newFolder}
                         onPress={() => {
                           setNewFolder(true);
+                          setDeviceRepo(false);
                           setLocalPath(selectedExecutor.defaultRoot ?? null);
                         }}
                         className={`flex-row items-center justify-between rounded-md border px-3 py-2 ${
@@ -440,6 +494,33 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
                           </Text>
                         </VStack>
                         {newFolder && <Icon as={Check} size="sm" className="text-primary" />}
+                      </Pressable>
+                    )}
+                    {canMakeFolder && selectedExecutor.capabilities.repos === true && (
+                      <Pressable
+                        testID="agent.workspace.deviceRepo"
+                        aria-selected={deviceRepo}
+                        onPress={() => {
+                          setDeviceRepo(true);
+                          setNewFolder(false);
+                          setLocalPath(null);
+                          // It runs with that machine's own GitHub login,
+                          // which a container there does not have.
+                          setIsolation('direct');
+                        }}
+                        className={`flex-row items-center justify-between rounded-md border px-3 py-2 ${
+                          deviceRepo ? 'border-primary bg-primary/10' : 'border-border bg-card'
+                        }`}
+                      >
+                        <VStack className="min-w-0 flex-1">
+                          <Text size="sm" className="text-foreground">
+                            A GitHub repository
+                          </Text>
+                          <Text size="xs" className="text-muted-foreground">
+                            {connected === false ? 'Connect GitHub in Settings first.' : "In that machine's Loxaic folder, with its own git login."}
+                          </Text>
+                        </VStack>
+                        {deviceRepo && <Icon as={Check} size="sm" className="text-primary" />}
                       </Pressable>
                     )}
                     {offeredRoots.length === 0 && !isThisMachine && !canMakeFolder && (
@@ -459,6 +540,7 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
                         testID={`agent.workspace.root.${encodeURIComponent(root)}`}
                         onPress={() => {
                           setNewFolder(false);
+                          setDeviceRepo(false);
                           setLocalPath(root);
                         }}
                         className={`flex-row items-center justify-between rounded-md border px-3 py-2 ${
@@ -532,12 +614,14 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
                     icon={Container}
                     title="Container"
                     detail={
-                      selectedExecutor?.capabilities.container
-                        ? 'The folder is mounted into a container on that machine. The agent sees it and nothing else of the filesystem.'
-                        : 'Needs Docker or Podman running on that machine.'
+                      deviceRepo
+                        ? "Not for a GitHub repository: it runs with that machine's own GitHub login, which a container there doesn't have."
+                        : selectedExecutor?.capabilities.container
+                          ? 'The folder is mounted into a container on that machine. The agent sees it and nothing else of the filesystem.'
+                          : 'Needs Docker or Podman running on that machine.'
                     }
                     selected={isolation === 'container'}
-                    disabled={!selectedExecutor?.capabilities.container}
+                    disabled={deviceRepo || !selectedExecutor?.capabilities.container}
                     onPress={() => { setIsolation('container'); }}
                   />
                 </VStack>
@@ -588,7 +672,7 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
               </VStack>
             )}
 
-            {where === 'remote' && source === 'github' && connected && (
+            {((where === 'remote' && source === 'github') || (where === 'local' && deviceRepo)) && connected && (
               <VStack space="sm">
                 <Text size="xs" className="text-muted-foreground">
                   Repository
@@ -636,7 +720,54 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
                   </VStack>
                 )}
 
-                {repo && (
+                {repo && where === 'local' && copies === null && (
+                  <Box className="items-center py-2">
+                    <Spinner />
+                  </Box>
+                )}
+                {repo && where === 'local' && copies !== null && copies.length > 0 && (
+                  <VStack testID="agent.workspace.repoExisting" space="xs">
+                    <Text size="xs" className="text-muted-foreground">
+                      {`${repo.full_name} is already on ${selectedExecutor?.name ?? 'that machine'}.`}
+                    </Text>
+                    {copies.map((c) => (
+                      <Pressable
+                        key={c.path}
+                        testID={`agent.workspace.repoExisting.${encodeURIComponent(c.path)}`}
+                        aria-selected={isExisting(repoTarget, c.path)}
+                        onPress={() => { setRepoTarget({ existing: c.path }); }}
+                        className={`rounded-md border px-3 py-2 ${isExisting(repoTarget, c.path) ? 'border-primary bg-primary/10' : 'border-border bg-card'}`}
+                      >
+                        <Text size="sm" className="text-foreground">
+                          Work in the existing folder
+                        </Text>
+                        <Text
+                          testID={`agent.workspace.repoExisting.detail.${encodeURIComponent(c.path)}`}
+                          size="xs"
+                          className="text-muted-foreground"
+                          numberOfLines={1}
+                        >
+                          {`${folderLabel(c.path)}${c.branch ? ` · on ${c.branch}` : ''}`}
+                        </Text>
+                      </Pressable>
+                    ))}
+                    <Pressable
+                      testID="agent.workspace.repoNew"
+                      aria-selected={repoTarget === 'new'}
+                      onPress={() => { setRepoTarget('new'); }}
+                      className={`rounded-md border px-3 py-2 ${repoTarget === 'new' ? 'border-primary bg-primary/10' : 'border-border bg-card'}`}
+                    >
+                      <Text size="sm" className="text-foreground">
+                        Clone into a new folder
+                      </Text>
+                      <Text size="xs" className="text-muted-foreground">
+                        A fresh copy on a new branch, beside the one that is there.
+                      </Text>
+                    </Pressable>
+                  </VStack>
+                )}
+
+                {repo && (where === 'remote' || repoTarget === 'new') && (
                   <VStack space="sm">
                     <Text size="xs" className="text-muted-foreground">
                       Start from branch
@@ -759,4 +890,14 @@ function OptionRow({
       {selected && !disabled && <Icon as={Check} size="sm" className="text-primary" />}
     </Pressable>
   );
+}
+
+function isExisting(target: RepoTarget | null, path: string): boolean {
+  return target !== null && target !== 'new' && target.existing === path;
+}
+
+/** The last part of a folder's path, either separator. */
+function folderLabel(p: string): string {
+  const parts = p.split(/[\\/]/).filter(Boolean);
+  return parts.at(-1) ?? p;
 }
