@@ -97,6 +97,8 @@ describe("GET /v1/prefs", () => {
       locationSharing: "ask",
       bashGrantRetired: false,
       shareTimeZone: true,
+      planAcceptMode: null,
+      defaultThinkingLevel: null,
     });
   });
 
@@ -377,5 +379,39 @@ describe("command rules and the retired bash grant", () => {
     expect((await patch({ bashGrantNoticeSeen: false })).statusCode).toBe(400);
     const seen = await patch({ bashGrantNoticeSeen: true });
     expect(seen.json<{ bashGrantRetired: boolean }>().bashGrantRetired).toBe(false);
+  });
+});
+
+describe("defaults for new conversations", () => {
+  const patch = (payload: object) => app.inject({ method: "PATCH", url: "/v1/prefs", payload });
+
+  it("starts unchosen: null, not absent, so a client shows the control", async () => {
+    await db.delete(userPrefs).where(eq(userPrefs.userId, userId));
+    const res = await app.inject({ method: "GET", url: "/v1/prefs" });
+    expect(res.json()).toMatchObject({ planAcceptMode: null, defaultThinkingLevel: null });
+  });
+
+  it("keeps what is chosen, and goes back to unchosen on null", async () => {
+    expect((await patch({ planAcceptMode: "auto", defaultThinkingLevel: "High" })).json()).toMatchObject({
+      planAcceptMode: "auto",
+      defaultThinkingLevel: "High",
+    });
+    // Partial: one field changing leaves the other.
+    expect((await patch({ planAcceptMode: null })).json()).toMatchObject({ planAcceptMode: null, defaultThinkingLevel: "High" });
+  });
+
+  it("refuses a mode a plan cannot be accepted into, and a level that does not exist", async () => {
+    await patch({ planAcceptMode: "manual", defaultThinkingLevel: "Low" });
+    for (const payload of [{ planAcceptMode: "planning" }, { planAcceptMode: 1 }, { defaultThinkingLevel: "medium" }, { defaultThinkingLevel: "Max" }]) {
+      expect((await patch(payload)).statusCode, JSON.stringify(payload)).toBe(400);
+    }
+    const row = await db.query.userPrefs.findFirst({ where: eq(userPrefs.userId, userId) });
+    expect(row).toMatchObject({ planAcceptMode: "manual", defaultThinkingLevel: "Low" });
+  });
+
+  it("reads a stored value it no longer accepts as unchosen", async () => {
+    await db.update(userPrefs).set({ planAcceptMode: "planning", defaultThinkingLevel: "Extreme" }).where(eq(userPrefs.userId, userId));
+    const res = await app.inject({ method: "GET", url: "/v1/prefs" });
+    expect(res.json()).toMatchObject({ planAcceptMode: null, defaultThinkingLevel: null });
   });
 });

@@ -18,6 +18,9 @@ import {
   LOCATION_SHARING_VALUES,
   isLocationSharing,
   type LocationSharing,
+  isThinkingLevel,
+  THINKING_LEVELS,
+  type ThinkingLevel,
 } from "@loxaic/types";
 import { assertModelResolvable } from "../inference/providers.ts";
 import { authenticate } from "../auth/middleware";
@@ -45,6 +48,13 @@ import {
   loadCommandRules,
 } from "../permissions/store.ts";
 
+/** What accepting a plan runs it in. Not `planning`: a plan accepted into
+ * planning would only plan again. */
+type PlanAcceptMode = "manual" | "auto";
+function isPlanAcceptMode(v: unknown): v is PlanAcceptMode {
+  return v === "manual" || v === "auto";
+}
+
 /** What the API exposes. Builtin tools only for the allowlist; MCP tools have
  * their own per-server toolPolicies allowlist (PATCH /v1/mcp/servers/:id). */
 function toApi(row: {
@@ -61,6 +71,8 @@ function toApi(row: {
   subagentModel?: string | null;
   bashGrantRetiredAt?: Date | null;
   shareTimeZone?: boolean;
+  planAcceptMode?: string | null;
+  defaultThinkingLevel?: string | null;
 }) {
   // Not `bash`: its grants are command rules (GET /v1/prefs/command-rules).
   const allowlist = Array.isArray(row.toolAllowlist) ? row.toolAllowlist.filter(isAllowlistableTool) : [];
@@ -98,6 +110,11 @@ function toApi(row: {
     subagentModel: row.subagentModel ?? null,
     // Whether messages carry this person's time zone (streams/runs/local-time.ts).
     shareTimeZone: row.shareTimeZone ?? true,
+    // Defaults for new conversations, the same on every device. Null (not
+    // absent) when never chosen: an absent key reads as an older server, and
+    // the client hides the control. A stored value no longer valid reads null.
+    planAcceptMode: isPlanAcceptMode(row.planAcceptMode) ? row.planAcceptMode : null,
+    defaultThinkingLevel: isThinkingLevel(row.defaultThinkingLevel) ? row.defaultThinkingLevel : null,
     // What "server default" currently means, so the settings screen can label
     // that choice with a real value — and show the built-in reviewer
     // instructions to start editing from. Read-only and live: the operator's
@@ -163,6 +180,8 @@ export function prefsRoutes(app: FastifyInstance) {
       subagentModel?: unknown;
       bashGrantNoticeSeen?: unknown;
       shareTimeZone?: unknown;
+      planAcceptMode?: unknown;
+      defaultThinkingLevel?: unknown;
     };
 
     // Named rather than ignored: silently dropping it would leave a client
@@ -206,6 +225,8 @@ export function prefsRoutes(app: FastifyInstance) {
       bashGrantRetiredAt?: null;
       shareTimeZone?: boolean;
       timeZone?: null;
+      planAcceptMode?: PlanAcceptMode | null;
+      defaultThinkingLevel?: ThinkingLevel | null;
     } = {};
     if (body.toolAllowlist !== undefined) {
       if (!Array.isArray(body.toolAllowlist)) {
@@ -259,6 +280,20 @@ export function prefsRoutes(app: FastifyInstance) {
       // Turning it off forgets the zone kept for routines as well: otherwise
       // a routine would go on dating its messages in it.
       if (!body.shareTimeZone) patch.timeZone = null;
+    }
+    if (body.planAcceptMode !== undefined) {
+      if (body.planAcceptMode !== null && !isPlanAcceptMode(body.planAcceptMode)) {
+        reply.code(400);
+        return { error: "planAcceptMode must be 'manual', 'auto' or null" };
+      }
+      patch.planAcceptMode = body.planAcceptMode;
+    }
+    if (body.defaultThinkingLevel !== undefined) {
+      if (body.defaultThinkingLevel !== null && !isThinkingLevel(body.defaultThinkingLevel)) {
+        reply.code(400);
+        return { error: `defaultThinkingLevel must be one of ${THINKING_LEVELS.join(", ")}, or null` };
+      }
+      patch.defaultThinkingLevel = body.defaultThinkingLevel;
     }
     if (body.progressReview !== undefined) {
       if (typeof body.progressReview !== "boolean") {

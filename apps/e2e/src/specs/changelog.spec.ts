@@ -75,7 +75,7 @@ const sections = changelog
 
 async function openChangelog(): Promise<void> {
   await openSettings();
-  await waitForVisible('settings.name');
+  await waitForVisible('settings.section.account');
   await scrollTo('settings.nav.changelog');
   await tap('settings.nav.changelog');
   // Over the settings panel, which stays underneath: the panel is a view in

@@ -41,11 +41,10 @@ describe('changing the server endpoint', () => {
     await shot('settings-endpoint-in-use');
   });
 
-  it('saves everything else without asking', async () => {
-    // Only the endpoint is confirmed. A name change must not inherit a modal
-    // that has nothing to do with it.
-    await typeInto('settings.name', 'Renamed Without Fuss');
-    await tap('settings.save');
+  it('offers no Save until the address changes', async () => {
+    // Everything else in the menu saves as it is changed; only the address,
+    // which can cut this device off, waits for Save and its confirmation.
+    expect(await isVisible('settings.save')).toBe(false);
     expect(await isVisible('settings.endpoint.confirm.dialog')).toBe(false);
   });
 

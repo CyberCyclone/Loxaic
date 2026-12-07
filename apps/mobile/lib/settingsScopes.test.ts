@@ -26,6 +26,8 @@ describe('the settings menu', () => {
     expect(PAGE_SCOPE.sandboxes).toBe('account');
     expect(PAGE_SCOPE.devices).toBe('account');
     expect(PAGE_SCOPE.allDevices).toBe('host');
+    // Moved off the device: the same on every device you sign in on.
+    expect(PAGE_SCOPE.defaults).toBe('account');
   });
 
   it('puts every row a page opens under that page’s own scope', () => {
@@ -63,9 +65,9 @@ describe('the settings menu', () => {
 
   it('files a desktop’s connection, its models and leaving under this device', () => {
     const client = kinds(settingsRows({ ...base, desktopMode: 'client', runModelsAvailable: true }).device);
-    expect(client).toEqual(['deviceDefaults', 'appearance', 'serverAddress', 'connection', 'runModels', 'updates', 'changelog', 'detach']);
+    expect(client).toEqual(['appearance', 'serverAddress', 'connection', 'runModels', 'updates', 'changelog', 'detach']);
     const web = kinds(settingsRows(base).device);
-    expect(web).toEqual(['deviceDefaults', 'appearance', 'serverAddress', 'updates', 'changelog']);
+    expect(web).toEqual(['appearance', 'serverAddress', 'updates', 'changelog']);
   });
 });
 

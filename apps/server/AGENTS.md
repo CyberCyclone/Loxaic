@@ -54,6 +54,7 @@ The Fastify API, WebSockets, run engine, sandboxes and llama.cpp runtime. These 
 
 - Refuse server-owned or removed keys by name (`recentModels`, `autoCompact`) rather than ignoring them, so a client cannot believe it changed them.
 - Silently drop `"bash"` from `toolAllowlist` (older clients send it back); bash grants are command rules.
+- `user.name` is written only by `PATCH /v1/account` (trimmed, refused rather than cleaned); per-user preferences live in `user_prefs`, never in a device's storage.
 
 ### Conversations
 

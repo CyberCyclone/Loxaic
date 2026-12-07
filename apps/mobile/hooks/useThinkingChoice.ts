@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ModelInfo, ThinkingLevel } from '@loxaic/types';
 import type { ComposerThinking } from '@/components/composer/ComposerPlusMenu';
-import { useSettings, useThinkingLevels } from '@/hooks/useSettings';
+import { useThinkingLevels } from '@/hooks/useSettings';
+import { useAccountDefaults } from '@/hooks/useAccountDefaults';
 import type { Promotion } from '@/lib/mcpSwitches';
 import { conversationThinkingLevel, pendingOwner, thinkingTarget } from '@/lib/thinking';
 
@@ -22,7 +23,8 @@ export function useThinkingChoice(input: {
   modelsLoaded: boolean;
 }): { level: ThinkingLevel; composer: ComposerThinking | null } {
   const { activeId, promotion, model, modelsLoaded } = input;
-  const [settings] = useSettings();
+  // The account's default, the same on every device.
+  const { defaultThinkingLevel } = useAccountDefaults();
   const [byConversation, setByConversation] = useThinkingLevels();
   const [pending, setPending] = useState<ThinkingLevel | null>(null);
 
@@ -30,7 +32,7 @@ export function useThinkingChoice(input: {
     activeId,
     byConversation,
     pending,
-    fallback: settings.defaultThinkingLevel,
+    fallback: defaultThinkingLevel,
   });
 
   // A new chat's first send carried the pending choice, and the chat now has a

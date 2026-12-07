@@ -57,7 +57,7 @@ import { RunReviewPanel } from '@/components/chat/RunReviewPanel';
 import { SubAgentContext } from '@/components/subagents/SubAgentContext';
 import { SubAgentPanel } from '@/components/subagents/SubAgentPanel';
 import { SubAgentsList } from '@/components/subagents/SubAgentsList';
-import { PLAN_ACCEPTED_MESSAGE, PLAN_REJECTED_MESSAGE, acceptMode, formatAnswers, type PlanStatus, type QuestionsStatus } from '@/lib/plan';
+import { PLAN_ACCEPTED_MESSAGE, PLAN_REJECTED_MESSAGE, formatAnswers, type PlanStatus, type QuestionsStatus } from '@/lib/plan';
 import { DeleteConversationModal } from '@/components/chat/DeleteConversationModal';
 import { NoRoomModal } from '@/components/chat/NoRoomModal';
 import { RewindModal } from '@/components/chat/RewindModal';
@@ -66,7 +66,7 @@ import { isServerConvId } from '@/lib/streamMessages';
 import { usePromptCache } from '@/hooks/usePromptCache';
 import { PromptCacheBanner } from '@/components/chat/PromptCacheBanner';
 import { useSession } from '@/lib/session';
-import { useSettings } from '@/hooks/useSettings';
+import { useAccountDefaults } from '@/hooks/useAccountDefaults';
 import { useThinkingChoice } from '@/hooks/useThinkingChoice';
 import { useBreakpoint } from '@/hooks/useBreakpoint';
 import { useToastHelper } from '@/hooks/useToastHelper';
@@ -156,7 +156,7 @@ export default function AgentScreen() {
   const { recentModels, refreshRecentModels, bumpRecentModel } = useRecentModels(token);
   const { showToast } = useToastHelper();
 
-  const [settings] = useSettings();
+  const { planAcceptMode } = useAccountDefaults();
   const [pendingModel, setPendingModel] = useState<string | null>(null);
   const [modelModalOpen, setModelModalOpen] = useState(false);
   const [threadListOpen, setThreadListOpen] = useState(false);
@@ -413,7 +413,8 @@ export default function AgentScreen() {
     () => ({ open: planReview.openItem, statusOf: planReview.statusOf }),
     [planReview.openItem, planReview.statusOf],
   );
-  const planMode = acceptMode(settings.defaultMode);
+  // What Accept runs a plan in: the account's choice, never planning.
+  const planMode = planAcceptMode;
   // The model Accept runs the work on — the conversation's own until someone
   // picks another in the panel. Keyed to the plan, so a choice made for one
   // plan never carries silently onto the next.

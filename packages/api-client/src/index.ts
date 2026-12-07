@@ -2764,6 +2764,13 @@ export interface UserPrefs {
   /** Whether messages carry this person's time zone; off dates them in UTC.
    * Default true. */
   shareTimeZone?: boolean;
+  /** What accepting a plan runs it in, the same on every device. Null until
+   * chosen (then manual); absent from an older server, which keeps it on the
+   * device instead. */
+  planAcceptMode?: "manual" | "auto" | null;
+  /** The thinking level a chat with none of its own starts at. Null until
+   * chosen (then Medium); absent from an older server. */
+  defaultThinkingLevel?: "None" | "Low" | "Medium" | "High" | null;
 }
 
 // ── Skills ────────────────────────────────────────────────
@@ -2821,6 +2828,18 @@ export async function updatePrefs(patch: Partial<UserPrefs>): Promise<UserPrefs>
       body: JSON.stringify(patch),
     })
   ).json() as Promise<UserPrefs>;
+}
+
+/** Renames the signed-in account: its display name, the same on every device.
+ * Answers with the name as stored (trimmed). */
+export async function updateAccountName(name: string): Promise<{ name: string }> {
+  return (
+    await authedFetch("/v1/account", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    })
+  ).json() as Promise<{ name: string }>;
 }
 
 // ── Command rules (what bash may run without asking) ─────────

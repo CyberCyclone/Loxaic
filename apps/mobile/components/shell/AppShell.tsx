@@ -12,6 +12,7 @@ import { SettingsPanel } from '@/components/settings/SettingsPanel';
 import { ChangelogModal } from '@/components/settings/ChangelogModal';
 import { startMonitor } from '@/lib/connectionMonitor';
 import { useBreakpoint } from '@/hooks/useBreakpoint';
+import { useAccountDefaultsLoader } from '@/hooks/useAccountDefaults';
 import { SETTINGS_CLOSED, settingsNav, type SettingsEntry, type SettingsPage } from '@/lib/settingsNav';
 import type { SurfaceId } from '@/lib/types';
 
@@ -69,6 +70,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // One connection monitor for the signed-in app, whichever screen is open —
   // screens come and go with the Slot, and their sockets with them.
   useEffect(() => startMonitor(), []);
+  // The account's defaults for new conversations, for every screen.
+  useAccountDefaultsLoader();
 
   const overlaySidebar = breakpoint !== 'wide';
   // The first segment, not the whole path: a routine's chat lives at

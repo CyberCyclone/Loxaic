@@ -955,6 +955,15 @@ export const userPrefs = pgTable("user_prefs", {
    * run start, so a change reaches a run already going.
    */
   locationSharing: text("location_sharing").notNull().default("ask"),
+  /**
+   * What accepting a plan runs it in (`manual` or `auto`), the same on every
+   * device this person signs in on. Null until chosen: the client then uses
+   * manual. Kept on each device until it moved here.
+   */
+  planAcceptMode: text("plan_accept_mode"),
+  /** The thinking level a chat with none of its own starts at (a
+   * `ThinkingLevel`). Null until chosen: the client then uses Medium. */
+  defaultThinkingLevel: text("default_thinking_level"),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 

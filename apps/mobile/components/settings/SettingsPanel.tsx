@@ -15,6 +15,7 @@ import { SettingsMenu } from './SettingsMenu';
 import { SettingsPanelContext, type SettingsPanelApi } from './SettingsPanelContext';
 import { AccountPage } from './pages/AccountPage';
 import { CheckinsPage } from './pages/CheckinsPage';
+import { DefaultsPage } from './pages/DefaultsPage';
 import { DevicesPage } from './pages/DevicesPage';
 import { GithubPage } from './pages/GithubPage';
 import { HostModelsPage } from './pages/HostModelsPage';
@@ -32,6 +33,7 @@ import { ShellBridge, type ShellState } from '@/components/shell/AppShell';
 function PageView({ page }: { page: SettingsPage }) {
   switch (page) {
     case 'account': return <AccountPage />;
+    case 'defaults': return <DefaultsPage />;
     case 'checkins': return <CheckinsPage />;
     case 'location': return <LocationPage />;
     case 'permissions': return <PermissionsPage />;

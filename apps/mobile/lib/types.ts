@@ -12,7 +12,7 @@ export type AgentMode = 'planning' | 'manual' | 'auto'
 export type RunState = 'running' | 'awaiting_approval' | 'done' | 'error'
 
 export type { ThinkingLevel } from '@loxaic/types'
-import type { StreamErrorCode, ThinkingLevel } from '@loxaic/types'
+import type { StreamErrorCode } from '@loxaic/types'
 
 export type ThemePref = 'light' | 'dark' | 'system'
 
@@ -337,12 +337,6 @@ export interface PerConvStat {
   /** Null when no turn in the window carried a reuse figure. */
   cachePct: number | null
   time: string
-}
-
-export interface Settings {
-  name: string
-  defaultMode: AgentMode
-  defaultThinkingLevel: ThinkingLevel
 }
 
 export interface SmartRouting {

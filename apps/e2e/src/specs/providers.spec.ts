@@ -326,7 +326,7 @@ describe('external model providers', () => {
     // Closed again, or the modal's backdrop swallows the next case's first tap.
     await closeKeyboard();
     await tap('settings.close');
-    await waitForAbsent('settings.name', 10_000);
+    await waitForAbsent('settings.panel', 10_000);
     // ...and the route refuses them, which is the boundary that matters.
     const status = await providerListStatus(outsider);
     if (status !== 403) throw new Error(`expected 403 for a non-admin, got ${String(status)}`);

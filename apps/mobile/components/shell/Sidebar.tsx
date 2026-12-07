@@ -8,7 +8,6 @@ import { Button, ButtonText, ButtonIcon } from '@/components/ui/button';
 import { Pressable } from '@/components/ui/pressable';
 import { Icon } from '@/components/ui/icon';
 import type { SurfaceId } from '@/lib/types';
-import { useSettings } from '@/hooks/useSettings';
 import { useInstanceState } from '@/hooks/useInstanceState';
 import { useSession } from '@/lib/session';
 import { disconnectedCopy, useSettledConnection } from '@/lib/connection';
@@ -79,7 +78,6 @@ function NavItem({
 
 export function Sidebar({ activeSurface, onNavigate, onOpenSettings, onNewChat }: SidebarProps) {
   const titleBarInset = useTitleBarInset();
-  const [settings] = useSettings();
   const instance = useInstanceState();
   // Where this app is actually talking to, by host name. On the desktop the
   // instance's advertised address says more than the loopback URL the
@@ -93,10 +91,13 @@ export function Sidebar({ activeSurface, onNavigate, onOpenSettings, onNewChat }
   const connection = useSettledConnection();
   const statusDot =
     connection === 'online' ? 'bg-success' : connection === 'reconnecting' ? 'bg-warning' : 'bg-destructive';
-  const { signOut, isAdmin } = useSession();
+  const { signOut, isAdmin, user } = useSession();
+  // The account's own name, the same on every device (it used to be a
+  // per-device setting).
+  const name = user?.name ?? '';
   const router = useRouter();
   const initials =
-    settings.name
+    name
       .split(' ')
       .map((p) => p[0])
       .filter(Boolean)
@@ -172,8 +173,8 @@ export function Sidebar({ activeSurface, onNavigate, onOpenSettings, onNewChat }
               </Text>
             </Box>
             <VStack>
-              <Text size="sm" className="font-medium text-foreground">
-                {settings.name || 'Signed in'}
+              <Text testID="sidebar.userName" size="sm" className="font-medium text-foreground">
+                {name || 'Signed in'}
               </Text>
               <Text testID="sidebar.serverHost" size="xs" className="text-muted-foreground">
                 {serverHost}

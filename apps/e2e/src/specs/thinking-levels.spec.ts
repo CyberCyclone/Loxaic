@@ -19,23 +19,26 @@ import { provisionAdmin, provisionUser, uniqueCreds } from '../helpers/auth.ts';
 import { mockProviderApiBase } from '../../scripts/standup.ts';
 import { VALID_KEY } from '../../scripts/mock-provider.ts';
 import { shot } from '../helpers/screenshot.ts';
-import { byTestId, isVisible, platform, tap, waitForAbsent, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
+import { byTestId, isVisible, platform, tap, waitForAbsent, waitForSelected, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
 import {
   chooseScratchWorkspace,
   chooseThinkingLevel,
   closePlusMenu,
+  closeSettingsPanel,
   deleteProvidersWithBaseUrl,
   getMessageTexts,
+  getPrefsFor,
   goToSurface,
   listConversations,
   mockProviderRequests,
   mockThinking,
+  openDefaults,
   openPlusMenu,
-  openSettings,
   openThinkingFromPlusMenu,
   sendAndAwaitReply,
   sendMessage,
   signIn,
+  signOut,
   startNewAgentRun,
   startNewThread,
   thinkingRowValue,
@@ -147,24 +150,32 @@ describe('the thinking level in the + menu', () => {
     }
   });
 
-  it('applies a default changed in Settings to an open screen without a reload', async () => {
-    await openSettings();
-    await tap('settings.thinking.Low');
-    await tap('settings.save');
-    // Save keeps the modal open; closing it is the person's own step.
-    await tap('settings.close');
-    await waitForAbsent('settings.name', 10_000);
+  it("applies the account's default, set in Settings, to an open screen without a reload", async () => {
+    await openDefaults();
+    // Saved on tap, to the account: no Save to press.
+    await tap('defaults.thinking.Low');
+    await waitForSelected('defaults.thinking.Low');
+    await closeSettingsPanel();
     await startNewThread('chat');
     await pickModel(GRADED);
     expect(await thinkingRowValue()).toBe('Low');
     await sendAndAwaitReply(PROMPT, mockThinking('reasoning_effort=low'));
+  });
+
+  it('keeps that default on the account, so a fresh sign-in starts with it', async () => {
+    // Read back through the account, not this device's storage: signing out
+    // clears nothing the account keeps, and another device would read this.
+    expect((await getPrefsFor(creds)).defaultThinkingLevel).toBe('Low');
+    await signOut();
+    await signIn(creds);
+    await startNewThread('chat');
+    await pickModel(GRADED);
+    expect(await thinkingRowValue()).toBe('Low');
     // Back to the default for the cases after this one.
-    await openSettings();
-    await tap('settings.thinking.Medium');
-    await tap('settings.save');
-    // Save keeps the modal open; closing it is the person's own step.
-    await tap('settings.close');
-    await waitForAbsent('settings.name', 10_000);
+    await openDefaults();
+    await tap('defaults.thinking.Medium');
+    await waitForSelected('defaults.thinking.Medium');
+    await closeSettingsPanel();
   });
 
   it('opens the submenu at phone width in place of the menu, on a press but never on a hover', async function () {

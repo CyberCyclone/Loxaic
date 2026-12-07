@@ -11,6 +11,7 @@ import {
   Hourglass,
   Layers,
   MapPin,
+  MessageSquarePlus,
   MonitorSmartphone,
   Plug,
   ScrollText,
@@ -35,7 +36,6 @@ import { ServerSection } from './ServerSection';
 import { UpdatesRow } from './UpdatesRow';
 import { SettingsNavRow } from './SettingsNavRow';
 import { ThisDeviceRunModels, useRunModelsAvailable } from './ThisDeviceRunModels';
-import { useSettings } from '@/hooks/useSettings';
 import { useThemePreference, type ThemePreference } from '@/hooks/useTheme';
 import { getItem, removeItem, setItem } from '@/lib/storage';
 import { clearCacheForEndpoint } from '@/lib/message-cache';
@@ -44,25 +44,23 @@ import { useSession } from '@/lib/session';
 import { normalizeUrl } from '@/lib/server-address';
 import { setAuthToken } from '@loxaic/api-client';
 import { currentServerKey, electronBridge, refreshEndpoint, setEndpoint } from '@/lib/endpoint';
-import { endpointFieldValue, endpointInUse, withoutStaleEndpoint } from '@/lib/endpointField';
+import { endpointFieldValue, endpointInUse } from '@/lib/endpointField';
 import { unreachableServerName } from '@/lib/instanceAddress';
 import { useEndpoint } from '@/hooks/useEndpoint';
 import { useInstanceState } from '@/hooks/useInstanceState';
 import { useToastHelper } from '@/hooks/useToastHelper';
-import type { AgentMode, Settings, ThinkingLevel } from '@/lib/types';
 import { useServerConfig } from '@/hooks/useServerConfig';
 import { imageScreens } from '@/lib/customImages';
 import type { SettingsPage } from '@/lib/settingsNav';
 import { PAGE_TITLE, SCOPE_TITLE, SETTINGS_SCOPES, settingsRows, type SettingsRow, type SettingsScope } from '@/lib/settingsScopes';
 
-const MODES: AgentMode[] = ['planning', 'manual', 'auto'];
-const THINKING: ThinkingLevel[] = ['None', 'Low', 'Medium', 'High'];
 const THEMES: ThemePreference[] = ['light', 'dark', 'system'];
 
 /** How each page's row reads in the menu. `nav` keeps the testIDs the rows
  * have always had (`settings.nav.localModels` for Host Models). */
 const PAGE_ROW: Record<SettingsPage, { icon: LucideIcon; subtitle: string; nav?: string }> = {
-  account: { icon: UserRound, subtitle: 'Who you are signed in as, and your password' },
+  account: { icon: UserRound, subtitle: 'Your name, email and password' },
+  defaults: { icon: MessageSquarePlus, subtitle: 'The thinking level a chat starts at, and what Accept runs a plan in' },
   checkins: { icon: Hourglass, subtitle: 'How long an approval waits for you, and how long runs are reviewed' },
   location: { icon: MapPin, subtitle: 'Whether the assistant may ask where you are' },
   permissions: { icon: ShieldCheck, subtitle: 'Which commands the agent may run without asking' },
@@ -90,7 +88,8 @@ const SCOPE_SUBTITLE: Record<SettingsScope, (input: { email: string | null; isAd
 /**
  * The settings panel's first page: every setting, under the scope it belongs
  * to (lib/settingsScopes.ts). Rows that open a page push it into the panel;
- * the device's own preferences are edited in place, with Save.
+ * this device's own preferences are changed in place (the server address
+ * with Save, since a wrong one can cut the device off).
  */
 export function SettingsMenu({
   opening,
@@ -109,11 +108,9 @@ export function SettingsMenu({
   onOpenPage: (page: SettingsPage) => void;
   onOpenChangelog: () => void;
 }) {
-  const [settings, setSettings] = useSettings();
   const [themePref, setThemePref] = useThemePreference();
   const { showToast } = useToastHelper();
   const { signOut, isAdmin, user } = useSession();
-  const [draft, setDraft] = useState<Settings>(settings);
   // The address field is not part of `Settings`: it edits `loxaic-endpoint`,
   // the override resolveEndpoint honours and the sign-in screen's picker
   // writes too (see lib/endpointField.ts). `endpointBaseline` is what it
@@ -151,13 +148,10 @@ export function SettingsMenu({
   useEffect(() => {
     // Every opening starts clean. There is one instance for the life of the
     // shell, so nothing else resets what a previous opening left behind — a
-    // failed Test would otherwise stay red under a working address. Only on
-    // opening: keyed on `settings` too, this would run whenever another
-    // screen wrote loxaic-settings, throwing away whatever was being typed.
+    // failed Test would otherwise stay red under a working address.
     if (opening === lastOpening.current) return;
     lastOpening.current = opening;
     void refreshConfig();
-    setDraft(settings);
     const value = endpointFieldValue(getItem('loxaic-endpoint'));
     setEndpointDraft(value);
     setEndpointBaseline(value);
@@ -166,12 +160,7 @@ export function SettingsMenu({
     setConfirmDetach(false);
     setEndpointTest(null);
     setEndpointError(null);
-  }, [opening, settings, refreshConfig]);
-
-  const update = <K extends keyof Settings>(key: K, value: Settings[K]) => {
-    setDraft((d) => ({ ...d, [key]: value }));
-    setDirty(true);
-  };
+  }, [opening, refreshConfig]);
 
   /**
    * Saving, once the endpoint change has been agreed to.
@@ -180,9 +169,8 @@ export function SettingsMenu({
    * caller: everything that actually writes goes through here.
    */
   const commit = (moved: boolean) => {
-    setSettings(withoutStaleEndpoint(draft));
     setDirty(false);
-    showToast('Settings saved');
+    if (moved) showToast('Server address saved');
     // An address left as it was is left alone. Re-applying it re-ran
     // detection on every save with nothing pinned, which could move the app
     // to another server (a phone that has left its LAN, a desktop whose
@@ -237,10 +225,6 @@ export function SettingsMenu({
    * from the server entirely — an address that is merely mistyped, or a domain
    * whose DNS has not propagated, looks identical to a server that is down.
    * Nothing else on this page can do that, so nothing else is confirmed.
-   *
-   * The device's other preferences ride along with it: refusing to save the
-   * rest would mean correcting a display name and a hostname in one visit
-   * gets neither until the risky half is agreed to separately.
    */
   const save = () => {
     if (endpointDraft.trim() === endpointBaseline.trim()) {
@@ -281,7 +265,6 @@ export function SettingsMenu({
   };
 
   const discard = () => {
-    setDraft(settings);
     setEndpointDraft(endpointBaseline);
     setEndpointTest(null);
     setEndpointError(null);
@@ -327,33 +310,6 @@ export function SettingsMenu({
       );
     }
     switch (row.kind) {
-      case 'deviceDefaults':
-        return (
-          <VStack key={row.kind} space="lg">
-            <VStack space="xs">
-              <Text size="xs" className="text-muted-foreground">
-                Display name
-              </Text>
-              <Input className="border-border bg-card">
-                <InputField testID="settings.name" value={draft.name} onChangeText={(v) => { update('name', v); }} />
-              </Input>
-            </VStack>
-            <ChipRow
-              label="Default mode"
-              values={MODES}
-              selected={draft.defaultMode}
-              onSelect={(m) => { update('defaultMode', m); }}
-            />
-            <ChipRow
-              label="Default thinking level"
-              hint="For any chat you haven't set one for, on models that take one. Set it per chat in the composer's + menu."
-              values={THINKING}
-              selected={draft.defaultThinkingLevel}
-              testIDPrefix="settings.thinking"
-              onSelect={(level) => { update('defaultThinkingLevel', level); }}
-            />
-          </VStack>
-        );
       case 'appearance':
         return (
           <ChipRow
@@ -494,7 +450,7 @@ export function SettingsMenu({
       {dirty && (
         <HStack className="shrink-0 items-center justify-between border-t border-border px-4 py-3">
           <Text size="xs" className="text-muted-foreground">
-            Unsaved changes on this device
+            The server address has changed
           </Text>
           <HStack space="sm">
             <Button testID="settings.discard" variant="outline" size="sm" onPress={discard}>

@@ -3,7 +3,6 @@ import {
   shouldAutoOpen,
   PLAN_ACCEPTED_MESSAGE,
   PLAN_REJECTED_MESSAGE,
-  acceptMode,
   formatAnswers,
   isAnswered,
   isOpen,
@@ -98,13 +97,6 @@ describe('planStatus', () => {
   });
 });
 
-describe('acceptMode', () => {
-  it('runs in the default mode from Settings, and never in planning', () => {
-    expect(acceptMode('auto')).toBe('auto');
-    expect(acceptMode('manual')).toBe('manual');
-    expect(acceptMode('planning')).toBe('manual');
-  });
-});
 
 describe('a plan survives a reload', () => {
   it('is rebuilt from stored rows with its full text and status', () => {
