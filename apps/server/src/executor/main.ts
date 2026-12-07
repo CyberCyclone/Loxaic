@@ -35,6 +35,7 @@ import { createExecutorTerminals } from "./terminal.ts";
 import {
   EXECUTOR_PROTOCOL_VERSION,
   EXECUTOR_STDOUT,
+  helloCapabilities,
   parseNodeControl,
   type ExecutorStdinCommand,
   type NodeControlState,
@@ -169,7 +170,7 @@ function connect(): void {
           executorId,
           name,
           platform: process.platform,
-          capabilities: { direct: true, container, shell: shell !== null, files: true, makeDir: true, repos: true },
+          capabilities: helloCapabilities({ platform: process.platform, container, shell: shell !== null }),
           roots: roots.map((r) => toWirePath(r)),
           ...defaultRootField(),
           ...(nodeControl ? { node: nodeControl } : {}),

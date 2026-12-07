@@ -524,7 +524,8 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
                     )}
                     {!isThisMachine && selectedExecutor.capabilities.makeDir === true && (
                       <Text testID="agent.workspace.remoteFolders" size="xs" className="text-muted-foreground">
-                        From another device, work on that machine stays in its Loxaic folder.
+                        From another device, work on that machine starts in its Loxaic folder. Its commands
+                        still run as you, as they would on that machine.
                       </Text>
                     )}
                     {offeredRoots.map((root) => (

@@ -5,7 +5,6 @@ import { VStack } from '@/components/ui/vstack';
 import { Text } from '@/components/ui/text';
 import { Spinner } from '@/components/ui/spinner';
 import { SettingsPageHeader } from '@/components/settings/SettingsPageHeader';
-import { useShell } from '@/components/shell/AppShell';
 import { WaitTimeout } from '@/components/settings/WaitTimeout';
 import { AdaptiveTimeoutToggle } from '@/components/settings/AdaptiveTimeoutToggle';
 import { ProgressReviewSettings } from '@/components/settings/ProgressReviewSettings';
@@ -28,7 +27,6 @@ import { usePrefs } from '@/hooks/usePrefs';
  * older server simply has no such setting.
  */
 export function CheckinsPage() {
-  const shell = useShell();
   const { prefs, loading, busy, save } = usePrefs();
   // Every row saves on the server.
   const reachable = useServerReachable();
@@ -133,10 +131,6 @@ export function CheckinsPage() {
           // model saved without the mode would change nothing a person can see.
           save({ subagentModelMode: 'fixed', subagentModel: id });
           setPickingModel(false);
-        }}
-        onOpenSettings={() => {
-          setPickingModel(false);
-          shell.openSettings();
         }}
       />
     </VStack>

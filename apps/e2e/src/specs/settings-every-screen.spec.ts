@@ -90,7 +90,7 @@ describe('Settings from every screen', () => {
   });
 
   // Last: it leaves the routine form open behind it.
-  it('opens over a routine being written, from its model picker, and gives the form back', async () => {
+  it('opens over a routine being written, from its model picker, and gives the form back, Escape included', async () => {
     await goTo('routines');
     await tap('routines.new');
     await typeInto('routineModal.name', 'Kept while Settings is open');
@@ -101,11 +101,18 @@ describe('Settings from every screen', () => {
     await tap('models.settings');
     await waitForVisible('settings.section.account');
     await shot('settings-over-routine-form');
-    await closeSettings();
+    const p = platform();
+    if (p === 'web' || p === 'electron') {
+      // The Escape is the panel's, though a dialog is open underneath it: the
+      // form must not close behind the panel and lose what was typed.
+      await browser.keys('Escape');
+      await waitForAbsent('settings.panel');
+    } else {
+      await closeSettings();
+    }
     await waitForVisible('routineModal.name');
     // An input's text is its value on the web and its text natively.
     const field = byTestId('routineModal.name');
-    const p = platform();
     const value = p === 'web' || p === 'electron' ? await field.getValue() : await field.getText();
     expect(value).toBe('Kept while Settings is open');
   });

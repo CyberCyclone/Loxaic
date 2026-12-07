@@ -45,7 +45,7 @@ async function runGui() {
     "./supervisor/node.js"
   );
   const { startTsnet } = await import("./supervisor/tsnet.js");
-  const { addRoot, ensureDefaultFolder, loadDefaultFolder, loadNewAgentsHere, loadOrCreateExecutorId, loadRoots, removeRoot, rootsPath, setNewAgentsHere } =
+  const { addRoot, defaultFolderSeeder, ensureDefaultFolder, loadDefaultFolder, loadNewAgentsHere, loadOrCreateExecutorId, loadRoots, removeRoot, rootsPath, setNewAgentsHere } =
     await import("./supervisor/executor-store.js");
   const { readSecrets, updateSecrets } = await import("./supervisor/secrets.js");
   const { createUpdater } = await import("./updates/updater.js");
@@ -645,16 +645,12 @@ async function runGui() {
 
   /** `~/<productName>`, made and approved once, before the executor first
    * starts, so it is announced from the first connection. */
-  let defaultFolderChecked = false;
-  function seedDefaultFolder() {
-    if (defaultFolderChecked) return;
-    defaultFolderChecked = true;
-    try {
-      ensureDefaultFolder(dataDir(), { home: app.getPath("home"), productName: appVariant().productName });
-    } catch (err) {
+  const seedDefaultFolder = defaultFolderSeeder(
+    () => ensureDefaultFolder(dataDir(), { home: app.getPath("home"), productName: appVariant().productName }),
+    (err) => {
       console.warn(`[executor] could not make the default folder: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
+    },
+  );
 
   function pushExecutorState() {
     mainWindow?.webContents.send("loxaic:executorState", executorStateView());

@@ -254,7 +254,7 @@ describe("parseWorkspaceInput", () => {
           { userId, sessionId: "phone-session" },
         );
         expect(ws).toMatchObject({ kind: "local", newFolder: true });
-        expect((ws as { path: string }).path).toMatch(/^\/Users\/casey\/Loxaic\/\d{4}-\d{2}-\d{2}-[a-z0-9]{6}$/);
+        expect((ws as { path: string }).path).toMatch(/^\/Users\/casey\/Loxaic\/\d{4}-\d{2}-\d{2}-[a-z0-9]{8}$/);
       });
 
       it("never makes a new folder anywhere but the Loxaic folder", async () => {
@@ -275,10 +275,10 @@ describe("parseWorkspaceInput", () => {
         connectDesktop();
         await expect(
           parseWorkspaceInput({ kind: "local", executorId: "laptop-1", path: "/Users/casey/code/app" }, { userId, sessionId: "phone-session" }),
-        ).rejects.toThrow(/stays in its Loxaic folder/);
+        ).rejects.toThrow(/starts in its Loxaic folder/);
         await expect(
           parseWorkspaceInput({ kind: "local", executorId: "laptop-1", path: "/Users/casey/code/app" }, { userId }),
-        ).rejects.toThrow(/stays in its Loxaic folder/);
+        ).rejects.toThrow(/starts in its Loxaic folder/);
         await expect(
           parseWorkspaceInput({ kind: "local", executorId: "laptop-1", path: "/Users/casey/Loxaic/proj" }, { userId, sessionId: "phone-session" }),
         ).resolves.toMatchObject({ path: "/Users/casey/Loxaic/proj" });

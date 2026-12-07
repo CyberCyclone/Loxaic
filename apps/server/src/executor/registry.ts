@@ -226,6 +226,9 @@ export function updateExecutorRoots(executorId: string, roots: string[], default
   entry.info.roots = [...roots];
   // Only when said: an older executor's roots message carries no default.
   if (defaultRoot !== undefined) entry.info.defaultRoot = defaultRoot;
+  // A default that is no longer one of the roots is no default: offering a
+  // new folder there would only fail at the first tool call.
+  if (entry.info.defaultRoot && !roots.includes(entry.info.defaultRoot)) entry.info.defaultRoot = null;
 }
 
 function unavailableDesktop(name: string): string {

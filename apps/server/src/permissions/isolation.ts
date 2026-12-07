@@ -21,7 +21,7 @@ import { loadWorkspace } from "../agent/workspace.ts";
 import { getSandboxMode } from "../sandbox/provider.ts";
 import { getSandboxSettings } from "../settings.ts";
 import { CONTAINER_WORKDIR } from "../sandbox/container-engine.ts";
-import { isDrivePath } from "../executor/paths.ts";
+import { isDrivePath, isGitSegment, isParentSegment, msysToDrive } from "../executor/paths.ts";
 
 export interface Isolation {
   isolated: boolean;
@@ -60,14 +60,26 @@ export async function isolationFor(conversationId: string): Promise<Isolation> {
  * what was planted there), outside the workspace (a home directory's dotfiles
  * and `~/.local/bin` change what every later command runs), or named in a way
  * that can't be placed (`~`, `..`).
+ *
+ * Segments are read as Windows would read them on every machine (a stricter
+ * reading only asks more often): split on `\` as well as `/`, any case, an
+ * NTFS stream suffix (`.git::$INDEX_ALLOCATION`) and trailing dots and spaces
+ * dropped, and the 8.3 short name `GIT~1` taken for `.git`. On Windows each
+ * of those reaches the real `.git`, and `resolvePath` accepts them.
  */
 export function isSensitiveWrite(path: string, roots: readonly string[]): boolean {
-  const segments = path.split("/");
-  if (path.startsWith("~") || segments.includes("..") || segments.includes(".git")) return true;
+  const segments = path.split(/[\\/]/);
+  if (path.startsWith("~") || segments.some(isParentSegment) || segments.some(isGitSegment)) return true;
   // A Windows machine's paths are drive paths (`C:/…`, executor/paths.ts),
-  // compared without regard to case, as its filesystem does.
-  if (isDrivePath(path)) {
-    const p = path.toLowerCase();
+  // compared without regard to case, as its filesystem does. A path to one
+  // is taken in each form `resolvePath` takes: `C:\x`, `c:/x`, `/c/x`.
+  if (roots.some(isDrivePath) || isDrivePath(path)) {
+    const slashed = path.replace(/\\/g, "/");
+    const p = (msysToDrive(slashed) ?? slashed).toLowerCase();
+    // Relative: under the workdir, and `..` was caught above. Anything else
+    // that is not a drive path (`/x`, `C:x`, `//host/share`) is refused by
+    // `resolvePath`; asking about it costs nothing.
+    if (!isDrivePath(p)) return p.startsWith("/") || /^[a-z]:/.test(p);
     return !roots.some((root) => {
       const r = root.replace(/\/+$/, "").toLowerCase();
       return p === r || p.startsWith(`${r}/`);

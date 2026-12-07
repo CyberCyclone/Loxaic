@@ -18,13 +18,19 @@ export function defaultWorkspaceChoice(input: {
   desktop: boolean;
   /** This desktop's executor id, as its main process reports it. */
   executorId: string | null;
+  /** This desktop's executor is connected to the server right now. The list
+   * below is what the server said while it was; it goes stale the moment the
+   * connection drops, and a conversation created then would be refused. */
+  executorOnline: boolean;
   newAgentsHere: boolean;
   /** This desktop's Loxaic folder, while it is still approved. */
   defaultFolder: string | null;
   /** The machines the server lists as connected; null until it has said. */
   serverExecutors: ExecutorView[] | null;
 }): WorkspaceChoice {
-  if (!input.desktop || !input.newAgentsHere || !input.defaultFolder || !input.executorId) return SERVER_WORKSPACE;
+  if (!input.desktop || !input.newAgentsHere || !input.defaultFolder || !input.executorId || !input.executorOnline) {
+    return SERVER_WORKSPACE;
+  }
   const mine = input.serverExecutors?.find((e) => e.id === input.executorId);
   // Connected, new enough to make a folder, with a folder to make it in, and
   // able to run a command directly (a Windows machine needs Git Bash).

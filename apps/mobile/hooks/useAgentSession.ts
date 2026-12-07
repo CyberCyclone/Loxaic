@@ -23,12 +23,13 @@ import {
   type PermissionMode,
   type PromptCacheStatus,
   type PromptStats,
+  getExecutors,
+  type ExecutorView,
 } from '@loxaic/api-client';
 import type { McpOverrides, ThinkingLevel } from '@loxaic/types';
 import { useEndpoint } from './useEndpoint';
 import { useLocalExecutor } from './useLocalExecutor';
 import { defaultWorkspaceChoice } from '@/lib/defaultWorkspace';
-import { getExecutors, type ExecutorView } from '@loxaic/api-client';
 import { NOT_SENT_RECONNECTING, connectionState, disconnectedCopy, isOffline } from '@/lib/connection';
 import { onReconnectRequest, trackSocket, untrackSocket } from '@/lib/connectionMonitor';
 import type { RunLimitsLink } from '@/lib/runLimits';
@@ -199,7 +200,11 @@ export function useAgentSession(
   const local = useLocalExecutor();
   const [serverExecutors, setServerExecutors] = useState<ExecutorView[] | null>(null);
   useEffect(() => {
-    if (!token || !local.available || local.state !== 'online') return;
+    if (!token || !local.available || local.state !== 'online') {
+      // What the server listed is stale once this machine drops off.
+      setServerExecutors(null);
+      return;
+    }
     let current = true;
     getExecutors()
       .then((list) => { if (current) setServerExecutors(list); })
@@ -211,11 +216,12 @@ export function useAgentSession(
       defaultWorkspaceChoice({
         desktop: local.available,
         executorId: local.executorId,
+        executorOnline: local.state === 'online',
         newAgentsHere: local.newAgentsHere,
         defaultFolder: local.defaultFolder,
         serverExecutors,
       }),
-    [local.available, local.executorId, local.newAgentsHere, local.defaultFolder, serverExecutors],
+    [local.available, local.executorId, local.state, local.newAgentsHere, local.defaultFolder, serverExecutors],
   );
   useEffect(() => {
     if (!workspaceChosenRef.current) placePendingWorkspace(defaultWorkspace);

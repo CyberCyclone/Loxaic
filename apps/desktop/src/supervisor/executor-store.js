@@ -78,6 +78,24 @@ export function ensureDefaultFolder(dataDir, { home, productName }) {
   return dir;
 }
 
+/**
+ * A seeder for the default folder that stops asking once it has worked, and
+ * only then: a failure (home not mounted yet, a permission refused) is tried
+ * again on the next call instead of leaving the switch off until a restart.
+ */
+export function defaultFolderSeeder(seed, warn = () => {}) {
+  let done = false;
+  return () => {
+    if (done) return;
+    try {
+      seed();
+      done = true;
+    } catch (err) {
+      warn(err);
+    }
+  };
+}
+
 /** The default folder while it is still a root; null once removed. */
 export function loadDefaultFolder(dataDir) {
   const folder = readStore(dataDir).defaultFolder;

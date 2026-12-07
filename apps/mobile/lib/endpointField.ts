@@ -12,7 +12,7 @@
  * together, so the only installs where the copy is set and the override is
  * not are those whose override was cleared since — from the picker, or by a
  * desktop Disconnect — and there the copy names a server the app is no
- * longer using. `withoutStaleEndpoint` drops it on the next save.
+ * longer using. Nothing writes `loxaic-settings` any more.
  */
 
 /** The field's value on opening: the override, or empty when there is none. */
@@ -49,8 +49,3 @@ export function endpointInUse({
   return { url, source: desktop ? 'setup' : 'detected' };
 }
 
-/** Settings as saved: without the `endpoint` copy older builds kept in it. */
-export function withoutStaleEndpoint<T extends object>(settings: T): Omit<T, 'endpoint'> {
-  const { endpoint: _stale, ...rest } = settings as T & { endpoint?: unknown };
-  return rest;
-}

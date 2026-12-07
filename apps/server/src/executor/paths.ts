@@ -40,3 +40,27 @@ export function msysToDrive(p: string): string | null {
   if (!m) return null;
   return `${m[1].toUpperCase()}:${m[2] === "" ? "/" : m[2]}`;
 }
+
+/** A path segment as NTFS resolves it: no stream suffix, no trailing dots or spaces, any case. */
+function ntfsName(segment: string): string {
+  // A drive (`C:`) is the one segment a colon belongs to.
+  const named = /^[A-Za-z]:$/.test(segment) ? segment : segment.replace(/:.*$/, "");
+  return named.replace(/[. ]+$/, "").toLowerCase();
+}
+
+/**
+ * Whether a path segment reaches a `.git` directory on some machine:
+ * `.git`, and on Windows also `.GIT`, `.git.`, `.git::$INDEX_ALLOCATION` and
+ * the 8.3 short name `GIT~1`. Used where a write into `.git` must be asked
+ * about (permissions/isolation.ts, permissions/bash/rules.ts); a stricter
+ * reading on macOS or Linux only asks more often.
+ */
+export function isGitSegment(segment: string): boolean {
+  const name = ntfsName(segment);
+  return name === ".git" || /^git~\d+$/.test(name);
+}
+
+/** `..`, and any run of two or more dots (Windows drops trailing dots, so `...` climbs too). */
+export function isParentSegment(segment: string): boolean {
+  return /^\.{2,}[. ]*$/.test(segment.replace(/:.*$/, ""));
+}

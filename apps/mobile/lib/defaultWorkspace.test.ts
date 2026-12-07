@@ -16,6 +16,7 @@ const machine = (over: Partial<ExecutorView> = {}): ExecutorView => ({
 const here = {
   desktop: true,
   executorId: 'pc-1',
+  executorOnline: true,
   newAgentsHere: true,
   defaultFolder: 'C:\\Users\\Casey\\Loxaic',
   serverExecutors: [machine()],
@@ -44,6 +45,10 @@ describe('where a new agent starts', () => {
   it('is the server when the Loxaic folder was removed, here or as the server last heard', () => {
     expect(defaultWorkspaceChoice({ ...here, defaultFolder: null })).toBe(SERVER_WORKSPACE);
     expect(defaultWorkspaceChoice({ ...here, serverExecutors: [machine({ defaultRoot: null })] })).toBe(SERVER_WORKSPACE);
+  });
+
+  it('is the server once this machine drops off, though the server last listed it', () => {
+    expect(defaultWorkspaceChoice({ ...here, executorOnline: false })).toBe(SERVER_WORKSPACE);
   });
 
   it('is the server until this machine is connected, and when another is', () => {

@@ -33,12 +33,22 @@ export interface ExecutorCapabilities {
    * which only ever ran where bash was (read as true). */
   shell?: boolean;
   /** Answers `readLines`, `grep` and `glob` itself, without awk or rg.
-   * Absent from an older executor, whose files are read with those. */
+   * Only a Windows executor announces it (helloCapabilities); absent from an
+   * older one and from macOS and Linux, whose files are read with those. */
   files?: boolean;
   /** `create` can make a new folder (`makeDir`) inside an approved one. */
   makeDir?: boolean;
   /** Answers `listRepos`: the git clones directly inside a folder. */
   repos?: boolean;
+}
+
+/**
+ * What this executor announces. `files` only on Windows, which has no rg and
+ * miscounts CRLF lines with awk: macOS and Linux keep the server's rg and awk,
+ * with rg's regex dialect, .gitignore and linear-time matching.
+ */
+export function helloCapabilities(opts: { platform: string; container: boolean; shell: boolean }): ExecutorCapabilities {
+  return { direct: true, container: opts.container, shell: opts.shell, files: opts.platform === "win32", makeDir: true, repos: true };
 }
 
 /** First message on the socket, executor → server. Anything else first is a

@@ -122,6 +122,9 @@ describe('electron local workspace', () => {
 
   it('reads and searches the folder with the machine’s own tools, not awk or rg', async function () {
     this.timeout(3 * 60_000);
+    // Only a Windows executor announces `files` (helloCapabilities); macOS and
+    // Linux keep rg and awk, which do search node_modules without a .gitignore.
+    if (process.platform !== 'win32') this.skip();
     // What rg would find and the machine's own search must not: a dependency.
     mkdirSync(path.join(E2E_PICK_DIR, 'src'), { recursive: true });
     mkdirSync(path.join(E2E_PICK_DIR, 'node_modules', 'dep'), { recursive: true });

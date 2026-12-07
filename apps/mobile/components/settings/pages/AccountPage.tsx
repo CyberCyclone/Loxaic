@@ -30,8 +30,9 @@ export function AccountPage() {
   const [name, setName] = useState(user?.name ?? '');
   const [saving, setSaving] = useState(false);
   const [nameError, setNameError] = useState<string | null>(null);
-  // Follows the account when it changes elsewhere (another device's rename
-  // arriving with a session refresh), unless something is being typed.
+  // Follows the session's user when it changes (a save here, a sign-in), unless
+  // something is being typed. A rename on another device shows after the next
+  // sign-in or app start: nothing refreshes the session for it.
   const stored = user?.name ?? '';
   const [baseline, setBaseline] = useState(stored);
   useEffect(() => {

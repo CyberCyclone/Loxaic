@@ -11,6 +11,7 @@
  * through `replaceConversationSandbox` and nothing else — the trade being one
  * full re-read of the prompt on the next request.
  */
+import { randomInt } from "node:crypto";
 import { db, eq } from "@loxaic/db";
 import { conversations } from "@loxaic/db/schema";
 import type { LocalGithub, Workspace, WorkspaceImage } from "@loxaic/types";
@@ -77,11 +78,16 @@ function randomBranchSuffix(): string {
  * for it, and `baseBranch` defaults to the repo's default branch. The client
  * chooses only the repo and, optionally, which branches.
  */
-/** A new folder's name: the day it was made and a few random letters, so two
- * started the same day never share one. */
-export function newFolderName(now = new Date(), random = Math.random): string {
+/**
+ * A new folder's name: the day it was made and eight random letters from the
+ * system's CSPRNG (36^8 a day), so two never share one in practice. The
+ * executor's makeDir accepts an existing folder, because a sandbox recreated
+ * after a reap must find its folder again; this name is what keeps a new
+ * conversation out of another's.
+ */
+export function newFolderName(now = new Date(), random: (max: number) => number = randomInt): string {
   const day = now.toISOString().slice(0, 10);
-  const suffix = Array.from({ length: 6 }, () => "abcdefghijklmnopqrstuvwxyz0123456789"[Math.floor(random() * 36)]).join("");
+  const suffix = Array.from({ length: 8 }, () => "abcdefghijklmnopqrstuvwxyz0123456789"[random(36)]).join("");
   return `${day}-${suffix}`;
 }
 
@@ -91,8 +97,10 @@ export function newFolderName(now = new Date(), random = Math.random): string {
  * Work started from the machine itself (the request comes from the very
  * session its desktop signed in with) may use any folder the person picked
  * there. Started from anywhere else (their phone, the web, another desktop)
- * it stays inside that machine's own Loxaic folder (`defaultRoot`): a stolen
- * or shared session elsewhere cannot point an agent at the rest of the disk.
+ * it starts inside that machine's own Loxaic folder (`defaultRoot`), so the
+ * file tools work there and nowhere the person chose only on the machine.
+ * It is not a boundary: with `direct` isolation the agent's commands run as
+ * the user and reach whatever the user can (executor/AGENTS.md).
  * Applies to a desktop new enough to have that folder (`makeDir`); an older
  * one keeps the rule it was released with.
  *
@@ -119,7 +127,7 @@ function localFolder(
   if (executor.capabilities.makeDir === true && !here && !(defaultRoot && isUnderAnnouncedRoot(path, [defaultRoot]))) {
     throw new WorkspaceError(
       defaultRoot
-        ? "From another device, work on that machine stays in its Loxaic folder"
+        ? "From another device, work on that machine starts in its Loxaic folder"
         : "That machine has no Loxaic folder for work started from another device",
     );
   }
