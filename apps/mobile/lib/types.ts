@@ -54,6 +54,9 @@ export type WorkspaceChoice =
       path: string;
       isolation: 'direct' | 'container';
       newFolder?: true;
+      /** A GitHub repository there: cloned into the new folder, or the clone
+       * already at `path` (`reused`), used as it is. */
+      github?: { repo: string; baseBranch?: string; branch?: string; reused?: true };
     }
 
 export interface MessageUsage {

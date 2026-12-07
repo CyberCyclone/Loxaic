@@ -82,7 +82,21 @@ export type Workspace =
       /** `path` is a new folder the server named inside the machine's default
        * folder, made when the sandbox is created. */
       newFolder?: true;
+      /** A GitHub repository in that folder: cloned into the new folder when
+       * the sandbox is created, or a clone already there (`reused`), used as
+       * it is. Either way through the machine's own git login. */
+      github?: LocalGithub;
     };
+
+export interface LocalGithub {
+  repo: string;
+  /** What is cloned, or the reused clone's own origin. */
+  cloneUrl: string;
+  /** For a new clone: the branch it starts from, and the agent's own. */
+  baseBranch?: string;
+  branch?: string;
+  reused?: true;
+}
 
 /**
  * The project's own instructions file (AGENTS.md, else CLAUDE.md) at the root

@@ -37,6 +37,8 @@ export interface ExecutorCapabilities {
   files?: boolean;
   /** `create` can make a new folder (`makeDir`) inside an approved one. */
   makeDir?: boolean;
+  /** Answers `listRepos`: the git clones directly inside a folder. */
+  repos?: boolean;
 }
 
 /** First message on the socket, executor → server. Anything else first is a
@@ -220,6 +222,7 @@ export type ExecutorMethod =
   | "readLines"
   | "grep"
   | "glob"
+  | "listRepos"
   | "isRunning"
   | "exists"
   | "start"
@@ -304,6 +307,18 @@ export interface SearchParams extends RefParams {
   pattern: string;
 }
 export type SearchResult = string[];
+
+/** A git clone directly inside the folder `listRepos` was asked about. */
+export interface LocalRepo {
+  /** On the wire form (`C:/…` from Windows). */
+  path: string;
+  /** `git remote get-url origin`, or null without one. */
+  origin: string | null;
+  /** The checked-out branch, or null (detached, or unreadable). */
+  branch: string | null;
+  /** Files with uncommitted changes. */
+  changes: number;
+}
 
 /** How long the server waits for a `result` before giving up on a call.
  * `exec` gets the command's own timeout plus this margin, so the executor's

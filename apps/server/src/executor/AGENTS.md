@@ -36,6 +36,7 @@ The local executor: `main.ts` is a second tsup entry (`dist/executor.js`) that t
 - `readLines`/`grep`/`glob` (`files.ts`) run on a resolved path, never follow a symlink, and are offered only for direct refs and only to a server told `files: true`.
 
 - `create` with `makeDir` makes one folder (`NEW_FOLDER_RE`, one segment) directly inside an approved one, then re-checks it; nothing else makes a directory.
+- `listRepos` reads only the immediate children of an approved folder, never through a symlink, capped at `MAX_LISTED_REPOS`; the server only ever asks it of `defaultRoot`. A new optional capability is copied in `validateHello` (`ws/executor.ts`) or the server never sees it.
 
 ## Terminals (terminal.ts)
 

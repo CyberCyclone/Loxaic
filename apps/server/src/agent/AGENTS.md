@@ -28,6 +28,8 @@ The agent's server-side pieces: builtin tool execution (`executor.ts`), the per-
 
 - A `newFolder` workspace's folder is named by the server (`newFolderName`) inside the executor's `defaultRoot`, never by the client.
 - On an executor with `makeDir`, a folder outside its `defaultRoot` is only for a request from the session that registered it (`sessionId`, via `authenticateWithSession`); from any other session refuse it.
+- A local workspace's `github.reused` is accepted only when `listLocalRepos` (asked of the machine at creation) lists that exact folder with the same repository; its `cloneUrl` is the origin the machine reported, never the client's. A new clone is checked through `parseWorkspaceInput({kind:"github"})` and named by `newFolderName`.
+- A device clone (`cloneOnMachine`) uses the machine's own git login with `GIT_TERMINAL_PROMPT=0`; never pass it the Loxaic GitHub token or the egress proxy.
 
 ## Workspace prompt (workspace.ts)
 

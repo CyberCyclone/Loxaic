@@ -214,3 +214,63 @@ describe("/ws/executor, the desktop's own folder", () => {
     expect(getExecutor("laptop-1")?.defaultRoot).toBeNull();
   });
 });
+
+describe("GET /v1/executors/:id/repos", () => {
+  /** A desktop with a Loxaic folder that answers `listRepos` with these clones. */
+  async function desktopWithClones(clones: unknown, capabilities: Record<string, unknown> = { repos: true }) {
+    const ws = await connectedExecutor({
+      roots: ["/Users/casey/code", "/Users/casey/Loxaic"],
+      defaultRoot: "/Users/casey/Loxaic",
+      capabilities: { direct: true, container: false, makeDir: true, ...capabilities },
+    });
+    const asked: unknown[] = [];
+    ws.on("message", (data) => {
+      const msg = JSON.parse((data as Buffer).toString()) as ServerToExecutor;
+      if (msg.type !== "call") return;
+      asked.push({ method: msg.method, params: msg.params });
+      ws.send(JSON.stringify(
+        typeof clones === "string"
+          ? { type: "result", id: msg.id, ok: false, error: clones }
+          : { type: "result", id: msg.id, ok: true, value: clones },
+      ));
+    });
+    return asked;
+  }
+
+  it("asks the machine about its Loxaic folder and names each clone's GitHub repository", async () => {
+    const asked = await desktopWithClones([
+      { path: "/Users/casey/Loxaic/app", origin: "git@github.com:octo/app.git", branch: "main", changes: 3 },
+      { path: "/Users/casey/Loxaic/mine", origin: null, branch: null, changes: 0 },
+    ]);
+    const res = await app.inject({ method: "GET", url: "/v1/executors/laptop-1/repos" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual([
+      { path: "/Users/casey/Loxaic/app", origin: "git@github.com:octo/app.git", repo: "octo/app", branch: "main", changes: 3 },
+      { path: "/Users/casey/Loxaic/mine", origin: null, repo: null, branch: null, changes: 0 },
+    ]);
+    expect(asked).toEqual([{ method: "listRepos", params: { ref: "/Users/casey/Loxaic" } }]);
+  });
+
+  it("has nothing to offer from a desktop too old to list its clones, and does not ask it", async () => {
+    const asked = await desktopWithClones([], {});
+    const res = await app.inject({ method: "GET", url: "/v1/executors/laptop-1/repos" });
+    expect(res.json()).toEqual([]);
+    expect(asked).toEqual([]);
+  });
+
+  it("passes on the machine's own refusal as a 502", async () => {
+    await desktopWithClones("git is not installed");
+    const res = await app.inject({ method: "GET", url: "/v1/executors/laptop-1/repos" });
+    expect(res.statusCode).toBe(502);
+    expect(res.json()).toEqual({ error: "git is not installed" });
+  });
+
+  it("is not found for a machine that is not the caller's, or not connected", async () => {
+    const ws = await open("other");
+    const welcome = nextMessage(ws);
+    ws.send(JSON.stringify(hello({ executorId: "their-laptop", capabilities: { direct: true, container: false, repos: true } })));
+    expect(await welcome).toEqual({ type: "welcome" });
+    expect((await app.inject({ method: "GET", url: "/v1/executors/their-laptop/repos" })).statusCode).toBe(404);
+    expect((await app.inject({ method: "GET", url: "/v1/executors/nowhere/repos" })).statusCode).toBe(404);
+  });
+});

@@ -581,6 +581,16 @@ async function createConfigFor(
         isolation: workspace.isolation,
         ownerId,
         ...(workspace.newFolder ? { makeDir: true } : {}),
+        ...(workspace.github && !workspace.github.reused && workspace.github.baseBranch && workspace.github.branch
+          ? {
+              clone: {
+                repo: workspace.github.repo,
+                url: workspace.github.cloneUrl,
+                baseBranch: workspace.github.baseBranch,
+                branch: workspace.github.branch,
+              },
+            }
+          : {}),
       },
     };
   }

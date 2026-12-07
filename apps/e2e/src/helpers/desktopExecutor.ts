@@ -43,6 +43,9 @@ export async function startDesktopExecutor(opts: {
   /** Folders the person approved on this desktop, and which of them is its
    * Loxaic folder (`defaultFolder`, one of `roots`), as its store holds them. */
   folders?: { roots: string[]; defaultFolder?: string };
+  /** git configuration of this desktop's own (`GIT_CONFIG_*`): how a spec
+   * gives it a GitHub login of its own, the way a person's machine has one. */
+  gitConfig?: Record<string, string>;
 }): Promise<DesktopExecutor> {
   const id = `e2e-desktop-${String(Date.now())}-${Math.random().toString(36).slice(2, 8)}`;
   const dir = mkdtempSync(path.join(tmpdir(), 'loxaic-e2e-desktop-'));
@@ -58,6 +61,7 @@ export async function startDesktopExecutor(opts: {
       LOXAIC_EXECUTOR_ID: id,
       LOXAIC_EXECUTOR_NAME: opts.name,
       LOXAIC_EXECUTOR_ROOTS_FILE: path.join(dir, 'roots.json'),
+      ...gitConfigEnv(opts.gitConfig ?? {}),
     },
   });
   const stdin = child.stdin;
@@ -114,4 +118,14 @@ export async function startDesktopExecutor(opts: {
     throw err;
   }
   return { id, asked, setNode: send, stop };
+}
+
+function gitConfigEnv(config: Record<string, string>): Record<string, string> {
+  const entries = Object.entries(config);
+  const env: Record<string, string> = { GIT_CONFIG_COUNT: String(entries.length) };
+  entries.forEach(([key, value], i) => {
+    env[`GIT_CONFIG_KEY_${String(i)}`] = key;
+    env[`GIT_CONFIG_VALUE_${String(i)}`] = value;
+  });
+  return entries.length === 0 ? {} : env;
 }

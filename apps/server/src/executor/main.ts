@@ -169,7 +169,7 @@ function connect(): void {
           executorId,
           name,
           platform: process.platform,
-          capabilities: { direct: true, container, shell: shell !== null, files: true, makeDir: true },
+          capabilities: { direct: true, container, shell: shell !== null, files: true, makeDir: true, repos: true },
           roots: roots.map((r) => toWirePath(r)),
           ...defaultRootField(),
           ...(nodeControl ? { node: nodeControl } : {}),
