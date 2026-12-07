@@ -30,7 +30,8 @@ The per-run `Toolset` (builtins plus the user's MCP servers), approval policy, M
 ## Credentials and transports
 
 - Encrypt credentials with AES-256-GCM (`secrets.ts`, key `MCP_ENCRYPTION_KEY`, fallback `BETTER_AUTH_SECRET`) and `redact()` them out of every error path.
-- stdio children get only `PATH`/`HOME` + row env + secrets (+ the catalog launch's env, last), never `process.env`.
+- A custom stdio server runs a command on the host: it spawns only while its owner is an admin, checked in `resolveEntry` before the cache (`host-commands.ts`); non-admins cannot create, enable or change its command, args or env (403 `admin_required`). HTTP and catalog servers stay per-user.
+- stdio children get only `PATH`/`HOME` + row env + secrets, never `process.env`; a catalog child gets `PATH`/`HOME`, only its entry's `secretKeys` and its launch env — never `row.env` or other secret names, which the routes also refuse.
 - HTTP transports re-run the SSRF guard on every request unless the user confirmed `allowPrivateNetwork`.
 - Spawn catalog servers (`catalog.ts`, stdio-only) from the installed package's bin (e.g. `@brave/brave-search-mcp-server`), never `npx`.
 - A catalog server's launch comes from `resolveLaunch()` at connect (`stdioLaunch`), never from its row, and sets `ELECTRON_RUN_AS_NODE`; a `builtinKey` missing from the catalog refuses to start.

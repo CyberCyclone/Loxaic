@@ -4,7 +4,9 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { db, eq } from "@loxaic/db";
 import { mcpServers } from "@loxaic/db/schema";
+import { isAdmin } from "../streams/authz.ts";
 import { catalogEntry } from "./catalog.ts";
+import { catalogChildSecrets, McpAdminRequiredError, runsHostCommand } from "./host-commands.ts";
 import { mcpFetch } from "./http-fetch.ts";
 import { decryptSecrets, redact } from "./secrets.ts";
 import { MAX_TOOLS_PER_SERVER, sanitizeToolMeta, type SanitizedToolMeta } from "./sanitize.ts";
@@ -76,21 +78,25 @@ export function stdioLaunch(
     const entry = catalogEntry(row.builtinKey);
     if (!entry) throw new Error(`built-in MCP server "${row.builtinKey}" is not in this version of Loxaic`);
     const launch = entry.resolveLaunch();
-    return { command: launch.command, args: launch.args, env: childEnv(row, secrets, launch.env) };
+    // Never the row's own env either, and only the secrets the entry declares:
+    // any user may add a catalog server, and `NODE_OPTIONS` in its env is code
+    // run on the host (host-commands.ts).
+    const env = childEnv({}, catalogChildSecrets(secrets, entry.secretKeys), launch.env);
+    return { command: launch.command, args: launch.args, env };
   }
   if (!row.command) throw new Error("stdio MCP server has no command configured");
   const args = Array.isArray(row.args) ? (row.args as unknown[]).map(String) : [];
-  return { command: row.command, args, env: childEnv(row, secrets, {}) };
+  return { command: row.command, args, env: childEnv(asStringRecord(row.env), secrets, {}) };
 }
 
-function childEnv(row: McpServerRow, secrets: Record<string, string>, launchEnv: Record<string, string>) {
+function childEnv(rowEnv: Record<string, string>, secrets: Record<string, string>, launchEnv: Record<string, string>) {
   // Deliberately NOT process.env: the child sees only what it needs, so
   // the server process can never read the host's own secrets. The launch's
   // own env goes last, so a row cannot unset what the catalog needs.
   return {
     ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
     ...(process.env.HOME ? { HOME: process.env.HOME } : {}),
-    ...asStringRecord(row.env),
+    ...rowEnv,
     ...secrets,
     ...launchEnv,
   };
@@ -164,6 +170,14 @@ async function recordConnectResult(serverId: string, error: string | null): Prom
 
 async function resolveEntry(userId: string, row: McpServerRow): Promise<Entry> {
   const key = keyOf(userId, row.id);
+  // Asked on the cached path too, and before it: a live child of an owner who
+  // is no longer an admin must stop at its next use, not at its idle reap.
+  // Never remembered as a connect failure (nothing was tried) nor written to
+  // `lastError`, which describes the server rather than who may run it.
+  if (runsHostCommand(row) && !(await isAdmin(row.ownerId))) {
+    await dropEntry(userId, row.id);
+    throw new McpAdminRequiredError(row.name);
+  }
   const existing = active.get(key);
   if (existing?.configStamp === stampOf(row)) {
     existing.lastUsedAt = Date.now();

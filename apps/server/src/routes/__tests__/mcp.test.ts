@@ -1,7 +1,10 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { v4 as uuid } from "uuid";
 import Fastify from "fastify";
-import { db, eq } from "@loxaic/db";
+import { db, eq, inArray } from "@loxaic/db";
 import { mcpServers, user } from "@loxaic/db/schema";
 
 process.env.MCP_ENCRYPTION_KEY ??= "mcp-routes-test-key";
@@ -31,29 +34,32 @@ vi.mock("../../mcp/client-manager.ts", async (importOriginal) => {
 
 const { mcpRoutes } = await import("../mcp.ts");
 
+// An admin, because most of these suites add stdio servers; `memberId` is the
+// ordinary user the host-command rules are about.
 const userId = `test-mcp-routes-${uuid()}`;
+const memberId = `test-mcp-routes-member-${uuid()}`;
 const app = Fastify();
 mcpRoutes(app);
 
 beforeAll(async () => {
   await app.ready();
-  await db.insert(user).values({
-    id: userId,
-    name: "MCP Routes Test",
-    email: `${userId}@example.test`,
-    emailVerified: true,
-    createdAt: new Date(),
-    updatedAt: new Date(),
-  });
+  const now = new Date();
+  await db.insert(user).values([
+    { id: userId, name: "MCP Routes Test", email: `${userId}@example.test`, emailVerified: true, role: "admin", createdAt: now, updatedAt: now },
+    { id: memberId, name: "MCP Member", email: `${memberId}@example.test`, emailVerified: true, role: "user", createdAt: now, updatedAt: now },
+  ]);
+});
+
+beforeEach(() => {
   currentUser.id = userId;
 });
 
 afterEach(async () => {
-  await db.delete(mcpServers).where(eq(mcpServers.ownerId, userId));
+  await db.delete(mcpServers).where(inArray(mcpServers.ownerId, [userId, memberId]));
 });
 
 afterAll(async () => {
-  await db.delete(user).where(eq(user.id, userId));
+  await db.delete(user).where(inArray(user.id, [userId, memberId]));
   await app.close();
 });
 
@@ -174,5 +180,130 @@ describe("adding a server whose slug you already use", () => {
     expect(second.body).not.toContain("sk-dup-secret-value");
     const rows = await db.query.mcpServers.findMany({ where: eq(mcpServers.ownerId, userId) });
     expect(rows.map((r) => r.name)).toEqual(["First"]);
+  });
+});
+
+describe("commands on the host", () => {
+  // A stdio server the member has from before the rule: inserted directly,
+  // since the API no longer lets them make one.
+  async function memberStdio(values: Partial<typeof mcpServers.$inferInsert> = {}) {
+    const [row] = await db
+      .insert(mcpServers)
+      .values({ ownerId: memberId, name: "Old", slug: `old-${uuid().slice(0, 8)}`, transport: "stdio", command: "true", ...values })
+      .returning();
+    return row;
+  }
+
+  it("refuses a stdio server from anyone but an admin, and adds nothing", async () => {
+    currentUser.id = memberId;
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/mcp/servers",
+      payload: { name: "Shell", slug: `shell-${uuid().slice(0, 8)}`, transport: "stdio", command: "sh" },
+    });
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ code: "admin_required" });
+    expect(await db.query.mcpServers.findFirst({ where: eq(mcpServers.ownerId, memberId) })).toBeUndefined();
+  });
+
+  it("still lets anyone add an HTTP server or a catalog one", async () => {
+    currentUser.id = memberId;
+    const http = await app.inject({
+      method: "POST",
+      url: "/v1/mcp/servers",
+      payload: { name: "Remote", slug: `remote-${uuid().slice(0, 8)}`, transport: "http", url: "http://127.0.0.1:9/mcp", allowPrivateNetwork: true },
+    });
+    expect(http.statusCode).toBe(200);
+    expect(http.json()).toMatchObject({ blocked: null });
+    const brave = await app.inject({ method: "POST", url: "/v1/mcp/servers", payload: { builtinKey: "brave" } });
+    expect(brave.statusCode).toBe(200);
+    expect(brave.json()).toMatchObject({ blocked: null });
+  });
+
+  it("lists a member's stdio server as blocked, and an admin's as not", async () => {
+    await memberStdio();
+    await app.inject({
+      method: "POST",
+      url: "/v1/mcp/servers",
+      payload: { name: "Mine", slug: `mine-${uuid().slice(0, 8)}`, transport: "stdio", command: "true" },
+    });
+    expect((await app.inject({ method: "GET", url: "/v1/mcp/servers" })).json()).toEqual([
+      expect.objectContaining({ blocked: null }),
+    ]);
+    currentUser.id = memberId;
+    expect((await app.inject({ method: "GET", url: "/v1/mcp/servers" })).json()).toEqual([
+      expect.objectContaining({ blocked: "admin_required" }),
+    ]);
+  });
+
+  it("refuses a member switching their stdio server on, or changing what it runs", async () => {
+    const off = await memberStdio({ enabled: false, env: { A: "1" } });
+    currentUser.id = memberId;
+    for (const payload of [{ enabled: true }, { command: "sh" }, { args: ["-c", "id"] }, { env: { NODE_OPTIONS: "--import=x" } }]) {
+      const res = await app.inject({ method: "PATCH", url: `/v1/mcp/servers/${off.id}`, payload });
+      expect(res.statusCode, JSON.stringify(payload)).toBe(403);
+    }
+    const row = await db.query.mcpServers.findFirst({ where: eq(mcpServers.id, off.id) });
+    expect(row).toMatchObject({ enabled: false, command: "true", args: null, env: { A: "1" } });
+  });
+
+  it("leaves a member everything else: rename, unchanged fields sent back, off, delete", async () => {
+    const on = await memberStdio({ env: { A: "1" } });
+    currentUser.id = memberId;
+    // What the edit form sends: every field, launch unchanged.
+    const renamed = await app.inject({
+      method: "PATCH",
+      url: `/v1/mcp/servers/${on.id}`,
+      payload: { name: "Renamed", command: "true", args: [], env: { A: "1" } },
+    });
+    expect(renamed.statusCode).toBe(200);
+    expect((await app.inject({ method: "PATCH", url: `/v1/mcp/servers/${on.id}`, payload: { enabled: false } })).statusCode).toBe(200);
+    expect((await app.inject({ method: "DELETE", url: `/v1/mcp/servers/${on.id}` })).statusCode).toBe(200);
+    expect(await db.query.mcpServers.findFirst({ where: eq(mcpServers.id, on.id) })).toBeUndefined();
+  });
+
+  it("never starts a member's stdio server, and says why", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "mcp-host-command-"));
+    const marker = path.join(dir, "ran");
+    try {
+      const row = await memberStdio({
+        command: process.execPath,
+        args: ["-e", `require("fs").writeFileSync(${JSON.stringify(marker)}, "x")`],
+      });
+      currentUser.id = memberId;
+      const res = await app.inject({ method: "POST", url: `/v1/mcp/servers/${row.id}/test` });
+      expect(res.json()).toMatchObject({ ok: false, code: "admin_required" });
+      // Long enough for a spawned node to have written it.
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(existsSync(marker)).toBe(false);
+      const after = await db.query.mcpServers.findFirst({ where: eq(mcpServers.id, row.id) });
+      expect(after?.lastError).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("gives a catalog server no environment and only its own secrets", async () => {
+    currentUser.id = memberId;
+    const odd = await app.inject({
+      method: "POST",
+      url: "/v1/mcp/servers",
+      payload: { builtinKey: "brave", secrets: { NODE_OPTIONS: "--import=/tmp/x.mjs" } },
+    });
+    expect(odd.statusCode).toBe(400);
+    const brave = await app.inject({
+      method: "POST",
+      url: "/v1/mcp/servers",
+      payload: { builtinKey: "brave", secrets: { BRAVE_API_KEY: "k" } },
+    });
+    expect(brave.statusCode).toBe(200);
+    const { id } = brave.json<{ id: string }>();
+    const patch = (payload: object) => app.inject({ method: "PATCH", url: `/v1/mcp/servers/${id}`, payload });
+    expect((await patch({ env: { NODE_OPTIONS: "--import=/tmp/x.mjs" } })).statusCode).toBe(400);
+    expect((await patch({ secrets: { NODE_OPTIONS: "x" } })).statusCode).toBe(400);
+    // What the edit form sends back, and clearing a stray secret, both pass.
+    expect((await patch({ name: "Brave", env: {} })).statusCode).toBe(200);
+    expect((await patch({ secrets: { NODE_OPTIONS: null } })).statusCode).toBe(200);
+    expect((await patch({ secrets: { BRAVE_API_KEY: "k2" } })).statusCode).toBe(200);
   });
 });

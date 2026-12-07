@@ -24,7 +24,7 @@ type Row =
 
 export default function McpScreen() {
   const shell = useShell();
-  const { token } = useSession();
+  const { token, isAdmin } = useSession();
   const { servers, catalog, loading, create, update, toggle, setDefaults, remove, test } = useMcpServers(token);
   const { showToast } = useToastHelper();
   const [modalOpen, setModalOpen] = useState(false);
@@ -134,6 +134,7 @@ export default function McpScreen() {
         onClose={() => { setModalOpen(false); }}
         onSave={handleSave}
         editing={editing}
+        canRunHostCommands={isAdmin}
       />
       <McpToolsSheet server={toolsFor} onClose={() => { setToolsFor(null); }} test={test} update={update} />
     </VStack>
