@@ -270,7 +270,7 @@ export function McpServerModal({ open, onClose, onSave, editing, canRunHostComma
 
             {launchLocked && (
               <Text testID="mcp.serverModal.launchLocked" size="xs" className="text-muted-foreground">
-                This server runs a command on the host. Only an administrator can change or switch on what it runs.
+                This server runs a command on the host. Only an administrator can change or switch on what it runs, or its environment and secrets.
               </Text>
             )}
 
@@ -396,6 +396,7 @@ export function McpServerModal({ open, onClose, onSave, editing, canRunHostComma
               <Textarea size="md" className="border-border bg-card">
                 <TextareaInput
                   testID="mcp.serverModal.secrets"
+                  editable={!launchLocked}
                   value={secretsText}
                   onChangeText={setSecretsText}
                   placeholder={'API_KEY=sk-...'}

@@ -80,13 +80,22 @@ export function stdioLaunch(
     const launch = entry.resolveLaunch();
     // Never the row's own env either, and only the secrets the entry declares:
     // any user may add a catalog server, and `NODE_OPTIONS` in its env is code
-    // run on the host (host-commands.ts).
-    const env = childEnv({}, catalogChildSecrets(secrets, entry.secretKeys), launch.env);
+    // run on the host (host-commands.ts). A declared key that an older form
+    // saved in the row's env still reaches it, below a stored secret.
+    const declared = { ...asStringRecord(row.env), ...secrets };
+    const env = childEnv({}, catalogChildSecrets(declared, entry.secretKeys), launch.env);
     return { command: launch.command, args: launch.args, env };
   }
   if (!row.command) throw new Error("stdio MCP server has no command configured");
   const args = Array.isArray(row.args) ? (row.args as unknown[]).map(String) : [];
   return { command: row.command, args, env: childEnv(asStringRecord(row.env), secrets, {}) };
+}
+
+/** The declared secret keys an older form saved in a catalog row's plaintext
+ * env. They reach the child (`stdioLaunch`), so they are redacted like secrets. */
+function legacyCatalogKeys(row: McpServerRow): Record<string, string> {
+  const entry = row.builtinKey ? catalogEntry(row.builtinKey) : undefined;
+  return entry ? catalogChildSecrets(asStringRecord(row.env), entry.secretKeys) : {};
 }
 
 function childEnv(rowEnv: Record<string, string>, secrets: Record<string, string>, launchEnv: Record<string, string>) {
@@ -127,7 +136,7 @@ function keepStderrTail(stream: Stream | null, redactions: Record<string, string
 
 async function connect(userId: string, row: McpServerRow): Promise<Entry> {
   const secrets = rowSecrets(row);
-  const redactions: Record<string, string> = { ...secrets };
+  const redactions: Record<string, string> = { ...legacyCatalogKeys(row), ...secrets };
   const client = new Client({ name: "loxaic", version: "1.0.0" });
   let stderrTail = (): string => "";
 
@@ -258,7 +267,7 @@ export async function callServerTool(
  * For the outer catches (the `/test` route and the registry's per-run
  * warning), which only have the row. */
 export function redactionsFor(row: McpServerRow): Record<string, string> {
-  return rowSecrets(row);
+  return { ...legacyCatalogKeys(row), ...rowSecrets(row) };
 }
 
 export async function dropEntry(userId: string, serverId: string): Promise<void> {

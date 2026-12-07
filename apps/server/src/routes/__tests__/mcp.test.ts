@@ -239,12 +239,41 @@ describe("commands on the host", () => {
   it("refuses a member switching their stdio server on, or changing what it runs", async () => {
     const off = await memberStdio({ enabled: false, env: { A: "1" } });
     currentUser.id = memberId;
-    for (const payload of [{ enabled: true }, { command: "sh" }, { args: ["-c", "id"] }, { env: { NODE_OPTIONS: "--import=x" } }]) {
+    for (const payload of [
+      { enabled: true },
+      { command: "sh" },
+      { args: ["-c", "id"] },
+      { env: { NODE_OPTIONS: "--import=x" } },
+      { env: { A: "2" } },
+      // A secret is the child's environment too.
+      { secrets: { NODE_OPTIONS: "--import=x" } },
+    ]) {
       const res = await app.inject({ method: "PATCH", url: `/v1/mcp/servers/${off.id}`, payload });
       expect(res.statusCode, JSON.stringify(payload)).toBe(403);
     }
     const row = await db.query.mcpServers.findFirst({ where: eq(mcpServers.id, off.id) });
-    expect(row).toMatchObject({ enabled: false, command: "true", args: null, env: { A: "1" } });
+    expect(row).toMatchObject({ enabled: false, command: "true", args: null, env: { A: "1" }, secrets: null });
+  });
+
+  it("reads what the edit form sends back, trimmed and reordered, as unchanged", async () => {
+    // A row an admin set up with a padded arg, an empty one, and env the form
+    // turns into trimmed strings; jsonb also stores keys in its own order.
+    const on = await memberStdio({ args: ["--flag", " padded ", ""], env: { BB: "1", A: " 2 ", N: 3 } });
+    currentUser.id = memberId;
+    const renamed = await app.inject({
+      method: "PATCH",
+      url: `/v1/mcp/servers/${on.id}`,
+      payload: { name: "Renamed", command: " true ", args: ["--flag", "padded"], env: { N: "3", A: "2", BB: "1" } },
+    });
+    expect(renamed.statusCode).toBe(200);
+    // Nothing it runs was rewritten by the round trip.
+    const row = await db.query.mcpServers.findFirst({ where: eq(mcpServers.id, on.id) });
+    expect(row).toMatchObject({ name: "Renamed", args: ["--flag", " padded ", ""], env: { BB: "1", A: " 2 ", N: 3 } });
+    // A real change is still refused, and so is a key the row lacks.
+    for (const env of [{ N: "3", A: "2", BB: "9" }, { N: "3", A: "2", BB: "1", C: "1" }]) {
+      const res = await app.inject({ method: "PATCH", url: `/v1/mcp/servers/${on.id}`, payload: { env } });
+      expect(res.statusCode, JSON.stringify(env)).toBe(403);
+    }
   });
 
   it("leaves a member everything else: rename, unchanged fields sent back, off, delete", async () => {

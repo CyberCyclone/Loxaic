@@ -71,6 +71,16 @@ describe("stdioLaunch", () => {
     expect(env.BRAVE_API_KEY).toBe("key");
   });
 
+  it("still hands a catalog server a declared key an older form saved in its env", () => {
+    // The old modal showed an Environment field for built-ins, and the new one
+    // can neither show nor clear it, so a key kept there must still work.
+    const legacy = row({ builtinKey: "brave", env: { BRAVE_API_KEY: "from-env", NODE_OPTIONS: "--import=/tmp/a.mjs" } });
+    const { env } = stdioLaunch(legacy, {});
+    expect(env.BRAVE_API_KEY).toBe("from-env");
+    expect(env).not.toHaveProperty("NODE_OPTIONS");
+    expect(stdioLaunch(legacy, { BRAVE_API_KEY: "stored" }).env.BRAVE_API_KEY).toBe("stored");
+  });
+
   it("never lets a row unset what the catalog's launch needs", () => {
     const launch = stdioLaunch(row({ builtinKey: "brave", env: { ELECTRON_RUN_AS_NODE: "" } }), {
       ELECTRON_RUN_AS_NODE: "0",

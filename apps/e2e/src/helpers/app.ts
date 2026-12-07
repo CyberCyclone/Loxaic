@@ -1627,6 +1627,18 @@ export async function addMockMcpServer(
   return id;
 }
 
+/** Deletes one of the user's MCP servers through the API; a server already gone is not an error. */
+export async function deleteMcpServer(creds: Pick<Credentials, 'email' | 'password'>, serverId: string): Promise<void> {
+  const token = await apiToken(creds);
+  const res = await fetch(`${BASE_URL}/v1/mcp/servers/${serverId}`, {
+    method: 'DELETE',
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (!res.ok && res.status !== 404) {
+    throw new Error(`[e2e] deleting MCP server failed (${String(res.status)}): ${await res.text()}`);
+  }
+}
+
 /** Sets a server's per-kind defaults straight through the API. */
 export async function setMcpDefaults(
   creds: Pick<Credentials, 'email' | 'password'>,

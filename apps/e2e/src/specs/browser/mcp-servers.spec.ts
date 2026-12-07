@@ -24,7 +24,7 @@ import { BASE_URL } from '../../../scripts/standup.ts';
 import { apiToken, provisionAdmin, provisionUser, uniqueCreds, type Credentials } from '../../helpers/auth.ts';
 import { shot } from '../../helpers/screenshot.ts';
 import { isVisible, tap, testIdSelector, typeInto, waitForGone, waitForVisible } from '../../helpers/selectors.ts';
-import { listMcpServers, openMcpServers, signIn, signOut } from '../../helpers/app.ts';
+import { deleteMcpServer, listMcpServers, openMcpServers, signIn, signOut } from '../../helpers/app.ts';
 import { setWindowSize } from '../../helpers/window.ts';
 
 /**
@@ -113,6 +113,18 @@ describe('MCP servers', () => {
     await signIn(creds);
   });
 
+  /** Names of the servers this spec adds to the shared admin, removed in
+   * `after` (by name, so a test that failed after saving still cleans up): an
+   * enabled stdio row left behind would spawn in every later admin run. */
+  const created: string[] = [];
+
+  after(async () => {
+    const servers = await listMcpServers(creds).catch(() => []);
+    for (const server of servers.filter((s) => created.includes(s.name))) {
+      await deleteMcpServer(creds, server.id).catch(() => undefined);
+    }
+  });
+
   /**
    * Both tests open the Add modal, and a failure inside one leaves it open —
    * its backdrop then covers the sidebar, so the *next* test fails on an
@@ -163,6 +175,7 @@ describe('MCP servers', () => {
     // Unique: the admin is shared by every spec in the run, and the name
     // becomes the slug, which must be unique per owner.
     const name = `Secret Holder ${Date.now().toString(36)}`;
+    created.push(name);
     await openMcpServers();
     await tap('mcp.addServer');
     await waitForVisible('mcp.serverModal.dialog');

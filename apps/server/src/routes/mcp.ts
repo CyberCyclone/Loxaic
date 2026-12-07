@@ -51,15 +51,34 @@ function undeclaredSecret(patch: Record<string, unknown>, declared: readonly { e
 
 /** Whether a stdio patch changes what the server runs. Compared against the
  * row rather than refused on sight: a form that sends every field back on a
- * rename must not read as an attempt to change the command. */
+ * rename must not read as an attempt to change the command. Both sides are
+ * normalised the way the edit form normalises what it sends back (args trimmed,
+ * empty ones dropped; env values as trimmed strings, in any key order). A
+ * secret is part of the child's environment, so setting one changes it too. */
 function changesLaunch(existing: McpServerRow, body: Record<string, unknown>): boolean {
-  if (typeof body.command === "string" && body.command.trim() !== (existing.command ?? "")) return true;
-  if (Array.isArray(body.args) && JSON.stringify(body.args.map(String)) !== JSON.stringify(existing.args ?? [])) {
-    return true;
-  }
+  if (typeof body.command === "string" && body.command.trim() !== (existing.command ?? "").trim()) return true;
+  if (Array.isArray(body.args) && !sameList(launchArgs(body.args), launchArgs(existing.args))) return true;
   const env = asOptionalRecord(body.env);
-  if (env && JSON.stringify(env) !== JSON.stringify(existing.env ?? {})) return true;
+  if (env && !sameEnv(env, asOptionalRecord(existing.env) ?? {})) return true;
+  const secrets = asOptionalRecord(body.secrets);
+  if (secrets && Object.values(secrets).some((v) => typeof v === "string" && v.length > 0)) return true;
   return false;
+}
+
+function launchArgs(value: unknown): string[] {
+  return Array.isArray(value) ? value.map((a) => String(a).trim()).filter(Boolean) : [];
+}
+
+function sameList(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+function sameEnv(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((k) => Object.hasOwn(b, k) && String(a[k]).trim() === String(b[k]).trim())
+  );
 }
 
 function asOptionalRecord(value: unknown): Record<string, unknown> | undefined {
@@ -277,8 +296,11 @@ export function mcpRoutes(app: FastifyInstance) {
     const admin = await isAdmin(userId);
     // A non-admin keeps every control over their own stdio row except what
     // makes it run: they can rename it, set its tools, switch it off and
-    // delete it, but not switch it on or change its command.
-    if (runsHostCommand(existing) && !admin) {
+    // delete it, but not switch it on or change its command, env or secrets.
+    // What they send back unchanged is not written either, so the form's
+    // trimming never rewrites what an admin set.
+    const launchFrozen = runsHostCommand(existing) && !admin;
+    if (launchFrozen) {
       if ((body.enabled === true && !existing.enabled) || changesLaunch(existing, body)) return adminRequired(reply);
     }
     const catalog = existing.builtinKey ? catalogEntry(existing.builtinKey) : undefined;
@@ -300,9 +322,11 @@ export function mcpRoutes(app: FastifyInstance) {
     if (typeof body.name === "string" && body.name.trim()) patch.name = body.name.trim();
     if (typeof body.enabled === "boolean") patch.enabled = body.enabled;
     Object.assign(patch, defaults.values);
-    if (typeof body.command === "string" && existing.builtinKey === null) patch.command = body.command.trim();
-    if (Array.isArray(body.args) && existing.builtinKey === null) patch.args = body.args.map(String);
-    if (asOptionalRecord(body.env)) patch.env = asOptionalRecord(body.env);
+    if (!launchFrozen) {
+      if (typeof body.command === "string" && existing.builtinKey === null) patch.command = body.command.trim();
+      if (Array.isArray(body.args) && existing.builtinKey === null) patch.args = body.args.map(String);
+      if (asOptionalRecord(body.env)) patch.env = asOptionalRecord(body.env);
+    }
     if (asOptionalRecord(body.headers)) patch.headers = asOptionalRecord(body.headers);
 
     const allowPrivateNetwork =
