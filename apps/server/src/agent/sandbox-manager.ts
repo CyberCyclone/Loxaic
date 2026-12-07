@@ -199,14 +199,6 @@ export function hasActiveSandbox(conversationId: string): boolean {
 }
 
 /**
- * Reattaches to a conversation's sandbox iff one is already active in this
- * process — see {@link hasActiveSandbox}. Returns null rather than creating
- * anything when there isn't one. A stopped/idle-reaped sandbox counts as "not
- * active" even though its Postgres row and directory may still exist,
- * because reviving it here would be an implicit side effect of something
- * that looks like a read.
- */
-/**
  * Whether this conversation has ever had a sandbox, live or not. A local
  * `newFolder` workspace's folder (and a device clone in it) exists from the
  * first one on, and not before.
@@ -216,6 +208,15 @@ export async function hasHadSandbox(conversationId: string): Promise<boolean> {
   const row = await db.query.sandboxes.findFirst({ where: eq(sandboxes.conversationId, conversationId), columns: { id: true } });
   return row !== undefined;
 }
+
+/**
+ * Reattaches to a conversation's sandbox iff one is already active in this
+ * process — see {@link hasActiveSandbox}. Returns null rather than creating
+ * anything when there isn't one. A stopped/idle-reaped sandbox counts as "not
+ * active" even though its Postgres row and directory may still exist,
+ * because reviving it here would be an implicit side effect of something
+ * that looks like a read.
+ */
 
 export async function attachActiveSandbox(conversationId: string): Promise<SandboxHandle | null> {
   const entry = active.get(conversationId);
