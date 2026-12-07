@@ -20,10 +20,11 @@
  * changes, only whether the total content passes the fold.
  */
 import { browser } from '@wdio/globals';
-import { provisionUser, uniqueCreds, type Credentials } from '../../helpers/auth.ts';
+import { BASE_URL } from '../../../scripts/standup.ts';
+import { apiToken, provisionAdmin, provisionUser, uniqueCreds, type Credentials } from '../../helpers/auth.ts';
 import { shot } from '../../helpers/screenshot.ts';
 import { isVisible, tap, testIdSelector, typeInto, waitForGone, waitForVisible } from '../../helpers/selectors.ts';
-import { listMcpServers, openMcpServers, signIn } from '../../helpers/app.ts';
+import { deleteMcpServer, listMcpServers, openMcpServers, signIn, signOut } from '../../helpers/app.ts';
 import { setWindowSize } from '../../helpers/window.ts';
 
 /**
@@ -106,9 +107,22 @@ describe('MCP servers', () => {
     // modal that is working correctly. Width stays wide so the shell keeps its
     // desktop layout, matching what the screenshots show.
     await setWindowSize(1440, 720);
-    creds = uniqueCreds();
-    await provisionUser(creds);
+    // The admin: the Add form's stdio fields, which these first two tests
+    // fill, are only offered to one (a stdio server runs a command on the host).
+    creds = await provisionAdmin();
     await signIn(creds);
+  });
+
+  /** Names of the servers this spec adds to the shared admin, removed in
+   * `after` (by name, so a test that failed after saving still cleans up): an
+   * enabled stdio row left behind would spawn in every later admin run. */
+  const created: string[] = [];
+
+  after(async () => {
+    const servers = await listMcpServers(creds).catch(() => []);
+    for (const server of servers.filter((s) => created.includes(s.name))) {
+      await deleteMcpServer(creds, server.id).catch(() => undefined);
+    }
   });
 
   /**
@@ -158,11 +172,15 @@ describe('MCP servers', () => {
   });
 
   it('stores a credential entered on the Add form encrypted, never in the environment', async () => {
+    // Unique: the admin is shared by every spec in the run, and the name
+    // becomes the slug, which must be unique per owner.
+    const name = `Secret Holder ${Date.now().toString(36)}`;
+    created.push(name);
     await openMcpServers();
     await tap('mcp.addServer');
     await waitForVisible('mcp.serverModal.dialog');
 
-    await typeInto('mcp.serverModal.name', 'Secret Holder');
+    await typeInto('mcp.serverModal.name', name);
     await typeInto('mcp.serverModal.command', '/usr/bin/true');
     await typeInto('mcp.serverModal.env', 'MY_SETTING=plain');
     await typeInto('mcp.serverModal.secrets', 'API_KEY=sk-not-a-real-key');
@@ -174,7 +192,7 @@ describe('MCP servers', () => {
     // UI cannot show. The route strips `secrets` and reports `secretKeys`,
     // so a key appearing there is proof it went through encryptSecrets.
     const servers = await listMcpServers(creds);
-    const row = servers.find((s) => s.name === 'Secret Holder');
+    const row = servers.find((s) => s.name === name);
     if (!row) throw new Error('[e2e] the server just created is not in the list');
 
     expect(row.secretKeys).toContain('API_KEY');
@@ -182,5 +200,36 @@ describe('MCP servers', () => {
     expect(row.env?.MY_SETTING).toBe('plain');
     expect(JSON.stringify(row.env ?? {})).not.toContain('sk-not-a-real-key');
     await shot('mcp-server-secret-stored-encrypted');
+  });
+
+  it('offers anyone but an admin only HTTP servers, and the server refuses a stdio one', async () => {
+    const member = uniqueCreds();
+    await provisionUser(member);
+    await signOut();
+    await signIn(member);
+    try {
+      await openMcpServers();
+      await tap('mcp.addServer');
+      await waitForVisible('mcp.serverModal.dialog');
+      await waitForVisible('mcp.serverModal.httpOnly');
+      await waitForVisible('mcp.serverModal.url');
+      expect(await isVisible('mcp.serverModal.command')).toBe(false);
+      await shot('mcp-add-server-http-only');
+      await tap('mcp.serverModal.cancel');
+      await waitForGone('mcp.serverModal.dialog');
+
+      // The form is a courtesy; the route is the rule.
+      const res = await fetch(`${BASE_URL}/v1/mcp/servers`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${await apiToken(member)}` },
+        body: JSON.stringify({ name: 'Shell', slug: 'shell', transport: 'stdio', command: 'sh' }),
+      });
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: 'admin_required' });
+      expect((await listMcpServers(member)).length).toBe(0);
+    } finally {
+      await signOut().catch(() => undefined);
+      await signIn(creds).catch(() => undefined);
+    }
   });
 });
