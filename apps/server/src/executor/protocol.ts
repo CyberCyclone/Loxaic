@@ -35,6 +35,8 @@ export interface ExecutorCapabilities {
   /** Answers `readLines`, `grep` and `glob` itself, without awk or rg.
    * Absent from an older executor, whose files are read with those. */
   files?: boolean;
+  /** `create` can make a new folder (`makeDir`) inside an approved one. */
+  makeDir?: boolean;
 }
 
 /** First message on the socket, executor → server. Anything else first is a
@@ -52,6 +54,10 @@ export interface HelloMessage {
    * chooser lists them); the executor re-checks every call against its own
    * current copy. */
   roots: string[];
+  /** Which of `roots` is the desktop's own default folder (`~/Loxaic`), the
+   * one work started from another device goes in. Absent when there is none
+   * (removed, or an older executor). */
+  defaultRoot?: string;
   /** This desktop's "Run models on this device" (#371), as its main process
    * last reported it. Absent from an executor too old to relay it, or before
    * the desktop has said; such a machine is never offered the remote switch. */
@@ -96,6 +102,8 @@ export function parseNodeControl(raw: unknown): NodeControlState | null {
 export interface RootsMessage {
   type: "roots";
   roots: string[];
+  /** As in the hello; null when the default folder was removed. */
+  defaultRoot?: string | null;
 }
 
 export type ResultMessage =
@@ -235,6 +243,9 @@ export const LOCAL_CONTAINER_PREFIX = "container:";
 export interface CreateParams {
   path: string;
   isolation: "direct" | "container";
+  /** Make `path` first: one new folder, named by the server, directly inside
+   * an approved one. Only sent to an executor that announced `makeDir`. */
+  makeDir?: boolean;
 }
 
 export interface CreateResult {

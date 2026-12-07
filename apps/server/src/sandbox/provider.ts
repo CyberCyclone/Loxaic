@@ -217,6 +217,8 @@ export interface CreateSandboxConfig {
     executorId: string;
     path: string;
     isolation: "direct" | "container";
+    /** Make `path` (one new folder) before using it. */
+    makeDir?: boolean;
     /** The conversation owner — the machine must be registered by them,
      * whoever's tool call is creating the sandbox. */
     ownerId: string;

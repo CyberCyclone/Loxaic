@@ -26,6 +26,9 @@ import {
 } from '@loxaic/api-client';
 import type { McpOverrides, ThinkingLevel } from '@loxaic/types';
 import { useEndpoint } from './useEndpoint';
+import { useLocalExecutor } from './useLocalExecutor';
+import { defaultWorkspaceChoice } from '@/lib/defaultWorkspace';
+import { getExecutors, type ExecutorView } from '@loxaic/api-client';
 import { NOT_SENT_RECONNECTING, connectionState, disconnectedCopy, isOffline } from '@/lib/connection';
 import { onReconnectRequest, trackSocket, untrackSocket } from '@/lib/connectionMonitor';
 import type { RunLimitsLink } from '@/lib/runLimits';
@@ -181,10 +184,42 @@ export function useAgentSession(
    */
   const [pendingWorkspace, setPendingWorkspaceState] = useState<WorkspaceChoice>({ kind: 'scratch' });
   const pendingWorkspaceRef = useRef<WorkspaceChoice>({ kind: 'scratch' });
-  const setPendingWorkspace = useCallback((ws: WorkspaceChoice) => {
+  const placePendingWorkspace = useCallback((ws: WorkspaceChoice) => {
     pendingWorkspaceRef.current = ws;
     setPendingWorkspaceState(ws);
   }, []);
+  // Until the person picks one, the next run's workspace follows the default
+  // (lib/defaultWorkspace.ts), which on the desktop can only be known once its
+  // executor has connected and the server lists it.
+  const workspaceChosenRef = useRef(false);
+  const setPendingWorkspace = useCallback((ws: WorkspaceChoice) => {
+    workspaceChosenRef.current = true;
+    placePendingWorkspace(ws);
+  }, [placePendingWorkspace]);
+  const local = useLocalExecutor();
+  const [serverExecutors, setServerExecutors] = useState<ExecutorView[] | null>(null);
+  useEffect(() => {
+    if (!token || !local.available || local.state !== 'online') return;
+    let current = true;
+    getExecutors()
+      .then((list) => { if (current) setServerExecutors(list); })
+      .catch(() => undefined);
+    return () => { current = false; };
+  }, [token, local.available, local.state, local.defaultFolder]);
+  const defaultWorkspace = useMemo(
+    () =>
+      defaultWorkspaceChoice({
+        desktop: local.available,
+        executorId: local.executorId,
+        newAgentsHere: local.newAgentsHere,
+        defaultFolder: local.defaultFolder,
+        serverExecutors,
+      }),
+    [local.available, local.executorId, local.newAgentsHere, local.defaultFolder, serverExecutors],
+  );
+  useEffect(() => {
+    if (!workspaceChosenRef.current) placePendingWorkspace(defaultWorkspace);
+  }, [defaultWorkspace, placePendingWorkspace]);
   const [streamingByConv, setStreamingByConvState] = useState<Partial<Record<string, StreamState>>>({});
   // Rewinds seen per conversation: a rewind can remove the loaded todo list,
   // and the screen asks the server again for what is left (useServerTodos).
@@ -404,10 +439,11 @@ export function useAgentSession(
 
   const handleNewRun = useCallback(() => {
     setActiveId(null);
-    // Each new run starts from scratch: a repo chosen for the last one must
-    // not silently carry over to a conversation the user thinks is fresh.
-    setPendingWorkspace({ kind: 'scratch' });
-  }, [setActiveId, setPendingWorkspace]);
+    // Each new run starts from the default: a repo chosen for the last one
+    // must not silently carry over to a conversation the user thinks is fresh.
+    workspaceChosenRef.current = false;
+    placePendingWorkspace(defaultWorkspace);
+  }, [setActiveId, placePendingWorkspace, defaultWorkspace]);
 
   // Load real runs + latest run's history on mount / token change.
   useEffect(() => {

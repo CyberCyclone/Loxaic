@@ -124,6 +124,16 @@ export async function authenticate(
   return session.user.id;
 }
 
+/** Like {@link authenticate}, also naming the session: for a decision that
+ * depends on *which* of a person's sign-ins asked (agent/workspace.ts). */
+export async function authenticateWithSession(
+  request: FastifyRequest,
+  reply: FastifyReply,
+): Promise<{ userId: string; sessionId: string }> {
+  const session = await resolveSession(request, reply);
+  return { userId: session.user.id, sessionId: session.session.id };
+}
+
 /**
  * Like {@link authenticate}, but also accepts `?token=` — for URLs loaded by
  * `<img>`/`Image`, which can't set an Authorization header. Same precedent as

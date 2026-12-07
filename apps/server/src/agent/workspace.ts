@@ -19,7 +19,7 @@ import { getConnection } from "../github/connection.ts";
 import { getOwnerToken, GithubTokenUnreadableError } from "../github/connection.ts";
 import { getBranch, getRepo, GithubApiError } from "../github/client.ts";
 import { describeGithubPermissionFailure } from "../github/permissions.ts";
-import { getExecutor } from "../executor/registry.ts";
+import { getExecutor, type ExecutorInfo } from "../executor/registry.ts";
 import { isDrivePath, toWirePath } from "../executor/paths.ts";
 import { NO_SHELL_MESSAGE } from "../executor/shell.ts";
 
@@ -75,7 +75,61 @@ function randomBranchSuffix(): string {
  * for it, and `baseBranch` defaults to the repo's default branch. The client
  * chooses only the repo and, optionally, which branches.
  */
-export async function parseWorkspaceInput(raw: unknown, ctx: { userId: string }): Promise<Workspace> {
+/** A new folder's name: the day it was made and a few random letters, so two
+ * started the same day never share one. */
+export function newFolderName(now = new Date(), random = Math.random): string {
+  const day = now.toISOString().slice(0, 10);
+  const suffix = Array.from({ length: 6 }, () => "abcdefghijklmnopqrstuvwxyz0123456789"[Math.floor(random() * 36)]).join("");
+  return `${day}-${suffix}`;
+}
+
+/**
+ * Which folder on the user's machine a local workspace uses.
+ *
+ * Work started from the machine itself (the request comes from the very
+ * session its desktop signed in with) may use any folder the person picked
+ * there. Started from anywhere else (their phone, the web, another desktop)
+ * it stays inside that machine's own Loxaic folder (`defaultRoot`): a stolen
+ * or shared session elsewhere cannot point an agent at the rest of the disk.
+ * Applies to a desktop new enough to have that folder (`makeDir`); an older
+ * one keeps the rule it was released with.
+ *
+ * `newFolder` makes a fresh folder inside the Loxaic folder, named here: a
+ * client never names it, so it can never be a path of its choosing.
+ */
+function localFolder(
+  executor: ExecutorInfo,
+  path: string,
+  newFolder: boolean,
+  sessionId: string | undefined,
+): { path: string; newFolder: boolean } {
+  const defaultRoot = executor.defaultRoot ?? null;
+  if (newFolder) {
+    if (executor.capabilities.makeDir !== true) {
+      throw new WorkspaceError("That machine's Loxaic app is too old to make a new folder — update it, or choose a folder.");
+    }
+    if (!defaultRoot || !samePath(path, defaultRoot)) {
+      throw new WorkspaceError("A new folder can only be made in that machine's Loxaic folder");
+    }
+    return { path: `${defaultRoot.replace(/[\\/]+$/, "")}/${newFolderName()}`, newFolder: true };
+  }
+  const here = sessionId !== undefined && executor.sessionId === sessionId;
+  if (executor.capabilities.makeDir === true && !here && !(defaultRoot && isUnderAnnouncedRoot(path, [defaultRoot]))) {
+    throw new WorkspaceError(
+      defaultRoot
+        ? "From another device, work on that machine stays in its Loxaic folder"
+        : "That machine has no Loxaic folder for work started from another device",
+    );
+  }
+  return { path, newFolder: false };
+}
+
+function samePath(a: string, b: string): boolean {
+  const norm = (p: string) => (isDrivePath(p) ? toWirePath(p, "win32").toLowerCase() : p).replace(/[\\/]+$/, "");
+  return norm(a) === norm(b);
+}
+
+export async function parseWorkspaceInput(raw: unknown, ctx: { userId: string; sessionId?: string }): Promise<Workspace> {
   if (raw === undefined || raw === null) return SCRATCH;
   if (typeof raw !== "object" || Array.isArray(raw)) {
     throw new WorkspaceError("workspace must be an object");
@@ -204,10 +258,18 @@ export async function parseWorkspaceInput(raw: unknown, ctx: { userId: string })
         "That machine has no container engine running — start Docker or Podman there, or choose Direct.",
       );
     }
+    const folder = localFolder(executor, path, input.newFolder === true, ctx.sessionId);
     // `executorName` comes from the live executor, never the client: it
     // goes into the system prompt, and a client naming the machine could
     // put anything there.
-    return { kind: "local", executorId: input.executorId, executorName: executor.name, path, isolation };
+    return {
+      kind: "local",
+      executorId: input.executorId,
+      executorName: executor.name,
+      path: folder.path,
+      isolation,
+      ...(folder.newFolder ? { newFolder: true as const } : {}),
+    };
   }
 
   throw new WorkspaceError("workspace.kind must be one of scratch, github, local");

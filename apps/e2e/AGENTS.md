@@ -85,6 +85,8 @@ WebdriverIO end-to-end suites for web, Electron, iOS and Android, plus the mocks
 
 ## Electron
 
+- The Electron lane seeds `<appDataDir>/executor-roots.json` with `E2E_WORK_DIR` as the Loxaic folder and `newAgentsHere: false`; a spec that wants new agents on this computer turns the switch on in the UI (`agent-default-local.spec.ts`).
+
 - The dev launch is covered only by `test:electron-dev` (`wdio.electron-dev.ts`, `specs/electron-dev/`, `scripts/dev-stand-ins.ts`); every other Electron spec drives the packaged build.
 - Pass chromedriver `--app=<dir>`, never a bare path. Launch the dev lane from an APFS clone in a temp dir: chromedriver-started Electron can't read a checkout under `~/Documents` ("DevToolsActivePort file doesn't exist").
 - Copy any fixture a packaged app executes (e.g. `fixtures/fake-tsnet.sh`) to a temp dir; macOS TCC blocks `~/Documents` with exit 126.

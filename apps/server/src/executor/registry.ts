@@ -63,6 +63,12 @@ export interface ExecutorInfo {
   platform: string;
   capabilities: ExecutorCapabilities;
   roots: string[];
+  /** The desktop's default folder, one of `roots`; null when it has none. */
+  defaultRoot?: string | null;
+  /** The session that connected this executor: the desktop's own sign-in. A
+   * request from that session is the person at that machine. Never sent to
+   * a client. */
+  sessionId?: string;
   /** The desktop's "Run models on this device" (#371); null when this
    * executor has not relayed it (too old, or the desktop has not said). */
   node: NodeControlState | null;
@@ -179,6 +185,8 @@ export function registerExecutor(conn: ExecutorConnection): (() => void) | null 
       platform: conn.platform,
       capabilities: conn.capabilities,
       roots: [...conn.roots],
+      defaultRoot: conn.defaultRoot ?? null,
+      ...(conn.sessionId ? { sessionId: conn.sessionId } : {}),
       node: conn.node ? { ...conn.node } : null,
       connectedAt: Date.now(),
     },
@@ -212,9 +220,12 @@ function unlink(entry: Registered): void {
   if (ids?.size === 0) byUser.delete(entry.info.userId);
 }
 
-export function updateExecutorRoots(executorId: string, roots: string[]): void {
+export function updateExecutorRoots(executorId: string, roots: string[], defaultRoot?: string | null): void {
   const entry = byId.get(executorId);
-  if (entry) entry.info.roots = [...roots];
+  if (!entry) return;
+  entry.info.roots = [...roots];
+  // Only when said: an older executor's roots message carries no default.
+  if (defaultRoot !== undefined) entry.info.defaultRoot = defaultRoot;
 }
 
 function unavailableDesktop(name: string): string {

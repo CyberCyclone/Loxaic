@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node
 import os from "node:os";
 import path from "node:path";
 import { startExecutor, WINDOWS_ENV_NAMES, windowsEnv } from "../executor.js";
-import { addRoot, loadOrCreateExecutorId, loadRoots, removeRoot, rootsPath } from "../executor-store.js";
+import { addRoot, ensureDefaultFolder, loadDefaultFolder, loadNewAgentsHere, loadOrCreateExecutorId, loadRoots, removeRoot, rootsPath, setNewAgentsHere } from "../executor-store.js";
 
 /**
  * A stand-in for dist/executor.js that reports what it was given, so the
@@ -279,5 +279,64 @@ describe("the environment a Windows executor gets", () => {
 
   it("never names a token or credential", () => {
     expect(WINDOWS_ENV_NAMES.some((n) => /token|secret|key|session|password/i.test(n))).toBe(false);
+  });
+});
+
+describe("the desktop's own Loxaic folder", () => {
+  let dir;
+  let home;
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    if (home) rmSync(home, { recursive: true, force: true });
+  });
+
+  function fresh() {
+    dir = mkdtempSync(path.join(os.tmpdir(), "loxaic-store-"));
+    home = mkdtempSync(path.join(os.tmpdir(), "loxaic-home-"));
+  }
+
+  it("is made and approved once, named after the app", () => {
+    fresh();
+    const folder = ensureDefaultFolder(dir, { home, productName: "Loxaic Beta" });
+    expect(folder).toBe(path.join(home, "Loxaic Beta"));
+    expect(statSync(folder).isDirectory()).toBe(true);
+    expect(loadRoots(dir)).toEqual([folder]);
+    expect(loadDefaultFolder(dir)).toBe(folder);
+    ensureDefaultFolder(dir, { home, productName: "Loxaic Beta" });
+    expect(loadRoots(dir)).toEqual([folder]);
+  });
+
+  it("stays removed once the person removes it", () => {
+    fresh();
+    const folder = ensureDefaultFolder(dir, { home, productName: "Loxaic" });
+    removeRoot(dir, folder);
+    expect(loadDefaultFolder(dir)).toBeNull();
+    expect(ensureDefaultFolder(dir, { home, productName: "Loxaic" })).toBeNull();
+    expect(loadRoots(dir)).toEqual([]);
+  });
+
+  it("survives other folders being added and removed", () => {
+    fresh();
+    const folder = ensureDefaultFolder(dir, { home, productName: "Loxaic" });
+    addRoot(dir, home);
+    removeRoot(dir, home);
+    expect(loadDefaultFolder(dir)).toBe(folder);
+  });
+
+  it("refuses a home that is not absolute", () => {
+    fresh();
+    expect(() => ensureDefaultFolder(dir, { home: "relative", productName: "Loxaic" })).toThrow();
+    expect(loadRoots(dir)).toEqual([]);
+  });
+
+  it("starts new agents here by default, until switched off", () => {
+    fresh();
+    expect(loadNewAgentsHere(dir)).toBe(true);
+    setNewAgentsHere(dir, false);
+    expect(loadNewAgentsHere(dir)).toBe(false);
+    addRoot(dir, home);
+    expect(loadNewAgentsHere(dir)).toBe(false);
+    setNewAgentsHere(dir, "yes");
+    expect(loadNewAgentsHere(dir)).toBe(false);
   });
 });

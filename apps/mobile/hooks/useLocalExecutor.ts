@@ -34,6 +34,11 @@ export interface LocalExecutor {
   loading: boolean;
   name: string | null;
   roots: string[];
+  /** This desktop's own Loxaic folder; null without one (or an older desktop). */
+  defaultFolder: string | null;
+  /** Whether a new agent here starts on this computer. */
+  newAgentsHere: boolean;
+  setNewAgentsHere: (enabled: boolean) => Promise<void>;
   /** Opens the native folder dialog; resolves with the new root, or null if
    * the user cancelled. */
   pickDirectory: () => Promise<string | null>;
@@ -73,6 +78,14 @@ export function useLocalExecutor(): LocalExecutor {
     return 'canceled' in result ? null : result.path;
   }, [bridge, refresh]);
 
+  const setNewAgentsHere = useCallback(
+    async (enabled: boolean) => {
+      if (!bridge?.executor.setNewAgentsHere) return;
+      setState(await bridge.executor.setNewAgentsHere(enabled));
+    },
+    [bridge],
+  );
+
   const removeRoot = useCallback(
     async (dir: string) => {
       if (!bridge) return;
@@ -89,6 +102,9 @@ export function useLocalExecutor(): LocalExecutor {
     loading: bridge !== null && !answered,
     name: state?.name ?? null,
     roots: state?.roots ?? [],
+    defaultFolder: state?.defaultFolder ?? null,
+    newAgentsHere: state?.newAgentsHere ?? false,
+    setNewAgentsHere,
     pickDirectory,
     removeRoot,
     refresh,

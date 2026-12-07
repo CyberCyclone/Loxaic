@@ -89,6 +89,8 @@ function validateHello(raw: ExecutorToServer): HelloMessage | null {
   if (!caps || typeof caps.direct !== "boolean" || typeof caps.container !== "boolean") return null;
   const roots = validateRoots(raw.roots);
   if (!roots) return null;
+  // Only one of the roots it announced; anything else is dropped.
+  const defaultRoot = typeof raw.defaultRoot === "string" && roots.includes(raw.defaultRoot) ? raw.defaultRoot : undefined;
   // Optional, and a malformed one is dropped rather than fatal: without it
   // the machine just isn't offered the remote switch.
   const node = parseNodeControl(raw.node);
@@ -105,8 +107,10 @@ function validateHello(raw: ExecutorToServer): HelloMessage | null {
       container: caps.container,
       ...(typeof caps.shell === "boolean" ? { shell: caps.shell } : {}),
       ...(typeof caps.files === "boolean" ? { files: caps.files } : {}),
+      ...(typeof caps.makeDir === "boolean" ? { makeDir: caps.makeDir } : {}),
     },
     roots,
+    ...(defaultRoot ? { defaultRoot } : {}),
     ...(node ? { node } : {}),
   };
 }
@@ -193,6 +197,8 @@ export function executorWsHandler(app: FastifyInstance) {
           platform: hello.platform,
           capabilities: hello.capabilities,
           roots: hello.roots,
+          defaultRoot: hello.defaultRoot ?? null,
+          sessionId: session.session.id,
           node: hello.node ?? null,
           send: (message) => {
             if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(message));
@@ -210,7 +216,9 @@ export function executorWsHandler(app: FastifyInstance) {
 
       if (msg.type === "roots") {
         const roots = validateRoots(msg.roots);
-        if (roots && executorId) updateExecutorRoots(executorId, roots);
+        const defaultRoot =
+          msg.defaultRoot === null ? null : typeof msg.defaultRoot === "string" && roots?.includes(msg.defaultRoot) ? msg.defaultRoot : undefined;
+        if (roots && executorId) updateExecutorRoots(executorId, roots, defaultRoot);
       } else if (msg.type === "node") {
         const node = parseNodeControl(msg);
         if (node && executorId) updateExecutorNode(executorId, node);

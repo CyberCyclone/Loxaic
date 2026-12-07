@@ -16,7 +16,7 @@ const OWNER = "desk-owner";
 const OTHER = "desk-other";
 
 vi.mock("../../auth/middleware", () => ({
-  resolveSessionFromToken: (token: string) => Promise.resolve({ user: { id: token } }),
+  resolveSessionFromToken: (token: string) => Promise.resolve({ user: { id: token }, session: { id: `session-${token}` } }),
   authenticate: (request: FastifyRequest) => Promise.resolve(request.headers["x-test-user"] as string),
   requireAdmin: () => Promise.reject(new Error("no admin routes here")),
 }));

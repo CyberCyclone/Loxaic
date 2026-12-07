@@ -45,7 +45,8 @@ async function runGui() {
     "./supervisor/node.js"
   );
   const { startTsnet } = await import("./supervisor/tsnet.js");
-  const { addRoot, loadOrCreateExecutorId, loadRoots, removeRoot, rootsPath } = await import("./supervisor/executor-store.js");
+  const { addRoot, ensureDefaultFolder, loadDefaultFolder, loadNewAgentsHere, loadOrCreateExecutorId, loadRoots, removeRoot, rootsPath, setNewAgentsHere } =
+    await import("./supervisor/executor-store.js");
   const { readSecrets, updateSecrets } = await import("./supervisor/secrets.js");
   const { createUpdater } = await import("./updates/updater.js");
   const { appVariant } = await import("./variant.js");
@@ -632,7 +633,27 @@ async function runGui() {
 
   function executorStateView() {
     const identity = executorIdentity();
-    return { ...executorState, executorId: identity.executorId, name: identity.name, roots: loadRoots(dataDir()) };
+    return {
+      ...executorState,
+      executorId: identity.executorId,
+      name: identity.name,
+      roots: loadRoots(dataDir()),
+      defaultFolder: loadDefaultFolder(dataDir()),
+      newAgentsHere: loadNewAgentsHere(dataDir()),
+    };
+  }
+
+  /** `~/<productName>`, made and approved once, before the executor first
+   * starts, so it is announced from the first connection. */
+  let defaultFolderChecked = false;
+  function seedDefaultFolder() {
+    if (defaultFolderChecked) return;
+    defaultFolderChecked = true;
+    try {
+      ensureDefaultFolder(dataDir(), { home: app.getPath("home"), productName: appVariant().productName });
+    } catch (err) {
+      console.warn(`[executor] could not make the default folder: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   function pushExecutorState() {
@@ -653,6 +674,7 @@ async function runGui() {
   let executorSpawnedFor = null;
 
   function syncExecutor() {
+    seedDefaultFolder();
     executorSync = executorSync.then(async () => {
       if (
         executor &&
@@ -1146,6 +1168,14 @@ async function runGui() {
       executor?.reloadRoots();
       pushExecutorState();
       return { path: chosen, roots: loadRoots(dataDir()) };
+    });
+
+    // A boolean and nothing else: whether a new agent here starts on this
+    // computer. The folder it starts in is the main process's own.
+    ipcMain.handle("loxaic:executor.setNewAgentsHere", (_event, enabled) => {
+      setNewAgentsHere(dataDir(), enabled === true);
+      pushExecutorState();
+      return executorStateView();
     });
 
     // Narrowing only: a path that is not already a root is a no-op.

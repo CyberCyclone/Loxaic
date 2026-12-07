@@ -136,6 +136,27 @@ if (SELF_CONTAINED) {
 export const appDataDir: string = selfContainedDataDir ?? perRunDir('E2E_DESKTOP_DATA_DIR', 'loxaic-e2e-desktop-');
 
 /**
+ * Stands in for the desktop's own Loxaic folder (`~/Loxaic`), which it would
+ * otherwise make in the real home directory on first start.
+ */
+export const E2E_WORK_DIR = perRunDir('LOXAIC_E2E_WORK_DIR', 'loxaic-e2e-work-');
+
+/**
+ * The executor store, seeded once per data dir: the Loxaic folder already
+ * made (so nothing is created in the real home), and new agents on the
+ * *server*, as every spec but one expects. That one turns the switch on in
+ * the UI (specs/electron/agent-default-local.spec.ts).
+ */
+const rootsFile = path.join(appDataDir, 'executor-roots.json');
+if (!existsSync(rootsFile)) {
+  writeFileSync(
+    rootsFile,
+    JSON.stringify({ roots: [E2E_WORK_DIR], defaultFolder: E2E_WORK_DIR, defaultFolderSeeded: true, newAgentsHere: false }, null, 2),
+    { mode: 0o600 },
+  );
+}
+
+/**
  * Stops the embedded stack a self-contained run leaves behind.
  *
  * wdio ends the session by killing the Electron main process, which never

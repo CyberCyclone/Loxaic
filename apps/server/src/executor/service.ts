@@ -32,7 +32,7 @@
  * __tests__/isolation.test.ts. This runs on a user's laptop with no Postgres.
  */
 import { realpathSync } from "node:fs";
-import { realpath, stat } from "node:fs/promises";
+import { mkdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { attachDirectory } from "../sandbox/host-provider.ts";
 import { SandboxGoneError } from "../sandbox/errors.ts";
@@ -52,6 +52,10 @@ import type {
   WriteFileBinaryParams,
   WriteFileParams,
 } from "./protocol.ts";
+
+/** A folder `create` may make: one segment, nothing a shell or Windows reads
+ * specially, and never "." or "..". */
+const NEW_FOLDER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 export class RootViolationError extends Error {
   constructor(candidate: string) {
@@ -229,7 +233,20 @@ export function createExecutorService(opts: ExecutorServiceOptions): ExecutorSer
 
         case "create": {
           const obj = requireObject(params, method) as Partial<CreateParams>;
-          const dir = await approvedDir(requireString(obj, "path", method));
+          const target = requireString(obj, "path", method);
+          // A new folder: only one, named safely, directly inside a folder the
+          // user approved, and judged again once it exists. Nothing else can
+          // be made here, so a server cannot plant a directory anywhere else.
+          if (obj.makeDir === true) {
+            const leaf = path.basename(target);
+            if (!NEW_FOLDER_RE.test(leaf)) throw new ExecutorRequestError("create: makeDir needs one plain folder name");
+            const parent = await approvedDir(path.dirname(target));
+            await mkdir(path.join(parent, leaf), { recursive: false }).catch((err: unknown) => {
+              // Already there: a sandbox recreated after a reap reuses it.
+              if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+            });
+          }
+          const dir = await approvedDir(target);
           if (obj.isolation === "container") {
             const { ref } = await createLocalContainer(dir, opts.executorId);
             return { ref };

@@ -35,6 +35,8 @@ The local executor: `main.ts` is a second tsup entry (`dist/executor.js`) that t
 - Merge environments with `mergeEnv`: `Path` and `PATH` are one variable there.
 - `readLines`/`grep`/`glob` (`files.ts`) run on a resolved path, never follow a symlink, and are offered only for direct refs and only to a server told `files: true`.
 
+- `create` with `makeDir` makes one folder (`NEW_FOLDER_RE`, one segment) directly inside an approved one, then re-checks it; nothing else makes a directory.
+
 ## Terminals (terminal.ts)
 
 - Terminals stream over the executor's existing socket keyed by `terminalId`; opening requires an approved directory re-checked at open time, and at most `MAX_TERMINALS` (8) are open.

@@ -2567,8 +2567,11 @@ export interface ExecutorView {
   platform: string;
   /** `shell`: false on a Windows machine without Git for Windows, which
    * cannot run commands directly. Absent from an older executor (read as true). */
-  capabilities: { direct: boolean; container: boolean; shell?: boolean };
+  capabilities: { direct: boolean; container: boolean; shell?: boolean; makeDir?: boolean };
   roots: string[];
+  /** The machine's own Loxaic folder: where work started from another device
+   * goes, and where a new folder can be made. Null when it has none. */
+  defaultRoot?: string | null;
   connectedAt: string;
 }
 

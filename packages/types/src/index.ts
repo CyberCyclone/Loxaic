@@ -79,6 +79,9 @@ export type Workspace =
       executorName: string;
       path: string;
       isolation: WorkspaceIsolation;
+      /** `path` is a new folder the server named inside the machine's default
+       * folder, made when the sandbox is created. */
+      newFolder?: true;
     };
 
 /**

@@ -575,7 +575,13 @@ async function createConfigFor(
     // The executor re-validates the path against its own roots on every
     // call; this is the request, and the owner check is the provider's.
     return {
-      local: { executorId: workspace.executorId, path: workspace.path, isolation: workspace.isolation, ownerId },
+      local: {
+        executorId: workspace.executorId,
+        path: workspace.path,
+        isolation: workspace.isolation,
+        ownerId,
+        ...(workspace.newFolder ? { makeDir: true } : {}),
+      },
     };
   }
   const image = workspace.image ? await imageConfigFor(ownerId, workspace, kind) : {};

@@ -205,3 +205,37 @@ describe("cancelling an exec", () => {
     expect(ok.exitCode).toBe(3);
   }, 30_000);
 });
+
+describe("create, making a new folder", () => {
+  it("makes one plain folder directly inside an approved one, and uses it", async () => {
+    const svc = service();
+    const target = path.join(root, "2026-12-07-ab12cd");
+    const { ref } = (await svc.handle("create", { path: target, isolation: "direct", makeDir: true })) as { ref: string };
+    expect(existsSync(target)).toBe(true);
+    expect(ref).toBe(toWirePath(realpathSync(target)));
+    // Again, for a sandbox recreated after a reap: the folder is reused.
+    await expect(svc.handle("create", { path: target, isolation: "direct", makeDir: true })).resolves.toEqual({ ref });
+  });
+
+  it("refuses a name that is not one plain folder", async () => {
+    const svc = service();
+    for (const name of ["..", ".", ".hidden", "a b", "a;b", "x".repeat(65)]) {
+      await expect(svc.handle("create", { path: path.join(root, name), isolation: "direct", makeDir: true }), name).rejects.toThrow();
+    }
+    expect(existsSync(path.join(base, "escaped"))).toBe(false);
+  });
+
+  it("refuses to make anything outside an approved folder, or deeper than one level", async () => {
+    const svc = service();
+    await expect(svc.handle("create", { path: path.join(base, "escaped"), isolation: "direct", makeDir: true })).rejects.toBeInstanceOf(RootViolationError);
+    await expect(svc.handle("create", { path: path.join(root, "a", "b"), isolation: "direct", makeDir: true })).rejects.toBeInstanceOf(RootViolationError);
+    expect(existsSync(path.join(base, "escaped"))).toBe(false);
+    expect(existsSync(path.join(root, "a"))).toBe(false);
+  });
+
+  it("makes nothing without makeDir", async () => {
+    const svc = service();
+    await expect(svc.handle("create", { path: path.join(root, "absent"), isolation: "direct" })).rejects.toBeInstanceOf(RootViolationError);
+    expect(existsSync(path.join(root, "absent"))).toBe(false);
+  });
+});

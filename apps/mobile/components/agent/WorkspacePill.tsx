@@ -35,7 +35,9 @@ export function WorkspacePill({ workspace, editable, unavailable = false, onPres
     ws.kind === 'github'
       ? `${ws.repo}${'branch' in ws && ws.branch ? ` · ${ws.branch}` : ''}`
       : ws.kind === 'local'
-        ? `${ws.executorName} · ${folderName(ws.path)}`
+        ? // Before the run, a new folder has no name yet: the server makes one
+          // in this folder when it starts.
+          `${ws.executorName} · ${'newFolder' in ws && ws.newFolder ? `new folder in ${folderName(ws.path)}` : folderName(ws.path)}`
         : 'Empty workspace';
   // A custom image (#253) is part of what the run works in.
   const imageLabel = ws.kind !== 'local' && ws.image ? ` · ${ws.image.label}` : '';

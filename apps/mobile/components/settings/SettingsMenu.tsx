@@ -36,6 +36,7 @@ import { ServerSection } from './ServerSection';
 import { UpdatesRow } from './UpdatesRow';
 import { SettingsNavRow } from './SettingsNavRow';
 import { ThisDeviceRunModels, useRunModelsAvailable } from './ThisDeviceRunModels';
+import { NewAgentsHere } from './NewAgentsHere';
 import { useThemePreference, type ThemePreference } from '@/hooks/useTheme';
 import { getItem, removeItem, setItem } from '@/lib/storage';
 import { clearCacheForEndpoint } from '@/lib/message-cache';
@@ -386,6 +387,8 @@ export function SettingsMenu({
         return <ServerSection key={row.kind} />;
       case 'runModels':
         return <ThisDeviceRunModels key={row.kind} />;
+      case 'newAgentsHere':
+        return <NewAgentsHere key={row.kind} />;
       case 'updates':
         return <UpdatesRow key={row.kind} />;
       case 'changelog':
