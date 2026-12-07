@@ -13,6 +13,7 @@ import { Icon } from '@/components/ui/icon';
 import { Button, ButtonText, ButtonIcon } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { MainHeader } from '@/components/shell/MainHeader';
+import { useShell } from '@/components/shell/AppShell';
 import { ThreadList } from '@/components/chat/ThreadList';
 import { MessageList } from '@/components/chat/MessageList';
 import { CHAT_APPROVAL_IDS, ToolApprovalSheet } from '@/components/agent/ToolApprovalSheet';
@@ -67,6 +68,7 @@ import type { Conversation } from '@/lib/types';
 export default function RoutineChatScreen() {
   const connection = useConnection();
   const router = useRouter();
+  const shell = useShell();
   const { token, isAdmin } = useSession();
   const breakpoint = useBreakpoint();
   const { showToast } = useToastHelper();
@@ -406,7 +408,7 @@ export default function RoutineChatScreen() {
           if (noRoom?.text) setComposerSeed({ token: Date.now(), text: noRoom.text });
           dismissNoRoom();
         }}
-        onManage={() => { router.push('/host-models'); }}
+        onManage={() => { shell.openSettings('hostModels'); }}
       />
       <DeleteConversationModal
         title={deletingConv?.title ?? null}

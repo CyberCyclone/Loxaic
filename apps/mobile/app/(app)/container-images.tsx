@@ -1,8 +1,6 @@
-import { ImageManager } from '@/components/images/ImageManager';
+import { SettingsRedirect } from '@/components/settings/SettingsRedirect';
 
-/** Settings → Container Images: the shared images an admin loads for
- * everyone (#253). The server refuses a non-admin; Settings only offers it
- * to admins. */
-export default function ContainerImagesScreen() {
-  return <ImageManager scope="shared" />;
+/** An old settings address: it opens the settings panel at its page. */
+export default function Redirect() {
+  return <SettingsRedirect page="containerImages" />;
 }

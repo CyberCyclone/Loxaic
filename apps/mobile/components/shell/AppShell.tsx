@@ -1,5 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Keyboard, Platform } from 'react-native';
+import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useState } from 'react';
+import { Keyboard } from 'react-native';
 import { usePathname, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Box } from '@/components/ui/box';
@@ -8,20 +8,22 @@ import { Pressable } from '@/components/ui/pressable';
 import { Sidebar } from './Sidebar';
 import { UpdateReadyBanner } from './UpdateReadyBanner';
 import { ConnectionBanner } from './ConnectionBanner';
-import { SettingsModal } from '@/components/settings/SettingsModal';
+import { SettingsPanel } from '@/components/settings/SettingsPanel';
 import { ChangelogModal } from '@/components/settings/ChangelogModal';
 import { startMonitor } from '@/lib/connectionMonitor';
 import { useBreakpoint } from '@/hooks/useBreakpoint';
-import { SHEET_EXIT_MS } from '@/lib/sheetExit';
+import { SETTINGS_CLOSED, settingsNav, type SettingsEntry, type SettingsPage } from '@/lib/settingsNav';
 import type { SurfaceId } from '@/lib/types';
 
-interface ShellState {
+export interface ShellState {
   /** True when the sidebar is a slide-over (medium/narrow layouts). */
   overlaySidebar: boolean;
   openSidebar: () => void;
-  openSettings: () => void;
-  /** Settings or the changelog is open, or the changelog is about to take
-   * Settings' place: what a screen's self-opening overlay waits for. */
+  /** Opens the settings panel on its menu, or straight at one page (with
+   * the menu under it, for Back). */
+  openSettings: (page?: SettingsPage, params?: Record<string, string>) => void;
+  /** Settings or the changelog is open: what a screen's self-opening
+   * overlay waits for. */
   overlayOpen: boolean;
   /** The sidebar's New chat, waiting for the chat screen to act on it: a
    * token per press, null once taken. Held here because the press usually
@@ -37,6 +39,15 @@ export function useOverlaySidebar(): boolean {
   return useContext(ShellContext)?.overlaySidebar ?? false;
 }
 
+/**
+ * Hands the shell to something rendered through a portal (the settings
+ * panel): gluestack's portal mounts its children at the overlay root, above
+ * AppShell, where the shell's own provider does not reach.
+ */
+export function ShellBridge({ value, children }: { value: ShellState; children: React.ReactNode }) {
+  return <ShellContext.Provider value={value}>{children}</ShellContext.Provider>;
+}
+
 export function useShell(): ShellState {
   const ctx = useContext(ShellContext);
   if (!ctx) throw new Error('useShell must be used within AppShell');
@@ -49,11 +60,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settings, dispatchSettings] = useReducer(settingsNav, SETTINGS_CLOSED);
+  // Bumped on every opening, so the menu starts each one clean.
+  const [settingsOpening, setSettingsOpening] = useState(0);
   const [changelogOpen, setChangelogOpen] = useState(false);
-  const [changelogQueued, setChangelogQueued] = useState(false);
   const [newChatRequest, setNewChatRequest] = useState<number | null>(null);
-  const changelogTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // One connection monitor for the signed-in app, whichever screen is open —
   // screens come and go with the Slot, and their sockets with them.
@@ -82,42 +93,30 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         Keyboard.dismiss();
         setSidebarOpen(true);
       },
-      openSettings: () => { setSettingsOpen(true); },
-      overlayOpen: settingsOpen || changelogOpen || changelogQueued,
+      openSettings: (page?: SettingsPage, params?: Record<string, string>) => {
+        setSidebarOpen(false);
+        setSettingsOpening((n) => n + 1);
+        dispatchSettings({ type: 'open', entry: page ? { page, ...(params ? { params } : {}) } : undefined });
+      },
+      overlayOpen: settings.open || changelogOpen,
       newChatRequest,
       consumeNewChat: () => { setNewChatRequest(null); },
     }),
-    [overlaySidebar, settingsOpen, changelogOpen, changelogQueued, newChatRequest],
+    [overlaySidebar, settings.open, changelogOpen, newChatRequest],
   );
 
-  // Settings closes first and the changelog opens in its place: modals never
-  // stack.
-  const openChangelog = useCallback(() => {
-    setSettingsOpen(false);
-    if (changelogTimer.current) clearTimeout(changelogTimer.current);
-    if (Platform.OS !== 'ios') {
-      setChangelogOpen(true);
-      return;
-    }
-    setChangelogQueued(true);
-    changelogTimer.current = setTimeout(() => {
-      changelogTimer.current = null;
-      setChangelogQueued(false);
-      setChangelogOpen(true);
-    }, SHEET_EXIT_MS);
-  }, []);
-  useEffect(() => () => {
-    if (changelogTimer.current) clearTimeout(changelogTimer.current);
-  }, []);
+  // Over the panel, which stays: the panel is a view in the shell, not a
+  // modal, so this is one modal over a view and Back still has somewhere to go.
+  const openChangelog = useCallback(() => { setChangelogOpen(true); }, []);
+  const settingsBack = useCallback(() => { dispatchSettings({ type: 'back' }); }, []);
+  const settingsClose = useCallback(() => { dispatchSettings({ type: 'close' }); }, []);
+  const settingsPush = useCallback((entry: SettingsEntry) => { dispatchSettings({ type: 'push', entry }); }, []);
 
   const sidebar = (
     <Sidebar
       activeSurface={activeSurface}
       onNavigate={navigate}
-      onOpenSettings={() => {
-        setSidebarOpen(false);
-        setSettingsOpen(true);
-      }}
+      onOpenSettings={() => { shell.openSettings(); }}
       onNewChat={() => {
         setNewChatRequest(Date.now());
         // Pushing /chat over /chat mounts a second screen, and the one going
@@ -134,6 +133,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           Web reports zero insets, so this is a no-op there. */}
       <Box
         className="flex-1 bg-background"
+        // Hidden from screen readers while the settings panel covers it.
+        aria-hidden={settings.open}
+        importantForAccessibility={settings.open ? 'no-hide-descendants' : 'auto'}
         style={{
           paddingTop: insets.top,
           paddingBottom: insets.bottom,
@@ -165,12 +167,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           )}
         </HStack>
       </Box>
-      {/* One settings modal for the whole shell. Each screen used to render its
-          own, so the sidebar's Settings did nothing on a screen that had
-          forgotten to (Routines, Stats, Admin). */}
-      <SettingsModal
-        open={settingsOpen}
-        onClose={() => { setSettingsOpen(false); }}
+      {/* One settings panel for the whole shell, over every screen: each
+          screen used to render its own modal, so Settings did nothing on a
+          screen that had forgotten to. */}
+      <SettingsPanel
+        shell={shell}
+        state={settings}
+        opening={settingsOpening}
+        onBack={settingsBack}
+        onClose={settingsClose}
+        onPush={settingsPush}
         onOpenChangelog={openChangelog}
       />
       <ChangelogModal open={changelogOpen} onClose={() => { setChangelogOpen(false); }} />

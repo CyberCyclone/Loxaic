@@ -103,4 +103,5 @@ The one frontend (Expo + expo-router + gluestack-ui v5 + UniWind) for iOS, Andro
 
 ### Screens
 
-- Approval-wait and progress-review settings live on `checkins.tsx` ("Approvals & progress", `settings.nav.checkins`), not the settings modal; each control hides when the server omits its field.
+- Approval-wait and progress-review settings live on `CheckinsPage` ("Approvals & progress", `settings.nav.checkins`), not the settings menu; each control hides when the server omits its field.
+- File every setting under the scope its value is stored in (`lib/settingsScopes.ts`): device storage under This device, `/v1/prefs` and other per-user routes under Your account, `/v1/admin/*` and the desktop's own server config under Host server. A row a non-admin cannot change is not offered to them.

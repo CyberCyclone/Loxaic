@@ -21,8 +21,8 @@ import { BASE_URL } from '../../../scripts/standup.ts';
 import { provisionUser, uniqueCreds } from '../../helpers/auth.ts';
 import { shot } from '../../helpers/screenshot.ts';
 import { pauseServer, resumeServer } from '../../helpers/server.ts';
-import { isSwitchOn, tap, waitForAbsent, waitForFreshText } from '../../helpers/selectors.ts';
-import { myDesktops, myDevices, openDevices, setDesktopRunModels, signIn, signOut } from '../../helpers/app.ts';
+import { isSwitchOn, scrollTo, tap, waitForAbsent, waitForFreshText } from '../../helpers/selectors.ts';
+import { closeSettingsPanel, myDesktops, myDevices, openThisDeviceSettings, setDesktopRunModels, signIn, signOut } from '../../helpers/app.ts';
 
 interface NodeState {
   state: string;
@@ -85,9 +85,9 @@ describe('electron: this desktop runs models for its host (#371)', () => {
     else writeFileSync(configFile, previousConfig);
   });
 
-  it('starts the node from Settings › Devices, and the server lists the device as connected', async function () {
+  it('starts the node from Settings › This device, and the server lists the device as connected', async function () {
     this.timeout(3 * 60_000);
-    await openDevices();
+    await openThisDeviceSettings();
     await waitForFreshText('devices.thisDevice.status', 'Off.');
     expect(await isSwitchOn('devices.thisDevice.runModels')).toBe(false);
     await tap('devices.thisDevice.runModels');
@@ -97,7 +97,9 @@ describe('electron: this desktop runs models for its host (#371)', () => {
     const devices = await myDevices(creds);
     expect(devices).toHaveLength(1);
     expect(devices[0].online).toBe(true);
-    // And the screen lists it below, as the server does.
+    // And Your devices lists it, as the server does.
+    await scrollTo('settings.nav.devices');
+    await tap('settings.nav.devices');
     await waitForFreshText(`devices.row.${devices[0].id}.status`, 'Connected');
     await shot('device-node-connected');
   });
@@ -110,9 +112,11 @@ describe('electron: this desktop runs models for its host (#371)', () => {
       timeoutMsg: 'the server never listed this desktop with its switch on',
     });
     const [desktop] = await myDesktops(creds);
-    // Its own screen does not offer it as one of "your desktops": "This
-    // device" above is its switch.
+    // Your devices does not offer it as one of "your desktops": This
+    // device, on the menu, is its switch.
     await waitForAbsent(`devices.desktop.${desktop.id}`);
+    await tap('settings.back');
+    await scrollTo('devices.thisDevice.runModels');
 
     await setDesktopRunModels(creds, desktop.id, false);
     await waitForNode((s) => !s.enabled && s.state !== 'online' && s.state !== 'starting');
@@ -130,7 +134,8 @@ describe('electron: this desktop runs models for its host (#371)', () => {
 
   it('says it is reconnecting when the server goes quiet, and connected once it answers again', async function () {
     this.timeout(4 * 60_000);
-    await openDevices();
+    await closeSettingsPanel();
+    await openThisDeviceSettings();
     await waitForNode((s) => s.state === 'online');
     await waitForFreshText('devices.thisDevice.status', 'Connected.');
     // SIGSTOP: the socket stays open and nothing more arrives on it, which is

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { router } from 'expo-router';
+import { useShell } from '@/components/shell/AppShell';
 import { RotateCw } from 'lucide-react-native';
 import { HStack } from '@/components/ui/hstack';
 import { VStack } from '@/components/ui/vstack';
@@ -31,6 +31,7 @@ export function SandboxChangesBanner({ conversationId, changes, running, onResta
   const [restarting, setRestarting] = useState(false);
   const [error, setError] = useState<{ text: string; allocation: boolean } | null>(null);
   const reachable = useServerReachable();
+  const shell = useShell();
 
   const restart = async () => {
     setRestarting(true);
@@ -83,7 +84,7 @@ export function SandboxChangesBanner({ conversationId, changes, running, onResta
               size="sm"
               variant="outline"
               className="shrink-0"
-              onPress={() => { router.push('/sandboxes'); }}
+              onPress={() => { shell.openSettings('sandboxes'); }}
             >
               <ButtonText>Manage sandboxes</ButtonText>
             </Button>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useRouter } from 'expo-router';
+import { useShell } from '@/components/shell/AppShell';
 import { Check, Server, Laptop, Monitor, FolderGit2, FolderOpen, FolderPlus, ShieldOff, Container, Layers, X } from 'lucide-react-native';
 import {
   Modal,
@@ -80,7 +80,7 @@ const ROOT_SYNC_TIMEOUT_MS = 5_000;
  * announced. A server (or a page) cannot point the desktop at a folder.
  */
 export function WorkspaceChooser({ open, onClose, value, onChange, config, token }: WorkspaceChooserProps) {
-  const router = useRouter();
+  const shell = useShell();
   const local = useLocalExecutor();
   const [where, setWhere] = useState<Where>(value.kind === 'local' ? 'local' : 'remote');
   const [source, setSource] = useState<Source>(value.kind === 'github' ? 'github' : 'scratch');
@@ -509,7 +509,7 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
                     testID="agent.workspace.connectGithub"
                     onPress={() => {
                       onClose();
-                      router.push('/github');
+                      shell.openSettings('github');
                     }}
                   >
                     <Text size="xs" className="text-primary">

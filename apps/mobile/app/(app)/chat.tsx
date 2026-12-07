@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform } from 'react-native';
-import { useRouter } from 'expo-router';
 import { MessagesSquare } from 'lucide-react-native';
 import type { McpOverrides, ThinkingLevel } from '@loxaic/types';
 import { disconnectedCopy, requireServer, showsDisconnected, useConnection } from '@/lib/connection';
@@ -60,7 +59,6 @@ export default function ChatScreen() {
   const connection = useConnection();
   const shell = useShell();
   const { token, isAdmin } = useSession();
-  const router = useRouter();
   const breakpoint = useBreakpoint();
   const pendingMcpRef = useRef<McpOverrides | undefined>(undefined);
   const runLimitsRef = useRef<RunLimitsLink | null>(null);
@@ -316,7 +314,7 @@ export default function ChatScreen() {
           dismissNoRoom();
         }}
         onChooseModel={() => { setModelModalOpen(true); }}
-        onManage={() => { router.push('/host-models'); }}
+        onManage={() => { shell.openSettings('hostModels'); }}
       />
 
       <DeleteConversationModal

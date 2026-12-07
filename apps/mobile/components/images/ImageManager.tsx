@@ -8,8 +8,7 @@ import { Heading } from '@/components/ui/heading';
 import { Input, InputField } from '@/components/ui/input';
 import { Button, ButtonText, ButtonSpinner } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
-import { MainHeader } from '@/components/shell/MainHeader';
-import { useShell } from '@/components/shell/AppShell';
+import { SettingsPageHeader } from '@/components/settings/SettingsPageHeader';
 import { useContainerImages } from '@/hooks/useContainerImages';
 import { useServerConfig } from '@/hooks/useServerConfig';
 import { useSession } from '@/lib/session';
@@ -34,10 +33,10 @@ const COPY: Record<ImageScope, { title: string; intro: string; logins: string }>
   },
 };
 
-/** The screen behind both Settings → Container Images (admin, shared) and
- * Settings → My Images (anyone's own), which differ only in scope. */
+/** The page behind both Settings → Container Images (admin, shared, under
+ * Host server) and Settings → My Images (anyone's own, under Your account),
+ * which differ only in scope. */
 export function ImageManager({ scope }: { scope: ImageScope }) {
-  const shell = useShell();
   const { token } = useSession();
   const reachable = useServerReachable();
   const { config } = useServerConfig();
@@ -65,7 +64,7 @@ export function ImageManager({ scope }: { scope: ImageScope }) {
 
   return (
     <VStack className="h-full flex-1">
-      <MainHeader title={copy.title} onOpenMenu={shell.overlaySidebar ? shell.openSidebar : undefined} />
+      <SettingsPageHeader page={scope === 'shared' ? 'containerImages' : 'myImages'} title={copy.title} />
       <ScrollView className="flex-1" style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
         <VStack space="lg" className="p-4">
           <Text testID="images.intro" size="sm" className="text-muted-foreground">
