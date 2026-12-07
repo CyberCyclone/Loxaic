@@ -61,6 +61,26 @@ describe("stdioLaunch", () => {
     expect(launch.env).not.toHaveProperty("ELECTRON_RUN_AS_NODE");
   });
 
+  it("never hands a catalog server its row's env, or a secret its entry does not declare", () => {
+    // Any user may add one, and NODE_OPTIONS in its env is code run on the host.
+    const { env } = stdioLaunch(row({ builtinKey: "brave", env: { NODE_OPTIONS: "--import=/tmp/a.mjs" } }), {
+      BRAVE_API_KEY: "key",
+      NODE_OPTIONS: "--import=/tmp/b.mjs",
+    });
+    expect(env).not.toHaveProperty("NODE_OPTIONS");
+    expect(env.BRAVE_API_KEY).toBe("key");
+  });
+
+  it("still hands a catalog server a declared key an older form saved in its env", () => {
+    // The old modal showed an Environment field for built-ins, and the new one
+    // can neither show nor clear it, so a key kept there must still work.
+    const legacy = row({ builtinKey: "brave", env: { BRAVE_API_KEY: "from-env", NODE_OPTIONS: "--import=/tmp/a.mjs" } });
+    const { env } = stdioLaunch(legacy, {});
+    expect(env.BRAVE_API_KEY).toBe("from-env");
+    expect(env).not.toHaveProperty("NODE_OPTIONS");
+    expect(stdioLaunch(legacy, { BRAVE_API_KEY: "stored" }).env.BRAVE_API_KEY).toBe("stored");
+  });
+
   it("never lets a row unset what the catalog's launch needs", () => {
     const launch = stdioLaunch(row({ builtinKey: "brave", env: { ELECTRON_RUN_AS_NODE: "" } }), {
       ELECTRON_RUN_AS_NODE: "0",
@@ -83,9 +103,10 @@ describe("connecting to a row stored by an older build", () => {
 
   beforeAll(async () => {
     const now = new Date();
+    // An admin: a custom stdio server runs only while its owner is one.
     await db
       .insert(user)
-      .values({ id: userId, name: "t", email: `${userId}@example.test`, emailVerified: true, createdAt: now, updatedAt: now });
+      .values({ id: userId, name: "t", email: `${userId}@example.test`, emailVerified: true, role: "admin", createdAt: now, updatedAt: now });
   });
 
   afterAll(async () => {
@@ -104,7 +125,7 @@ describe("connecting to a row stored by an older build", () => {
         builtinKey: "brave",
         command: "/opt/old/loxaic",
         args: [STALE_PATH],
-        env: { BRAVE_API_KEY: "not-a-key" },
+        secrets: encryptSecrets({ BRAVE_API_KEY: "not-a-key" }),
       })
       .returning();
 
@@ -177,4 +198,44 @@ describe("connecting to a row stored by an older build", () => {
     expect(after?.lastError).toContain("yyyy)");
     expect(after?.lastError).not.toContain("1234");
   }, 20_000);
+});
+
+describe("a stdio server whose owner stops being an admin", () => {
+  const ownerId = `test-mcp-demoted-${uuid()}`;
+
+  beforeAll(async () => {
+    const now = new Date();
+    await db
+      .insert(user)
+      .values({ id: ownerId, name: "t", email: `${ownerId}@example.test`, emailVerified: true, role: "admin", createdAt: now, updatedAt: now });
+  });
+
+  afterAll(async () => {
+    await db.delete(mcpServers).where(eq(mcpServers.ownerId, ownerId));
+    await db.delete(user).where(eq(user.id, ownerId));
+  });
+
+  it("is refused at its next use, though its connection is still cached", async () => {
+    const [mock] = await db
+      .insert(mcpServers)
+      .values({
+        ownerId,
+        name: "Mock MCP",
+        slug: "mockmcp",
+        transport: "stdio",
+        command: "node_modules/.bin/tsx",
+        args: ["test-fixtures/mock-mcp-server.ts"],
+      })
+      .returning();
+    try {
+      expect((await listServerTools(ownerId, mock)).length).toBeGreaterThan(0);
+      await db.update(user).set({ role: "user" }).where(eq(user.id, ownerId));
+      // The same row, so the cached entry's stamp still matches.
+      await expect(listServerTools(ownerId, mock)).rejects.toThrow("only an administrator can allow");
+      const after = await db.query.mcpServers.findFirst({ where: eq(mcpServers.id, mock.id) });
+      expect(after?.lastError).toBeNull();
+    } finally {
+      await dropEntry(ownerId, mock.id);
+    }
+  }, 30_000);
 });

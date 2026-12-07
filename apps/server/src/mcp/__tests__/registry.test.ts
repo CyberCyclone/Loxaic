@@ -30,6 +30,8 @@ beforeAll(async () => {
     name: "MCP Registry Test",
     email: `${userId}@example.com`,
     emailVerified: false,
+    // A stdio server runs only while its owner is an admin (host-commands.ts).
+    role: "admin",
     createdAt: new Date(),
     updatedAt: new Date(),
   });

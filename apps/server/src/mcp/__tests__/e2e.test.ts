@@ -124,6 +124,8 @@ beforeAll(async () => {
     name: "MCP E2E",
     email: `${userId}@example.test`,
     emailVerified: true,
+    // A stdio server runs only while its owner is an admin (host-commands.ts).
+    role: "admin",
     createdAt: new Date(),
     updatedAt: new Date(),
   });
