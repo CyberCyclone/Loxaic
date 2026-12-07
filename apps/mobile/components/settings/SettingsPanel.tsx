@@ -10,6 +10,7 @@ import { useEndpoint } from '@/hooks/useEndpoint';
 import { useInstanceState } from '@/hooks/useInstanceState';
 import { electronBridge } from '@/lib/endpoint';
 import { currentEntry, type SettingsEntry, type SettingsNavState, type SettingsPage } from '@/lib/settingsNav';
+import { ESCAPE_OWNERS, escapeInDraft, overlayAbovePanel } from '@/lib/settingsEscape';
 import { hostDisplayName } from '@/lib/settingsScopes';
 import { SettingsMenu } from './SettingsMenu';
 import { SettingsPanelContext, type SettingsPanelApi } from './SettingsPanelContext';
@@ -50,6 +51,23 @@ function PageView({ page }: { page: SettingsPage }) {
     case 'containerImages': return <ImageManager scope="shared" />;
     case 'allDevices': return <DevicesPage view="host" />;
   }
+}
+
+/**
+ * Keeps the keyup of an Escape the panel used from every overlay underneath
+ * it: gluestack dismisses on keyup at `document.body`, and a capturing
+ * listener on window runs first. Not tied to the panel's lifetime, since an
+ * Escape at the menu closes the panel before its keyup arrives.
+ */
+function swallowEscapeKeyUp(): void {
+  const onUp = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape') return;
+    e.stopPropagation();
+    window.removeEventListener('keyup', onUp, true);
+  };
+  window.addEventListener('keyup', onUp, true);
+  // A keyup that never comes (focus left the window) must not eat a later one.
+  setTimeout(() => { window.removeEventListener('keyup', onUp, true); }, 1000);
 }
 
 /**
@@ -116,8 +134,11 @@ export function SettingsPanel({
   // Escape and Android's back go back one level, as the header's Back does,
   // and from the menu close the panel. Not the overlay's own handling: on the
   // web it sends Escape to every open overlay at once, so closing a page's
-  // dialog also took the page. A dialog over the panel takes its own Escape;
-  // on Android, BackHandler already asks the newest handler (the dialog) first.
+  // dialog also took the page. A dialog, menu or popover above the panel takes
+  // its own Escape (lib/settingsEscape.ts); one left underneath it (the
+  // routine form, whose model picker opens Settings) must not, so an Escape
+  // the panel used is kept from them (swallowEscapeKeyUp).
+  // On Android, BackHandler already asks the newest handler first.
   useEffect(() => {
     if (!state.open) return undefined;
     if (Platform.OS === 'android') {
@@ -129,7 +150,10 @@ export function SettingsPanel({
     }
     if (Platform.OS !== 'web' || typeof document === 'undefined') return undefined;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || document.querySelector('[role="dialog"]')) return;
+      if (e.key !== 'Escape' || e.defaultPrevented || escapeInDraft(e.target)) return;
+      const panel = document.querySelector('[data-testid="settings.panel"]');
+      if (overlayAbovePanel(panel, Array.from(document.querySelectorAll(ESCAPE_OWNERS)))) return;
+      swallowEscapeKeyUp();
       onBack();
     };
     // keydown, before any dialog's own keyup handler has closed it.
