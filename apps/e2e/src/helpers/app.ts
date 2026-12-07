@@ -8,7 +8,7 @@ import { byTestId, closeKeyboard, isVisible, platform, scrollTo, tap, tapMenuIte
 import { adminCreds, apiToken, type Credentials } from './auth.ts';
 import { adminApi } from './hostModels.ts';
 import path from 'node:path';
-import { BASE_URL, SANDBOX_HOST_MODE } from '../../scripts/standup.ts';
+import { BASE_URL, MOCK_MCP_HTTP_TOKEN, mockMcpHttpUrl, SANDBOX_HOST_MODE } from '../../scripts/standup.ts';
 import { rmSync } from 'node:fs';
 import { selfContainedDataDir } from '../../scripts/electron-env.ts';
 
@@ -1623,11 +1623,12 @@ export async function listMcpServers(
 // ── MCP switches ─────────────────────────────────────────────
 
 /**
- * Adds a stdio server running the server's own hostile fixture
- * (`apps/server/test-fixtures/mock-mcp-server.ts`, resolved from the e2e
- * server's working directory, apps/server) and tests it once, so its tools are
- * listed before any screen shows it. For specs whose subject is what switching
- * a server does, not the add form (mcp-servers.spec.ts covers that).
+ * Adds the harness's HTTP mock MCP server (`mock-mcp-http-server.ts`, started
+ * by standup) under the given name and slug, and tests it once, so its tools
+ * are listed before any screen shows it. For specs whose subject is what
+ * switching a server does, not the add form (mcp-servers.spec.ts covers that).
+ * HTTP, not stdio: a stdio server runs a command on the host, which only an
+ * admin may add, and these specs sign in as ordinary users.
  */
 export async function addMockMcpServer(
   creds: Pick<Credentials, 'email' | 'password'>,
@@ -1641,9 +1642,10 @@ export async function addMockMcpServer(
     body: JSON.stringify({
       name,
       slug,
-      transport: 'stdio',
-      command: 'node_modules/.bin/tsx',
-      args: ['test-fixtures/mock-mcp-server.ts'],
+      transport: 'http',
+      url: mockMcpHttpUrl(),
+      allowPrivateNetwork: true,
+      secrets: { Authorization: `Bearer ${MOCK_MCP_HTTP_TOKEN}` },
     }),
   });
   if (!res.ok) throw new Error(`[e2e] adding MCP server failed (${String(res.status)}): ${await res.text()}`);
@@ -1655,6 +1657,18 @@ export async function addMockMcpServer(
   const result = (await test.json()) as { ok: boolean; error?: string };
   if (!result.ok) throw new Error(`[e2e] the mock MCP server did not answer its test: ${String(result.error)}`);
   return id;
+}
+
+/** Deletes one of the user's MCP servers through the API; a server already gone is not an error. */
+export async function deleteMcpServer(creds: Pick<Credentials, 'email' | 'password'>, serverId: string): Promise<void> {
+  const token = await apiToken(creds);
+  const res = await fetch(`${BASE_URL}/v1/mcp/servers/${serverId}`, {
+    method: 'DELETE',
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (!res.ok && res.status !== 404) {
+    throw new Error(`[e2e] deleting MCP server failed (${String(res.status)}): ${await res.text()}`);
+  }
 }
 
 /** Sets a server's per-kind defaults straight through the API. */
