@@ -13,6 +13,7 @@ import { LIMITS_ON } from "@loxaic/types";
 const currentUser = { id: "" };
 vi.mock("../../auth/middleware", () => ({
   authenticate: () => Promise.resolve(currentUser.id),
+  authenticateWithSession: () => Promise.resolve({ userId: currentUser.id, sessionId: "test-session" }),
 }));
 
 const { conversationRoutes } = await import("../conversations.ts");
