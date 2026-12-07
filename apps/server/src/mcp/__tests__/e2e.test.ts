@@ -73,12 +73,16 @@ async function runTurn(
     mcpOverrides?: McpOverrides;
     /** Who answered, and whether with "Allow always". */
     answer?: { userId: string; always: boolean };
+    /** A routine's scheduled run, which nobody is watching: a chat run. */
+    scheduled?: boolean;
   } = {},
 ) {
-  const surface = opts.surface ?? "agent";
+  const surface = opts.scheduled ? "chat" : (opts.surface ?? "agent");
   const common = { userId, content, model: "mock", conversationId: opts.conversationId, mcpOverrides: opts.mcpOverrides };
   const { streamId, conversationId } =
-    surface === "agent" ? await startAgentRun({ ...common, mode }) : await startChatRun(common);
+    surface === "agent"
+      ? await startAgentRun({ ...common, mode })
+      : await startChatRun({ ...common, ...(opts.scheduled ? { localTime: "schedule" as const, recordUse: false } : {}) });
   if (!convIds.includes(conversationId)) convIds.push(conversationId);
 
   let sawApproval = false;
@@ -180,7 +184,29 @@ describe("MCP end-to-end through the agent loop", () => {
     expect(turn.toolResults[0].output).toBe("User denied this tool call.");
   }, 30_000);
 
-  it("reports an unanswered approval as a timeout, not as a denial", async () => {
+  it("waits for a person's answer in a run they started, past any window, with no deadline said", async () => {
+    const previous = process.env.APPROVAL_TIMEOUT_MS;
+    process.env.APPROVAL_TIMEOUT_MS = "50";
+    try {
+      const { streamId, conversationId } = await startAgentRun({ userId, content: "please use mcp echo", model: "mock", mode: "manual" });
+      convIds.push(conversationId);
+      await waitFor(() => ((getRun(streamId)?.approvals.size ?? 0) > 0 ? true : null));
+      await new Promise((r) => setTimeout(r, 400));
+      const run = getRun(streamId);
+      expect(run?.approvals.size).toBe(1);
+      const request = (await getStreamBroker().readFrom(streamId, 0)).map((r) => r.event).find((e) => e.kind === "approval.request");
+      expect(request).not.toHaveProperty("expires_at");
+      expect(request).not.toHaveProperty("timeout_ms");
+      const entry = run?.approvals.entries().next();
+      if (entry && !entry.done) entry.value[1](false);
+      await waitFor(() => (getRun(streamId) ? null : true));
+    } finally {
+      if (previous === undefined) delete process.env.APPROVAL_TIMEOUT_MS;
+      else process.env.APPROVAL_TIMEOUT_MS = previous;
+    }
+  }, 30_000);
+
+  it("reports a scheduled run's unanswered approval as a timeout, not as a denial", async () => {
     // Pinned tiny and restored immediately: vitest shares one process across
     // test files, so a value left behind here would silently shorten every
     // other suite's approval window — the same hazard settings.test.ts
@@ -188,9 +214,9 @@ describe("MCP end-to-end through the agent loop", () => {
     const previous = process.env.APPROVAL_TIMEOUT_MS;
     process.env.APPROVAL_TIMEOUT_MS = "50";
     try {
-      // `null` means nobody ever answers the prompt, which is exactly the
-      // case a person who has put their phone down produces.
-      const turn = await runTurn("please use mcp echo", "manual", null);
+      // `null` means nobody ever answers the prompt: a routine firing while
+      // nobody is there, the one run whose approvals still have a window.
+      const turn = await runTurn("please use mcp echo", "manual", null, { scheduled: true });
       const output = turn.toolResults[0].output;
       expect(output).toContain("went unanswered");
       // The regression: this used to be byte-identical to a real refusal, so
@@ -203,7 +229,7 @@ describe("MCP end-to-end through the agent loop", () => {
     }
   }, 30_000);
 
-  it("waits on the user's approval window, and says how long", async () => {
+  it("gives a scheduled run's approval the user's window, and says how long", async () => {
     await db
       .insert(userPrefs)
       .values({ userId, approvalTimeoutMs: 60_000, adaptiveTimeout: false, updatedAt: new Date() })
@@ -212,7 +238,7 @@ describe("MCP end-to-end through the agent loop", () => {
         set: { approvalTimeoutMs: 60_000, adaptiveTimeout: false },
       });
     try {
-      const turn = await runTurn("please use mcp echo", "manual", true);
+      const turn = await runTurn("please use mcp echo", "manual", true, { scheduled: true });
       expect(turn.sawApproval).toBe(true);
       const events = (await getStreamBroker().readFrom(turn.streamId, 0)).map((r) => r.event);
       expect(events.find((e) => e.kind === "approval.request")).toMatchObject({

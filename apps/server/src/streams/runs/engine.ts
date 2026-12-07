@@ -32,12 +32,10 @@ import {
   countDocumentParts,
   countImageParts,
   streamCompletion,
-  textOfContent,
   visionErrorMessage,
   type ChatMessage,
   type ToolCall,
   type CompletionResult,
-  type OpenAiTool,
 } from "../../inference/provider.ts";
 import {
   attachmentContentParts,
@@ -91,13 +89,8 @@ import {
 import { buildToolset, type Toolset } from "../../mcp/registry.ts";
 import { decideBash } from "../../permissions/bash/policy.ts";
 import type { CommandRule } from "../../permissions/bash/rules.ts";
-import { isolationFor, isSensitiveWrite, type Isolation } from "../../permissions/isolation.ts";
-import {
-  permissionCheckInstruction,
-  permissionCheckMessages,
-  runPermissionCheck,
-  type CheckOutcome,
-} from "../../permissions/check.ts";
+import { isolationFor, isSensitiveWrite, WHERE_FETCH, WHERE_HOST, type Isolation } from "../../permissions/isolation.ts";
+import { permissionCheckPrompt, runPermissionCheck, type CheckJudgement, type CheckOutcome } from "../../permissions/check.ts";
 import { addCommandRules, loadCommandRules } from "../../permissions/store.ts";
 import { getBrowserSettings, getInferenceSettings } from "../../settings.ts";
 import { renderPage } from "../../browser/render.ts";
@@ -672,7 +665,7 @@ export async function runToolLoop(ctx: {
     // auto-mode decision needs it.
     let isolation: Promise<Isolation> | null = null;
     const runIsolation = (): Promise<Isolation> =>
-      (isolation ??= isolationFor(workspaceConvId).catch(() => ({ isolated: false, roots: [] })));
+      (isolation ??= isolationFor(workspaceConvId).catch(() => ({ isolated: false, roots: [], where: WHERE_HOST })));
     // Decided once, like the toolset it shapes: which model a child may run
     // on is part of the tool's schema, and so of the prompt's front.
     let subagents: {
@@ -1799,6 +1792,7 @@ export async function runToolLoop(ctx: {
               signal: abort.signal,
               thinkingLevel: ctx.thinkingLevel,
               checkpointTurn,
+              ...(ctx.scheduled === true ? { scheduled: true } : {}),
             },
           });
           const mine = subagentOutcomes.get(callIndex) ?? { output: SUBAGENT_NOT_RUN, ok: false };
@@ -1831,9 +1825,14 @@ export async function runToolLoop(ctx: {
               assistantMsgId,
               slot,
               signal: abort.signal,
-              // A getter, not a value: each approval in a batch starts its own
-              // wait, and gets a deadline measured from its own start.
-              approvalDeadline: () => waitDeadline(waits.approvalTimeoutMs, waits.adaptive, slowestTurnMs),
+              // Getters, not values: each wait in a batch gets a deadline
+              // measured from its own start. An approval waits for a person
+              // as long as they take unless nobody is there to answer: a
+              // routine's scheduled run (and its sub-agents) gives up at the
+              // window, and the model is told it was not approved.
+              approvalDeadline: () =>
+                ctx.scheduled === true ? waitDeadline(waits.approvalTimeoutMs, waits.adaptive, slowestTurnMs) : null,
+              locationDeadline: () => waitDeadline(waits.approvalTimeoutMs, waits.adaptive, slowestTurnMs),
               // What this request carried plus the results of this batch so
               // far — what decides whether a subdirectory's instructions
               // file is already in front of the model.
@@ -1847,12 +1846,7 @@ export async function runToolLoop(ctx: {
               commandRules,
               location: { scheduled: ctx.scheduled === true, memo: locationMemo },
               isolation: runIsolation,
-              check: {
-                model,
-                tools,
-                thinking: thinkingBody,
-                pending: toolCalls.slice(callIndex).map((c) => ({ id: c.id, name: c.function.name })),
-              },
+              check: { model, thinking: thinkingBody },
             },
             call,
           );
@@ -2215,8 +2209,11 @@ async function runOneToolCall(
     slot: RunSlot;
     /** The run's abort signal, so a stop reaches the approval wait. */
     signal: AbortSignal;
-    /** This approval's deadline, measured from the moment it starts. */
-    approvalDeadline: () => WaitDeadline;
+    /** This approval's deadline, measured from the moment it starts. Null:
+     * it waits until it is answered, the run stops, or its mode changes. */
+    approvalDeadline: () => WaitDeadline | null;
+    /** A location request's deadline, which always has one (location.ts). */
+    locationDeadline: () => WaitDeadline;
     /** The messages being sent, for nested instructions dedupe. */
     messages: readonly ChatMessage[];
     /** This iteration's window, which sizes a nested instructions file. */
@@ -2292,7 +2289,7 @@ async function runOneToolCall(
         assistantMsgId,
         slot: ctx.slot,
         signal: ctx.signal,
-        askDeadline: ctx.approvalDeadline,
+        askDeadline: ctx.locationDeadline,
         scheduled: ctx.location.scheduled,
         memo: ctx.location.memo,
       },
@@ -2311,7 +2308,7 @@ async function runOneToolCall(
   // person who switches to Auto at the prompt means this call too, so it goes
   // to the permission check (or runs, where the sandbox contains it), and a
   // switch back to Manual asks without the check's note.
-  let gate = await permissionGate(ctx, resolved, call, args);
+  let gate = await permissionGate(ctx, resolved, args);
   let always = false;
   let answeredBy: string | null = null;
   while (gate.kind === "ask") {
@@ -2331,9 +2328,9 @@ async function runOneToolCall(
       // never the client's — and why the permission check sent it here.
       ...(gate.rules.length > 0 ? { rules: gate.rules } : {}),
       ...(gate.check ? { check: gate.check } : {}),
-      timeout_ms: deadline.ms,
-      expires_at: deadline.expiresAt,
-      timeout_basis: deadline.basis,
+      // No deadline fields at all when nothing ends the wait but a person:
+      // a client then shows no countdown.
+      ...(deadline ? { timeout_ms: deadline.ms, expires_at: deadline.expiresAt, timeout_basis: deadline.basis } : {}),
     });
     // The slot goes back while the question is on screen. A manual-mode
     // approval routinely sits for minutes, and holding an inference slot
@@ -2341,11 +2338,11 @@ async function runOneToolCall(
     // exactly as long as the user takes to click. Re-taken at the front of the
     // queue afterwards, so approving does not cost the user their place.
     const answer = await ctx.slot.yieldWhile(() =>
-      waitForApproval(ctx.streamId, call.id, ctx.signal, deadline.ms, askedIn),
+      waitForApproval(ctx.streamId, call.id, ctx.signal, deadline?.ms ?? null, askedIn),
     );
     if (answer.outcome === "regate") {
       // Back on the slot, which the permission check runs under.
-      gate = await permissionGate(ctx, resolved, call, args);
+      gate = await permissionGate(ctx, resolved, args);
       continue;
     }
     always = answer.always;
@@ -2393,6 +2390,10 @@ async function runOneToolCall(
       await addCommandRules(userId, gate.rules, "allow", "prompt").catch((err: unknown) => {
         console.warn(`could not save the command rules ${gate.rules.join(", ")}: ${(err as Error).message}`);
       });
+    } else if (gate.kind === "ask" && gate.check) {
+      // The permission check sent this one call here (a fetch, a sensitive
+      // write): trusting the whole tool would switch the check off for every
+      // later URL or path, which no one was shown. It approves this call.
     } else {
       await toolset.grantTrust(resolved);
     }
@@ -2560,13 +2561,10 @@ async function runOneToolCall(
 
 /** What the permission check needs from the run (permissions/check.ts). */
 interface PermissionCheckContext {
+  /** The run's model, which judges unless the admin set another. */
   model: string;
-  tools: OpenAiTool[];
+  /** The run's thinking fields, so the judge on the run's model may reason. */
   thinking: Record<string, unknown>;
-  /** This message's calls from the one being checked onwards: each gets a
-   * placeholder result in the check's request, since a tool call with no
-   * partner is refused by most templates. */
-  pending: { id: string; name: string }[];
 }
 
 /** Git's own hooks into a read-only command: an fsmonitor and a pager are
@@ -2590,14 +2588,13 @@ const STOPPED_WHILE_RUNNING = "Stopped by the user while this tool call was runn
 async function permissionGate(
   ctx: Parameters<typeof runOneToolCall>[0],
   resolved: ResolvedTool,
-  call: ToolCall,
   args: Record<string, unknown>,
 ): Promise<Gate> {
   if (resolved.source.kind === "builtin" && resolved.name === "bash") {
     const command = typeof args.command === "string" ? args.command : "";
     const mode = ctx.mode();
-    const isolation = mode === "auto" ? await ctx.isolation() : { isolated: false, roots: [] };
-    const decision = decideBash({ command, mode, rules: ctx.commandRules, isolated: isolation.isolated });
+    const isolated = mode === "auto" ? (await ctx.isolation()).isolated : false;
+    const decision = decideBash({ command, mode, rules: ctx.commandRules, isolated });
     switch (decision.kind) {
       case "deny":
         return { kind: "refused", output: decision.reason, permission: { by: "denied", rule: decision.rule } };
@@ -2608,62 +2605,86 @@ async function permissionGate(
       case "ask":
         return { kind: "ask", rules: decision.rules };
       case "classify":
-        return checkOrAsk(ctx, call, `run the shell command: ${command}`, decision.rules, isolation.roots[0] ?? null);
+        // Asked once per run (memoised): already read above.
+        return checkOrAsk(ctx, "bash", `run the shell command: ${command}`, decision.rules, await ctx.isolation());
     }
   }
-  if (
-    ctx.mode() === "auto" &&
-    resolved.source.kind === "builtin" &&
-    (resolved.name === "fs_write" || resolved.name === "fs_edit")
-  ) {
-    const path = typeof args.path === "string" ? args.path : "";
-    const isolation = await ctx.isolation();
-    if (!isolation.isolated && isSensitiveWrite(path, isolation.roots)) {
-      const verb = resolved.name === "fs_write" ? "write the file" : "edit the file";
-      return checkOrAsk(ctx, call, `${verb} ${path}`, [], isolation.roots[0] ?? null);
+  if (ctx.mode() === "auto" && resolved.source.kind === "builtin") {
+    if (resolved.name === "fs_write" || resolved.name === "fs_edit") {
+      const path = typeof args.path === "string" ? args.path : "";
+      const isolation = await ctx.isolation();
+      if (!isolation.isolated && isSensitiveWrite(path, isolation.roots)) {
+        return checkOrAsk(ctx, resolved.name, writeAction(resolved.name, path, args), [], isolation);
+      }
+    }
+    // A fetch runs on the server whatever the sandbox, and its URL can carry
+    // anything the run has read: checked in auto mode unless the person put
+    // the tool on their allowlist. Told where the request goes from, never
+    // the sandbox's own network, which says nothing about a fetch.
+    if (resolved.name === "web_fetch" && !ctx.toolset.trusted(resolved)) {
+      const url = typeof args.url === "string" ? args.url : "";
+      return checkOrAsk(ctx, "web_fetch", `fetch the URL: ${url}`, [], { isolated: false, roots: [], where: WHERE_FETCH });
     }
   }
   return ctx.toolset.requiresApproval(resolved, ctx.mode()) ? { kind: "ask", rules: [] } : { kind: "run" };
 }
 
+/** Each piece of a write the check is shown, capped so a large file does not
+ * crowd out the policy; the cut is said, so the judge knows it saw a part. */
+const WRITE_ACTION_MAX_CHARS = 2000;
+
+function capped(text: string): string {
+  return text.length > WRITE_ACTION_MAX_CHARS
+    ? `${text.slice(0, WRITE_ACTION_MAX_CHARS)}\n[… ${String(text.length - WRITE_ACTION_MAX_CHARS)} more characters not shown]`
+    : text;
+}
+
+/** A sensitive write as the check sees it: the path and what goes into it,
+ * since its predicted effect is shown to the person as fact. */
+function writeAction(tool: "fs_write" | "fs_edit", path: string, args: Record<string, unknown>): string {
+  const text = (key: string) => (typeof args[key] === "string" ? args[key] : "");
+  return tool === "fs_write"
+    ? `write the file ${path} with this content:\n${capped(text("content"))}`
+    : `edit the file ${path}, replacing this text:\n${capped(text("oldText"))}\nwith this text:\n${capped(text("newText"))}`;
+}
+
+/** The check's judgement as wire fields, leaving out what it did not say. */
+function judgementFields(j: CheckJudgement): CheckJudgement {
+  return {
+    ...(j.reason ? { reason: j.reason } : {}),
+    ...(j.effect ? { effect: j.effect } : {}),
+    ...(j.risk ? { risk: j.risk } : {}),
+  };
+}
+
 /**
  * The auto-mode permission check (permissions/check.ts): run it, or ask the
- * person when it says ASK or cannot answer. Held under the run's own slot —
- * it is one short request, part of this run's turn, and on the run's own
- * model it extends the prompt the backend just cached.
+ * person when it says ASK or cannot answer. Held under the run's own slot:
+ * it is one short request, part of this run's turn. It is sent the action
+ * and where it runs, and nothing of the conversation, on the admin's check
+ * model if one is set, else the run's own.
  */
 async function checkOrAsk(
   ctx: Parameters<typeof runOneToolCall>[0],
-  call: ToolCall,
+  tool: string,
   action: string,
   rules: string[],
-  cwd: string | null,
+  isolation: Isolation,
 ): Promise<Gate> {
   const settings = getInferenceSettings();
   const override = settings.permissionCheckModel;
-  const instruction = permissionCheckInstruction(action, cwd);
-  const lastUserText = [...ctx.messages].reverse().find((m) => m.role === "user");
-  const request = override
-    ? {
-        // Another model holds none of this conversation, so a standalone
-        // prompt is cheaper than the whole history: what was asked, and what
-        // is about to happen.
-        model: override,
-        messages: [
-          {
-            role: "user" as const,
-            content: `The user asked:\n${textOfContent(lastUserText?.content).slice(0, 4000)}\n\n${instruction}`,
-          },
-        ] satisfies ChatMessage[],
-        tools: undefined,
-        thinking: {},
-      }
-    : {
-        model: ctx.check.model,
-        messages: permissionCheckMessages(ctx.messages, ctx.check.pending, toolResultMessageForPrompt, instruction),
-        tools: ctx.check.tools,
-        thinking: ctx.check.thinking,
-      };
+  const request = {
+    model: override ?? ctx.check.model,
+    messages: permissionCheckPrompt({
+      tool,
+      action,
+      cwd: isolation.roots[0] ?? null,
+      roots: isolation.roots,
+      where: isolation.where,
+    }),
+    // Another model's thinking fields are not the run's to choose.
+    thinking: override ? {} : ctx.check.thinking,
+  };
   if (!override && (await isOnOthersDevice(request.model, ctx.userId))) {
     return {
       kind: "ask",
@@ -2698,13 +2719,9 @@ async function checkOrAsk(
       });
   }
   if (outcome.allow) {
-    return { kind: "run", permission: { by: "classifier", ...(outcome.reason ? { reason: outcome.reason } : {}) } };
+    return { kind: "run", permission: { by: "classifier", ...judgementFields(outcome) } };
   }
-  return {
-    kind: "ask",
-    rules,
-    check: { by: "classifier", outcome: outcome.outcome, ...(outcome.reason ? { reason: outcome.reason } : {}) },
-  };
+  return { kind: "ask", rules, check: { by: "classifier", outcome: outcome.outcome, ...judgementFields(outcome) } };
 }
 
 /**
@@ -2811,7 +2828,8 @@ function waitForApproval(
   streamId: string,
   callId: string,
   signal: AbortSignal,
-  timeoutMs: number,
+  /** Null: no timer, only an answer, a stop or a mode change ends it. */
+  timeoutMs: number | null,
   askedIn: PermissionMode,
 ): Promise<ApprovalAnswer> {
   return new Promise<ApprovalAnswer>((resolve) => {
@@ -2838,7 +2856,7 @@ function waitForApproval(
       resolve({ outcome, always: outcome === "approved" && by?.always === true, answeredBy: by?.userId ?? null });
     };
     const onAbort = () => { settle("aborted"); };
-    const timer = setTimeout(() => { settle("timeout"); }, timeoutMs);
+    const timer = timeoutMs === null ? undefined : setTimeout(() => { settle("timeout"); }, timeoutMs);
     const stopWatchingMode = onRunModeChange(run, () => { settle("regate"); });
     // Only this function knows the difference between a person saying no and
     // nobody answering at all; the two WebSocket handlers just pass on what

@@ -40,12 +40,20 @@ export interface ApprovalContext {
   check?: PermissionCheckNote;
 }
 
+/** How risky the auto-mode permission check judged an action. A HIGH risk is
+ * always sent to a person. Absent when the check did not say: never read
+ * absent as low. */
+export type PermissionCheckRisk = "low" | "medium" | "high";
+
 /** What the auto-mode permission check made of a command it sent to a person. */
 export interface PermissionCheckNote {
   by: "classifier";
   outcome: "ask" | "timeout" | "unparseable" | "error";
   /** The check's own one-sentence reason, when it gave one. */
   reason?: string;
+  /** What the check predicts the action will do, in one sentence. */
+  effect?: string;
+  risk?: PermissionCheckRisk;
 }
 
 /**
@@ -62,14 +70,18 @@ export type ToolNotice =
   | { kind: "sandbox_allocation"; reason: "too_big" | "count" | "memory" | "cpus" }
   | { kind: "sandbox_processes"; limit: number };
 
-/** Why a `bash` call ran (or did not) without anyone being asked. Absent on a
- * call a person approved, and from a server that predates it. */
+/** Why a call ran (or did not) without anyone being asked: a `bash` command,
+ * or a write or fetch the permission check allowed. Absent on a call a person
+ * approved, and from a server that predates it. */
 export interface ToolPermission {
   by: "readonly" | "rule" | "isolated" | "classifier" | "denied" | "refused";
   /** The rule that allowed or denied it. */
   rule?: string;
   /** The permission check's reason for allowing it. */
   reason?: string;
+  /** The permission check's prediction of what it would do. */
+  effect?: string;
+  risk?: PermissionCheckRisk;
 }
 
 export interface Todo { id?: string; text: string; status: "pending" | "in_progress" | "completed" }

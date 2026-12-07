@@ -1,4 +1,6 @@
 import type { PermissionCheckNote, PermissionMode, ToolPermission } from '@loxaic/api-client';
+
+type CheckRisk = NonNullable<PermissionCheckNote['risk']>;
 import { MODE_LABELS } from './modeSelector';
 
 /** MCP tools arrive namespaced as `server__tool`; builtins never contain `__`. */
@@ -24,6 +26,35 @@ export interface PermissionBarView {
   checkNote: string | null;
   /** The asking run's mode, said when the selector says another (#311). */
   modeNote: string | null;
+  /** What the permission check predicts the call would do. */
+  effectNote: string | null;
+  /** How risky the permission check judged it; null when it did not say. */
+  risk: RiskView | null;
+}
+
+export interface RiskView {
+  level: CheckRisk;
+  label: string;
+  /** Which status colour shows it: the component maps each to tokens. */
+  tone: 'error' | 'warning' | 'success';
+}
+
+const RISK_VIEWS: Record<CheckRisk, RiskView> = {
+  high: { level: 'high', label: 'High risk', tone: 'error' },
+  medium: { level: 'medium', label: 'Medium risk', tone: 'warning' },
+  low: { level: 'low', label: 'Low risk', tone: 'success' },
+};
+
+/** The badge for a risk the permission check gave. Anything else — absent,
+ * or a level a newer server invents — shows no badge, never "Low". */
+export function riskView(risk: string | undefined): RiskView | null {
+  return risk === 'high' || risk === 'medium' || risk === 'low' ? RISK_VIEWS[risk] : null;
+}
+
+/** The check's prediction, as the line above its reason. */
+export function effectNote(effect: string | undefined): string | null {
+  const text = effect?.trim();
+  return text ? `If allowed: ${text}` : null;
 }
 
 /**
@@ -42,6 +73,9 @@ export function permissionCheckNote(check: PermissionCheckNote | undefined): str
   if (!check) return null;
   switch (check.outcome) {
     case 'ask':
+      // A high risk always asks, even over the check's own ALLOW, so its
+      // reason may argue for running it: say why it is asking instead.
+      if (check.risk === 'high') return "Auto mode always asks you about anything its permission check rates high risk.";
       return check.reason
         ? `Auto mode's permission check asked you: ${check.reason}`
         : "Auto mode's permission check wasn't sure, so it is asking you.";
@@ -90,6 +124,7 @@ export function permissionBarView(
   const mcp = splitMcpTool(approval.tool);
   const checkNote = permissionCheckNote(approval.check);
   const modeNote = runModeNote(approval.mode, selectorMode);
+  const checked = { effectNote: effectNote(approval.check?.effect), risk: riskView(approval.check?.risk) };
   const isGranter = approval.granterUserId != null && approval.granterUserId === viewerUserId;
   if (approval.tool === 'bash') {
     const rules = approval.rules ?? [];
@@ -102,6 +137,7 @@ export function permissionBarView(
       alwaysLabel: canAllowAlways ? `Always allow ${rules.map((r) => `\`${r}\``).join(' and ')}` : null,
       checkNote,
       modeNote,
+      ...checked,
     };
   }
   if (mcp && approval.mode === 'auto' && isGranter) {
@@ -115,9 +151,12 @@ export function permissionBarView(
       alwaysLabel: null,
       checkNote,
       modeNote,
+      ...checked,
     };
   }
-  return { mcp, canAllowAlways: isGranter, primary: 'once', note: null, alwaysLabel: null, checkNote, modeNote };
+  // A fetch or write the permission check sent here is this one call: the
+  // server records no grant of the whole tool for it, so none is offered.
+  return { mcp, canAllowAlways: isGranter && !approval.check, primary: 'once', note: null, alwaysLabel: null, checkNote, modeNote, ...checked };
 }
 
 /**
@@ -134,8 +173,12 @@ export function permissionBadge(permission: ToolPermission | undefined): string 
       return permission.rule ? `Allowed by your rule \`${permission.rule}\`` : 'Allowed by your command rules';
     case 'isolated':
       return 'Ran without asking · sandbox has no network';
-    case 'classifier':
-      return permission.reason ? `Allowed by the permission check · ${permission.reason}` : 'Allowed by the permission check';
+    case 'classifier': {
+      // What it did says more than why it was allowed, when the check said.
+      const effect = permission.effect?.trim();
+      const said = effect !== undefined && effect !== '' ? effect : permission.reason;
+      return said ? `Allowed by the permission check · ${said}` : 'Allowed by the permission check';
+    }
     case 'denied':
       return permission.rule ? `Denied by your rule \`${permission.rule}\`` : 'Denied by your command rules';
     case 'refused':

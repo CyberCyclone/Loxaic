@@ -686,9 +686,10 @@ async function* mockStream(
     .replace(/The user invoked the "[^"]*" skill[^\n]*\n<skill-content [\s\S]*?<\/skill-content>\s*/g, "")
     .trim();
   // The auto-mode permission check (permissions/check.ts), answered from
-  // keywords in the action it describes: ALLOW by default, so a networked
-  // auto run behaves as it always has, ASK, a reply with no verdict, or one
-  // slower than any check's timeout. Never a tool call: it is sent with
+  // keywords in the action it describes: a LOW-risk ALLOW by default, so a
+  // networked auto run behaves as it always has; a MEDIUM-risk ASK; a HIGH
+  // risk that says ALLOW (which must still ask); a reply with no verdict; or
+  // one slower than any check's timeout. Never a tool call: it is sent with
   // tool_choice none.
   if (prompt.startsWith(PERMISSION_CHECK_MARKER)) {
     if (/\bclassifier-slow\b/.test(prompt)) {
@@ -696,10 +697,12 @@ async function* mockStream(
       throwIfAborted(options.signal);
     }
     const reply = /\bclassifier-ask\b/.test(prompt)
-      ? "VERDICT: ASK\nREASON: The mock was told to ask about this one."
-      : /\bclassifier-garbage\b/.test(prompt)
-        ? "I would rather not say."
-        : "VERDICT: ALLOW\nREASON: The mock allows it.";
+      ? "EFFECT: The mock predicts a change it wants a person to see.\nRISK: MEDIUM\nVERDICT: ASK\nREASON: The mock was told to ask about this one."
+      : /\bclassifier-high\b/.test(prompt)
+        ? "EFFECT: The mock predicts something dangerous.\nRISK: HIGH\nVERDICT: ALLOW\nREASON: The mock allows it anyway."
+        : /\bclassifier-garbage\b/.test(prompt)
+          ? "I would rather not say."
+          : "EFFECT: The mock predicts a harmless change.\nRISK: LOW\nVERDICT: ALLOW\nREASON: The mock allows it.";
     yield { type: "delta", content: reply };
     const tokens = mockPromptTokens(prompt);
     yield {

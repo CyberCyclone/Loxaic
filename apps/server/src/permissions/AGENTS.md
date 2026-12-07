@@ -34,5 +34,10 @@ Per-command `bash` permissions (`bash/`), command rules, isolation, and the mode
 
 ## Permission check (`check.ts`)
 
-- Only an exact `VERDICT: ALLOW` in the reply text allows; the last `VERDICT:` line wins and reasoning is never read. A refusal, tool call, missing verdict, timeout or error asks the person, with `check` on the approval saying why. A stop records the call as stopped.
+- The check is context-free: one message from `permissionCheckPrompt` holding the policy, environment facts (`isolationFor`'s `where`, roots) and the action inside a per-check nonce fence. Never add conversation text, tool results, the user's message or the run's purpose to it, and never send it `tools` or a `conversationId`.
+- Only a `VERDICT: ALLOW` in the reply text allows, and reasoning is never read. `parseVerdict` reads every drift toward asking: disagreeing or unreadable `VERDICT:` lines are unparseable; the risk is the worst `RISK:` line anywhere, and HIGH or an unreadable `RISK:` line asks; a missing risk is absent, never low. A refusal, tool call, missing verdict, timeout or error asks the person, with `check` on the approval saying why. A stop records the call as stopped.
+- Pass the check's `effect` and `risk` on both `check` (asked) and `permission` (allowed).
+- Show the check what an action does, since its `effect` is shown as fact: a write's content (`writeAction`, capped), a fetch's URL. Tell it where the action runs: `WHERE_FETCH` for `web_fetch`, never the sandbox's network.
+- In auto mode, `web_fetch` is checked whatever the isolation, unless `toolset.trusted()`: on the allowlist the run began with.
+- "Allow always" on an approval the check sent (`gate.check`) grants nothing beyond `bash`'s proposed rules; never trust the whole tool from it.
 - It runs under the run's slot; its usage row has `purpose = 'permission_check'` and no `message_id`.

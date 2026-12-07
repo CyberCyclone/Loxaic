@@ -36,6 +36,13 @@ export interface Toolset {
    * own user asked for it — see `runOneToolCall` in the engine.
    */
   grantTrust(tool: ResolvedTool): Promise<void>;
+  /**
+   * Whether this builtin was on the person's tool allowlist when the run
+   * began: standing trust, which also skips auto mode's permission check on
+   * a tool that otherwise never asks (`web_fetch`). A grant made during the
+   * run does not count. Never true for an MCP tool or `bash`.
+   */
+  trusted(tool: ResolvedTool): boolean;
 }
 
 // MCP servers ship arbitrary JSON Schema; strict mode would reject harmless
@@ -127,6 +134,7 @@ export async function buildToolset(
     systemPromptAddendum: addendum === "" ? null : addendum,
     dispatchMcp: (tool, args) => dispatchMcpTool(userId, tool, args, mcpEntries),
     grantTrust: (tool) => grantTrust(userId, tool, mcpEntries),
+    trusted: (tool) => tool.source.kind === "builtin" && isAllowlistableTool(tool.name) && allowlist.has(tool.name),
   };
 }
 

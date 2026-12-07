@@ -449,7 +449,8 @@ describe('sub-agents', () => {
     await waitForVisible('agent.permission.bar');
     await waitForFreshText('agent.permission.source', MOCK_SUBAGENT_NAME);
     await waitForTextIn('agent.permission.bar', 'fs_write');
-    await waitForTextIn('agent.permission.deadline', "this call won't run");
+    // A child of a run a person started waits for them, like the run's own.
+    await waitForAbsent('agent.permission.deadline');
     await shot('subagent-approval-on-parent');
 
     // In its panel the question is in the footer, and the thread behind it

@@ -99,8 +99,9 @@ describe('agent "Allow always"', () => {
    *
    * From the server rather than the list: with no prompt nothing dismisses a
    * phone's keyboard, and XCUITest does not report the reply above it. A run
-   * that did ask would still be parked when the wait gives up, ten minutes
-   * short of its approval deadline, so this cannot pass on a refusal.
+   * that did ask would still be parked when the wait gives up (an approval
+   * in a run a person started has no deadline), so this cannot pass on a
+   * refusal.
    */
   async function runsWithoutAsking(mode: 'manual' | 'auto', prompt: string, expected: string): Promise<void> {
     const id = await startRun(mode, prompt);

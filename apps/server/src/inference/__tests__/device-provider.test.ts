@@ -301,7 +301,6 @@ describe("a device's model through the host", () => {
       model: ref,
       userId: OWNER,
       messages: msgs,
-      tools: undefined,
       thinking: {},
       signal: new AbortController().signal,
       timeoutMs: 5_000,

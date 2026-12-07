@@ -86,7 +86,11 @@ export function PermissionBar({
     <VStack
       testID={`${testIDBase}.bar`}
       space="xs"
-      className="border-t border-warning/30 bg-warning/10 px-4 py-3"
+      className={
+        view.risk?.level === 'high'
+          ? 'border-t border-destructive/40 bg-destructive-soft px-4 py-3'
+          : 'border-t border-warning/30 bg-warning/10 px-4 py-3'
+      }
     >
       {source ? (
         <Text testID={`${testIDBase}.source`} size="xs" className="font-medium text-warning">
