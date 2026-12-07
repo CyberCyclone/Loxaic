@@ -52,14 +52,14 @@ async function pickServer(address: string): Promise<void> {
 
 async function openEndpointField(): Promise<void> {
   await openSettings();
-  await waitForVisible('settings.name');
+  await waitForVisible('settings.section.account');
   await revealInSettings('settings.endpoint');
   await waitForVisible('settings.endpoint');
 }
 
 async function closeSettings(): Promise<void> {
   await tap('settings.close');
-  await waitForAbsent('settings.name');
+  await waitForAbsent('settings.panel');
 }
 
 describe('the server endpoint in Settings, after choosing one at sign-in', () => {

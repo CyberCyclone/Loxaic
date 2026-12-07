@@ -1291,6 +1291,22 @@ export async function openSandboxes(): Promise<void> {
   await waitForVisible('sandboxes.bar.running');
 }
 
+/** Settings › Your account › New conversations: the account's defaults. */
+export async function openDefaults(): Promise<void> {
+  await openSettings();
+  await scrollTo('settings.nav.defaults');
+  await tap('settings.nav.defaults');
+  await waitForVisible('defaults.scroll');
+}
+
+/** The account's prefs, as the server keeps them. */
+export async function getPrefsFor(creds: Pick<Credentials, 'email' | 'password'>): Promise<{ defaultThinkingLevel?: string | null; planAcceptMode?: string | null }> {
+  const token = await apiToken(creds);
+  const res = await fetch(`${BASE_URL}/v1/prefs`, { headers: { authorization: `Bearer ${token}` } });
+  if (!res.ok) throw new Error(`GET /v1/prefs failed: ${String(res.status)}`);
+  return (await res.json()) as { defaultThinkingLevel?: string | null; planAcceptMode?: string | null };
+}
+
 /** Settings › This device: this desktop's own "Run models on this device"
  * switch, which is filed under the device, not with your account's devices. */
 export async function openThisDeviceSettings(): Promise<void> {

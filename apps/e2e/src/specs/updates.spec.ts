@@ -26,7 +26,7 @@ describe('app updates', () => {
     // would also pass on a settings screen that never rendered at all. The
     // name field, at the top: a row further down can be below the fold on a
     // phone.
-    await waitForVisible('settings.name');
+    await waitForVisible('settings.section.account');
   });
 
   it('offers no update controls where the app cannot update itself', async function skipOffWeb() {

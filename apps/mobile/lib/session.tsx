@@ -9,6 +9,7 @@ import React, {
 } from 'react';
 import {
   changePassword as apiChangePassword,
+  updateAccountName,
   getSession as apiGetSession,
   signIn as apiSignIn,
   signUp as apiSignUp,
@@ -82,6 +83,9 @@ interface SessionState {
   /** Always signs out every other device; rejects with the api-client's
    * ApiError (branch on `code`). */
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  /** Renames the account (the same on every device) and shows the stored
+   * name at once; rejects with the api-client's ApiError. */
+  renameAccount: (name: string) => Promise<void>;
   signIn: (email: string, password: string) => Promise<Session>;
   signUp: (email: string, password: string, name?: string) => Promise<Session>;
   signOut: () => Promise<void>;
@@ -242,6 +246,11 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     setUser({ ...result.user, mustChangePassword: false });
   }, []);
 
+  const renameAccount = useCallback(async (name: string) => {
+    const result = await updateAccountName(name);
+    setUser((u) => (u ? { ...u, name: result.name } : u));
+  }, []);
+
   const signOut = useCallback(async () => {
     // Sign-out is the moment a user expects their content to stop being
     // reachable on this device — and the cache is plaintext conversation
@@ -301,11 +310,12 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       isAdmin: user?.role === 'admin',
       mustChangePassword: user?.mustChangePassword === true,
       changePassword,
+      renameAccount,
       signIn,
       signUp,
       signOut,
     }),
-    [ready, token, user, needsOnboarding, completeOnboarding, changePassword, signIn, signUp, signOut],
+    [ready, token, user, needsOnboarding, completeOnboarding, changePassword, renameAccount, signIn, signUp, signOut],
   );
 
   return (

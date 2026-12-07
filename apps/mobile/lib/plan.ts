@@ -1,5 +1,5 @@
 import { PLAN_ACCEPTED_MESSAGE, PLAN_REJECTED_MESSAGE, QUESTIONS_ANSWERED_PREFIX } from '@loxaic/types'
-import type { AgentMode, Message } from './types'
+import type { Message } from './types'
 
 /**
  * Planning mode's plans, as the client sees them (#199).
@@ -92,15 +92,6 @@ export function planStatus(msgs: readonly Message[], callId: string): PlanStatus
   const items = reviewItemsIn(msgs)
   if (!items.some((i) => i.kind === 'plan' && i.callId === callId)) return null
   return (reviewStatuses(msgs, items).get(callId) as PlanStatus | undefined) ?? null
-}
-
-/**
- * The mode "Accept plan" runs the work in: the Default mode from Settings,
- * or Manual when that default is Planning — accepting a plan is leaving
- * planning, never re-entering it.
- */
-export function acceptMode(defaultMode: AgentMode): Exclude<AgentMode, 'planning'> {
-  return defaultMode === 'planning' ? 'manual' : defaultMode
 }
 
 // ── Questions ─────────────────────────────────────────────

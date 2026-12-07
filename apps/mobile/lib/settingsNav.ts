@@ -9,6 +9,7 @@
 
 export const SETTINGS_PAGES = [
   'account',
+  'defaults',
   'checkins',
   'location',
   'permissions',

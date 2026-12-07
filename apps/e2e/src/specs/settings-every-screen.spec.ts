@@ -46,7 +46,7 @@ async function closeSettings(): Promise<void> {
   await tap('settings.close');
   // Gone matters — the next check must not be passed by this modal still up.
   // `waitForAbsent`, not `waitForGone`: see its comment.
-  await waitForAbsent('settings.name');
+  await waitForAbsent('settings.panel');
 }
 
 describe('Settings from every screen', () => {
@@ -58,7 +58,7 @@ describe('Settings from every screen', () => {
     it(`opens from ${surface}`, async () => {
       await goTo(surface);
       await openSettings();
-      await waitForVisible('settings.name');
+      await waitForVisible('settings.section.account');
       await shot(`settings-from-${surface}`);
       await closeSettings();
     });
@@ -68,7 +68,7 @@ describe('Settings from every screen', () => {
     // One instance lives for the whole session now, so a failed Test must not
     // still be showing under the saved, working address next time.
     await openSettings();
-    await waitForVisible('settings.name');
+    await waitForVisible('settings.section.account');
     await revealInSettings('settings.endpoint');
     await typeInto('settings.endpoint', 'http://127.0.0.1:1');
     // The keyboard the field raised sits over the Test button beside it. iOS
@@ -82,7 +82,7 @@ describe('Settings from every screen', () => {
     await closeSettings();
     await goTo('stats');
     await openSettings();
-    await waitForVisible('settings.name');
+    await waitForVisible('settings.section.account');
     await revealInSettings('settings.endpoint');
     await waitForVisible('settings.endpoint');
     expect(await isVisible('settings.endpoint.result')).toBe(false);
@@ -99,14 +99,14 @@ describe('Settings from every screen', () => {
     if (platform() === 'android') await browser.hideKeyboard().catch(() => undefined);
     await tap('routineModal.model');
     await tap('models.settings');
-    await waitForVisible('settings.name');
+    await waitForVisible('settings.section.account');
     await shot('settings-over-routine-form');
     const p = platform();
     if (p === 'web' || p === 'electron') {
       // The Escape is the panel's, though a dialog is open underneath it: the
       // form must not close behind the panel and lose what was typed.
       await browser.keys('Escape');
-      await waitForAbsent('settings.name');
+      await waitForAbsent('settings.panel');
     } else {
       await closeSettings();
     }

@@ -18,6 +18,7 @@ export type SettingsScope = (typeof SETTINGS_SCOPES)[number];
 
 export const PAGE_SCOPE: Record<SettingsPage, SettingsScope> = {
   account: 'account',
+  defaults: 'account',
   checkins: 'account',
   location: 'account',
   permissions: 'account',
@@ -37,6 +38,7 @@ export const PAGE_SCOPE: Record<SettingsPage, SettingsScope> = {
 
 export const PAGE_TITLE: Record<SettingsPage, string> = {
   account: 'Account',
+  defaults: 'New conversations',
   checkins: 'Approvals & progress',
   location: 'Location',
   permissions: 'Command permissions',
@@ -57,8 +59,6 @@ export const PAGE_TITLE: Record<SettingsPage, string> = {
 /**
  * A menu row: a page it opens, or a control drawn in place.
  *
- * - `deviceDefaults`: display name and the default mode and thinking level,
- *   which are kept on this device until they move to the account.
  * - `appearance`, `serverAddress`, `updates`, `changelog`: this copy of the app.
  * - `connection`: a desktop connected to someone else's host, and Change host.
  * - `runModels`: whether this desktop runs models for the server it is on.
@@ -71,7 +71,6 @@ export type SettingsRow =
   | { kind: 'page'; page: SettingsPage }
   | {
       kind:
-        | 'deviceDefaults'
         | 'appearance'
         | 'serverAddress'
         | 'connection'
@@ -100,6 +99,7 @@ const page = (p: SettingsPage): SettingsRow => ({ kind: 'page', page: p });
 export function settingsRows(input: SettingsRowsInput): Record<SettingsScope, SettingsRow[]> {
   const account: SettingsRow[] = [
     page('account'),
+    page('defaults'),
     page('checkins'),
     page('location'),
     page('permissions'),
@@ -134,7 +134,6 @@ export function settingsRows(input: SettingsRowsInput): Record<SettingsScope, Se
     : [{ kind: 'hostSummary' }, page('sandbox'), ...thisServer];
 
   const device: SettingsRow[] = [
-    { kind: 'deviceDefaults' },
     { kind: 'appearance' },
     { kind: 'serverAddress' },
     ...(input.desktopMode === 'client' ? [{ kind: 'connection' } as const] : []),
