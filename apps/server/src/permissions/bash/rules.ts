@@ -12,6 +12,7 @@
  */
 import type { Redirect, Segment, Word } from "./parse.ts";
 import { hasOnlyBenignEnv, isHarmlessRedirect, isReadOnlySegment, unwrap } from "./readonly.ts";
+import { isGitSegment, isParentSegment } from "../../executor/paths.ts";
 
 export type RuleAction = "allow" | "ask" | "deny";
 
@@ -80,8 +81,8 @@ function isWorkspaceRedirect(r: Redirect): boolean {
   const t = r.target;
   if (!t || t.dynamic || t.glob) return false;
   if (r.op === "<>" || r.op.startsWith("<")) return false;
-  const parts = t.text.split("/");
-  return !t.text.startsWith("/") && !parts.includes("..") && !parts.includes(".git") && t.text.length > 0;
+  const parts = t.text.split(/[\\/]/);
+  return !t.text.startsWith("/") && !parts.some(isParentSegment) && !parts.some(isGitSegment) && t.text.length > 0;
 }
 
 const basename = (text: string) => text.slice(text.lastIndexOf("/") + 1);

@@ -1,8 +1,9 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { attachDirectory } from "../host-provider.ts";
+import type { spawnSync } from "node:child_process";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { attachDirectory, killGroup, killTree } from "../host-provider.ts";
 import { NO_SHELL_MESSAGE } from "../../executor/shell.ts";
 
 /**
@@ -72,4 +73,35 @@ describe("a folder with its machine's shell", () => {
     await new Promise((r) => setTimeout(r, 1000));
     expect(() => process.kill(grandchild, 0)).toThrow();
   }, 30_000);
+});
+
+describe("stopping a command's tree on Windows", () => {
+  const taskkill = (result: { status: number | null; error?: Error }) =>
+    (() => ({ pid: 1, output: [], stdout: null, stderr: null, signal: null, ...result })) as unknown as typeof spawnSync;
+
+  it("trusts taskkill only when it says it killed the tree", () => {
+    expect(() => { killTree(42, { windows: true, run: taskkill({ status: 0 }) }); }).not.toThrow();
+    // Already gone: nothing left to kill.
+    let gone: unknown;
+    try {
+      killTree(42, { windows: true, run: taskkill({ status: 128 }) });
+    } catch (e) {
+      gone = e;
+    }
+    expect((gone as NodeJS.ErrnoException | undefined)?.code).toBe("ESRCH");
+    // Refused (an elevated child), or not there to run at all.
+    expect(() => { killTree(42, { windows: true, run: taskkill({ status: 1 }) }); }).toThrow("taskkill exited 1");
+    const missing = Object.assign(new Error("spawnSync taskkill ENOENT"), { code: "ENOENT" });
+    expect(() => { killTree(42, { windows: true, run: taskkill({ status: null, error: missing }) }); }).toThrow("ENOENT");
+  });
+
+  it("kills the child itself when the tree kill failed, and not when it was already gone", () => {
+    const child = { pid: 42, kill: vi.fn(() => true) };
+    killGroup(child, (pid) => { killTree(pid, { windows: true, run: taskkill({ status: 1 }) }); });
+    expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+
+    const gone = { pid: 42, kill: vi.fn(() => true) };
+    killGroup(gone, (pid) => { killTree(pid, { windows: true, run: taskkill({ status: 128 }) }); });
+    expect(gone.kill).not.toHaveBeenCalled();
+  });
 });

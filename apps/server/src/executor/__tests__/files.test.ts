@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { globFiles, grepFiles, MAX_MATCHES, readLines, smartCaseRegExp } from "../files.ts";
+import { globFiles, grepFiles, MAX_LINE_BYTES, MAX_MATCH_CHARS, MAX_MATCHES, MAX_READ_BYTES, readLines, smartCaseRegExp } from "../files.ts";
 import { toWirePath } from "../paths.ts";
 
 let root: string;
@@ -82,6 +82,68 @@ describe("grep on the user's machine", () => {
   it("is smart-case like rg", () => {
     expect(smartCaseRegExp("abc").flags).toContain("i");
     expect(smartCaseRegExp("aBc").flags).not.toContain("i");
+    // An escape is not a letter of the text.
+    for (const p of ["foo\\S+", "foo\\W", "\\D+x", "\\bword\\B", "\\p{Lu}x"]) expect(smartCaseRegExp(p).flags, p).toContain("i");
+    expect(smartCaseRegExp("Foo\\S+").flags).not.toContain("i");
+    // rg's inline flag, which a JavaScript RegExp would refuse.
+    const inline = smartCaseRegExp("(?i)TODO");
+    expect(inline.flags).toContain("i");
+    expect(inline.test("todo")).toBe(true);
+  });
+
+  it("stops a pattern that backtracks for ever, and keeps answering", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "executor-files-redos-"));
+    try {
+      writeFileSync(path.join(dir, "evil.txt"), `${"a".repeat(40)}!\nfine\n`);
+      let ticks = 0;
+      const timer = setInterval(() => { ticks++; }, 20);
+      const started = Date.now();
+      try {
+        await expect(grepFiles(dir, "(a+)+$", { deadlineMs: 1_000 })).rejects.toThrow("took longer than");
+      } finally {
+        clearInterval(timer);
+      }
+      expect(Date.now() - started).toBeLessThan(5_000);
+      // This thread was free the whole time: its timers ran.
+      expect(ticks).toBeGreaterThan(10);
+      expect(await grepFiles(dir, "fine")).toEqual([`${toWirePath(path.join(dir, "evil.txt"))}:2:fine`]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it("stops when the call is cancelled", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "executor-files-cancel-"));
+    try {
+      writeFileSync(path.join(dir, "evil.txt"), `${"a".repeat(40)}!\n`);
+      const controller = new AbortController();
+      setTimeout(() => { controller.abort(); }, 200);
+      await expect(grepFiles(dir, "(a+)+$", { signal: controller.signal })).rejects.toThrow("cancelled");
+      const aborted = AbortSignal.abort();
+      await expect(globFiles(dir, "*", { signal: aborted })).rejects.toThrow("cancelled");
+      await expect(readLines(path.join(dir, "evil.txt"), 1, 10, { signal: aborted })).rejects.toThrow("cancelled");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it("cuts a long matching line, and stops at the byte cap saying so", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "executor-files-wide-"));
+    try {
+      // Minified: a match on each of fifteen 100 KB lines.
+      writeFileSync(path.join(dir, "bundle.js"), `${"function f(){}".padEnd(100_000, "x")}\n`.repeat(15));
+      const lines = await grepFiles(dir, "function");
+      expect(lines).toHaveLength(15);
+      expect(lines[0]).toMatch(/:1:function f\(\)\{\}x+ … \[line cut: 100000 characters\]$/);
+      expect(lines[0].length).toBeLessThan(MAX_MATCH_CHARS + 200);
+
+      writeFileSync(path.join(dir, "many.txt"), `hit ${"y".repeat(480)}\n`.repeat(MAX_MATCHES));
+      const capped = await grepFiles(path.join(dir, "many.txt"), "hit");
+      expect(capped.join("\n").length).toBeLessThan(MAX_READ_BYTES + 1_000);
+      expect(capped.at(-1)).toMatch(/^\[stopped at 256 KB of matches/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -112,6 +174,63 @@ describe("reading lines on the user's machine", () => {
     const empty = path.join(root, "empty.txt");
     writeFileSync(empty, "");
     expect(await readLines(empty, 1, 10)).toEqual({ text: "", total: 0 });
+  });
+
+  it("never pages to nothing on a line longer than a page", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "executor-files-longline-"));
+    try {
+      // A minified bundle: one 3 MB line.
+      const bundle = path.join(dir, "bundle.js");
+      writeFileSync(bundle, "z".repeat(3 * 1024 * 1024));
+      const one = await readLines(bundle, 1, 2000);
+      expect(one.total).toBe(1);
+      expect(one.text).toMatch(/^1\tz+ … \[line cut: 3145728 bytes\]\n$/);
+      expect(one.text.length).toBeLessThan(MAX_LINE_BYTES + 100);
+
+      // A long line in the middle: the page holds it and goes on past it.
+      const mixed = path.join(dir, "mixed.txt");
+      writeFileSync(mixed, ["a", "b", "q".repeat(1024 * 1024), "c", "d"].join("\r\n"));
+      const page = await readLines(mixed, 3, 10);
+      expect(page.total).toBe(5);
+      expect(page.text.split("\n").filter(Boolean).map((l) => l.split("\t")[0])).toEqual(["3", "4", "5"]);
+      expect(page.text).toContain("4\tc\n5\td\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads a CR as text unless it ends a line, wherever the reads split the file", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "executor-files-cr-"));
+    try {
+      const file = path.join(dir, "cr.txt");
+      // A CRLF split across the 64 KB read boundary, and a lone CR mid-line.
+      const first = "p".repeat(64 * 1024 - 1);
+      writeFileSync(file, `${first}\r\nx\ry\nlast`);
+      const { text, total } = await readLines(file, 2, 10);
+      expect(total).toBe(3);
+      expect(text).toBe("2\tx\ry\n3\tlast\n");
+      expect((await readLines(file, 1, 1)).text).toBe(`1\t${first}\n`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Where the open descriptors can be counted (Linux, so CI): a search cut
+  // short by its caps, and a read, leave none behind in the long-lived executor.
+  it.runIf(existsSync("/proc/self/fd"))("leaves no file open, even when a cap stops the search early", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "executor-files-fds-"));
+    try {
+      writeFileSync(path.join(dir, "m.txt"), "hit\n".repeat(MAX_MATCHES * 4));
+      const open = () => readdirSync("/proc/self/fd").length;
+      const before = open();
+      for (let i = 0; i < 20; i++) {
+        await grepFiles(dir, "hit");
+        await readLines(path.join(dir, "m.txt"), 1, 1);
+      }
+      expect(open()).toBeLessThanOrEqual(before);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("stops adding lines at the output cap, still counting them all", async () => {

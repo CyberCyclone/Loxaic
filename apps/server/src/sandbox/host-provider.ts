@@ -29,15 +29,48 @@ function hostRoot(): string {
 
 const WINDOWS = process.platform === "win32";
 
+/** taskkill's exit status when the process is already gone. */
+const TASKKILL_NOT_FOUND = 128;
+
 /** Ends a process and everything it started. Windows has no process groups:
  * `taskkill /T` walks the tree instead. Synchronous, so the exit handler
- * below can use it. */
-function killTree(pid: number): void {
-  if (WINDOWS) {
-    spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+ * below can use it. Throws when the tree may still be running (with code
+ * ESRCH when it is already gone): spawnSync never throws by itself, so a
+ * taskkill that could not be run, or was refused, would otherwise pass for a
+ * kill. */
+export function killTree(pid: number, opts: { windows?: boolean; run?: typeof spawnSync } = {}): void {
+  if (opts.windows ?? WINDOWS) {
+    const res = (opts.run ?? spawnSync)("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+    if (res.error) throw res.error;
+    if (res.status === TASKKILL_NOT_FOUND) throw Object.assign(new Error("no such process"), { code: "ESRCH" });
+    if (res.status !== 0) throw new Error(`taskkill exited ${String(res.status)}`);
     return;
   }
   process.kill(-pid, "SIGKILL");
+}
+
+/** SIGKILL a command's group, falling back to the child alone where the
+ * group kill is not available or failed, and ignoring the race where it has
+ * already exited. */
+export function killGroup(child: { pid?: number | undefined; kill: (signal: NodeJS.Signals) => boolean }, tree: (pid: number) => void = killTree): void {
+  if (child.pid === undefined) return;
+  try {
+    tree(child.pid);
+  } catch (e) {
+    // ESRCH: already gone between the check and the signal — nothing to
+    // do. Anything else (EINVAL/ENOSYS where there are no process groups, or
+    // a taskkill that failed) means the tree kill did not happen, and
+    // killing what we can beats killing nothing — which is what swallowing
+    // every error used to do, while reporting exit 130 for a command still
+    // running.
+    if ((e as NodeJS.ErrnoException).code !== "ESRCH") {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    }
+  }
 }
 
 /**
@@ -106,29 +139,6 @@ async function execHost(cwd: string, command: string[], options?: ExecOptions, s
 
   if (child.pid !== undefined) liveGroups.add(child.pid);
 
-  /** SIGKILL the group, falling back to the child alone where process
-   * groups do not exist, and ignoring the race where it has already exited. */
-  const killGroup = () => {
-    if (child.pid === undefined) return;
-    try {
-      killTree(child.pid);
-    } catch (e) {
-      // ESRCH: already gone between the check and the signal — nothing to
-      // do. Anything else (EINVAL/ENOSYS where there are no process groups:
-      // Windows, where `detached` opens a console instead) means the group
-      // kill is not available here, and killing what we can beats killing
-      // nothing — which is what swallowing every errno used to do, while
-      // reporting exit 130 for a command still running.
-      if ((e as NodeJS.ErrnoException).code !== "ESRCH") {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // Already gone.
-        }
-      }
-    }
-  };
-
   const out = new CappedSink();
   const err = new CappedSink();
   child.stdout.pipe(out);
@@ -144,11 +154,11 @@ async function execHost(cwd: string, command: string[], options?: ExecOptions, s
       // No graceful-then-force here (unlike the supervisor's own child
       // shutdown): an agent-issued command that's overrun its budget gets no
       // benefit from a SIGTERM grace period.
-      killGroup();
+      killGroup(child);
       resolve({ exitCode: 124, timedOut: true, cancelled: false });
     }, timeoutMs);
     const onAbort = () => {
-      killGroup();
+      killGroup(child);
       // Resolved here rather than waiting for `exit`: the point of cancelling
       // is that the caller stops waiting *now*. The kill above is what stops
       // the work; this is what stops the run hanging on it.
