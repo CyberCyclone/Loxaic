@@ -83,7 +83,9 @@ describe("continuing a failed reply", () => {
       createdAt: new Date(base + at),
     });
     await db.insert(messages).values([
-      row(ids.typed, 0, "user", [{ kind: "text", text: "count the files" }]),
+      // Words no mock tool trigger matches (provider.ts), so a run that
+      // answers this message calls no tool: a tool would start a sandbox.
+      row(ids.typed, 0, "user", [{ kind: "text", text: "how long is a day on mars" }]),
       row(ids.call, 1, "assistant", [{ kind: "text", text: "Looking." }, { kind: "tool_call", call_id: callId, tool: "todo_write", args: { todos: [] } }]),
       row(ids.result, 2, "tool", [{ kind: "tool_result", call_id: callId, output: "ok", ok: true }]),
       row(ids.failed, 3, "assistant", [{ kind: "text", text: "Now I will" }], "error"),
@@ -196,12 +198,11 @@ describe("continuing a failed reply", () => {
     expect(retried.userMessageId).toBe(ids.typed);
     await waitForRun(convId);
     const rows = await rowsOf(convId);
+    // Only the new reply follows it: the old steps, the failed reply and the
+    // continue's note and answer all went.
+    expect(rows.map((r) => r.authorType)).toEqual(["user", "assistant"]);
     expect(rows[0].id).toBe(ids.typed);
-    // Only the new run's rows follow it: the old steps, the failed reply and
-    // the continue's note and answer all went.
-    expect(rows.filter((r) => r.authorType === "user")).toHaveLength(1);
-    for (const old of [ids.call, ids.result, ids.failed]) expect(rows.some((r) => r.id === old)).toBe(false);
-    expect(rows.at(-1)?.status).toBe("complete");
+    expect(rows[1].status).toBe("complete");
   });
 
   it("finds the typed message past more notes than any one read holds, for Continue and for Retry", async () => {
