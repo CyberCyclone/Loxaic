@@ -215,13 +215,13 @@ describe("parseWorkspaceInput", () => {
   describe("local", () => {
     afterEach(() => { __resetExecutorsForTest(); });
 
-    function connectMachine(owner = userId, container = false) {
+    function connectMachine(owner = userId, container = false, shell?: boolean) {
       return registerExecutor({
         executorId: "laptop-1",
         userId: owner,
         name: "Casey's laptop",
         platform: "darwin",
-        capabilities: { direct: true, container },
+        capabilities: { direct: true, container, ...(shell === undefined ? {} : { shell }) },
         roots: ["/Users/casey/code", "C:\\work"],
         send: () => undefined,
         close: () => undefined,
@@ -268,7 +268,17 @@ describe("parseWorkspaceInput", () => {
     it("accepts the root itself, and follows the root's own separator", async () => {
       connectMachine();
       await expect(parseWorkspaceInput({ kind: "local", executorId: "laptop-1", path: "/Users/casey/code" }, { userId })).resolves.toMatchObject({ path: "/Users/casey/code" });
-      await expect(parseWorkspaceInput({ kind: "local", executorId: "laptop-1", path: "C:\\work\\app" }, { userId })).resolves.toMatchObject({ path: "C:\\work\\app" });
+      // A Windows machine's folder is stored on the wire form.
+      await expect(parseWorkspaceInput({ kind: "local", executorId: "laptop-1", path: "C:\\work\\app" }, { userId })).resolves.toMatchObject({ path: "C:/work/app" });
+      await expect(parseWorkspaceInput({ kind: "local", executorId: "laptop-1", path: "c:/Work/app" }, { userId })).resolves.toMatchObject({ path: "C:/Work/app" });
+    });
+
+    it("refuses Direct on a machine that cannot run commands, and names the fix; a container still works", async () => {
+      connectMachine(userId, true, false);
+      await expect(parseWorkspaceInput({ kind: "local", executorId: "laptop-1", path: "C:\\work\\app" }, { userId })).rejects.toThrow(/Git for Windows/);
+      await expect(
+        parseWorkspaceInput({ kind: "local", executorId: "laptop-1", path: "C:\\work\\app", isolation: "container" }, { userId }),
+      ).resolves.toMatchObject({ isolation: "container" });
     });
 
     it("refuses container isolation on a machine with no container engine, and names the fix", async () => {
@@ -302,6 +312,13 @@ describe("isUnderAnnouncedRoot", () => {
     expect(isUnderAnnouncedRoot("/a/../b", ["/a"])).toBe(false);
     expect(isUnderAnnouncedRoot("C:\\w\\x", ["C:\\w"])).toBe(true);
     expect(isUnderAnnouncedRoot("C:\\wx", ["C:\\w"])).toBe(false);
+    // A drive path in either spelling and any case, as Windows reads it.
+    expect(isUnderAnnouncedRoot("c:/W/x", ["C:\\w"])).toBe(true);
+    expect(isUnderAnnouncedRoot("C:\\w\\x", ["C:/W/"])).toBe(true);
+    expect(isUnderAnnouncedRoot("C:/w", ["C:/w"])).toBe(true);
+    expect(isUnderAnnouncedRoot("C:/wx", ["C:/w"])).toBe(false);
+    expect(isUnderAnnouncedRoot("D:/w/x", ["C:/w"])).toBe(false);
+    expect(isUnderAnnouncedRoot("C:/w/../v", ["C:/w"])).toBe(false);
   });
 });
 

@@ -37,13 +37,18 @@ import path from "node:path";
 import { attachDirectory } from "../sandbox/host-provider.ts";
 import { SandboxGoneError } from "../sandbox/errors.ts";
 import { attachLocalContainer, ContainerRefError, createLocalContainer, isContainerRef } from "./container.ts";
-import type { ExecOptions, SandboxHandle } from "../sandbox/provider.ts";
+import type { ExecOptions, FileNode, SandboxHandle } from "../sandbox/provider.ts";
+import { globFiles, grepFiles, readLines } from "./files.ts";
+import { toWirePath } from "./paths.ts";
+import type { Shell } from "./shell.ts";
 import type {
   CreateParams,
   ExecParams,
   ExecutorMethod,
   FileTreeParams,
   ReadFileParams,
+  ReadLinesParams,
+  SearchParams,
   WriteFileBinaryParams,
   WriteFileParams,
 } from "./protocol.ts";
@@ -68,6 +73,11 @@ export interface ExecutorServiceOptions {
   /** This machine's id, so a container can be labelled as ours and refused
    * when a server names one that is not. */
   executorId: string;
+  /** What a `bash` or `sh` command runs as (shell.ts `findShell`): Git Bash
+   * on Windows, null there without one, undefined elsewhere. */
+  shell?: Shell | null;
+  /** This machine's OS, for the wire form of paths (paths.ts). */
+  platform?: string;
 }
 
 export interface ExecutorService {
@@ -115,7 +125,7 @@ export function createRefResolver(opts: ExecutorServiceOptions): RefResolver {
         return { handle, ref, confined: false };
       }
       const dir = await approvedDirIn(opts.roots(), ref);
-      return { handle: attachDirectory(dir), ref: dir, confined: true };
+      return { handle: attachDirectory(dir, { shell: opts.shell }), ref: dir, confined: true };
     },
   };
 }
@@ -172,6 +182,8 @@ function requireString(obj: Record<string, unknown>, key: string, method: string
 
 export function createExecutorService(opts: ExecutorServiceOptions): ExecutorService {
   const approvedDir = (candidate: string) => approvedDirIn(opts.roots(), candidate);
+  /** A path as the server is sent it: `C:/…` from a Windows machine. */
+  const wire = (p: string) => toWirePath(p, opts.platform);
 
   /**
    * `p` resolved against an approved `refReal`, required to land inside it.
@@ -225,12 +237,12 @@ export function createExecutorService(opts: ExecutorServiceOptions): ExecutorSer
           if (obj.isolation !== "direct") {
             throw new ExecutorRequestError("isolation must be direct or container");
           }
-          return { ref: dir };
+          return { ref: wire(dir) };
         }
 
         case "attach": {
           const { handle, ref } = await handleFor(params, method);
-          return { ref, root: handle.root, workdir: handle.workdir };
+          return { ref: wire(ref), root: wire(handle.root), workdir: wire(handle.workdir) };
         }
 
         case "exec": {
@@ -279,7 +291,31 @@ export function createExecutorService(opts: ExecutorServiceOptions): ExecutorSer
           const { handle, ref, confined } = await handleFor(params, method);
           const obj = params as FileTreeParams;
           const target = obj.path === undefined ? handle.root : await pathIn(ref, confined, obj.path);
-          return handle.fileTree(target);
+          const nodes = await handle.fileTree(target);
+          return confined ? nodes.map((n): FileNode => ({ ...n, path: wire(n.path) })) : nodes;
+        }
+
+        // Only for a directory on this machine: a container's files are
+        // inside the container, where the server's own awk and rg still run.
+        case "readLines": {
+          const { ref, confined } = await handleFor(params, method);
+          if (!confined) throw new ExecutorRequestError("readLines: not for a container workspace");
+          const obj = params as ReadLinesParams;
+          const file = await resolveInside(ref, requireString(obj as unknown as Record<string, unknown>, "path", method));
+          const offset = Number.isInteger(obj.offset) && obj.offset > 0 ? obj.offset : 1;
+          const limit = Number.isInteger(obj.limit) && obj.limit > 0 ? obj.limit : 2000;
+          return readLines(file, offset, limit, signal ? { signal } : {});
+        }
+
+        case "grep":
+        case "glob": {
+          const { ref, confined } = await handleFor(params, method);
+          if (!confined) throw new ExecutorRequestError(`${method}: not for a container workspace`);
+          const obj = params as SearchParams;
+          const pattern = requireString(obj as unknown as Record<string, unknown>, "pattern", method);
+          const target = obj.path === undefined ? ref : await resolveInside(ref, obj.path);
+          const opts = signal ? { signal } : {};
+          return method === "grep" ? grepFiles(target, pattern, opts) : globFiles(target, pattern, opts);
         }
 
         case "isRunning":

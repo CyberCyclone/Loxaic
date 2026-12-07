@@ -156,6 +156,13 @@ describe("rules", () => {
     expect(ruleMatches("echo *", one("echo x > .github/notes"), true)).toBe(true);
   });
 
+  it.each([".GIT/config", ".git./hooks/pre-commit", "GIT~1/config", ".git::$INDEX_ALLOCATION/config", "'.git\\hooks\\x'", "a/.../b"])(
+    "never lets an allow rule's redirect write to %s, which Windows reads as inside .git or above",
+    (target) => {
+      expect(ruleMatches("echo *", one(`echo x > ${target}`), true)).toBe(false);
+    },
+  );
+
   it("matches deny and ask rules loosely", () => {
     expect(ruleMatches("rm *", one("/bin/rm -rf x > y"), false)).toBe(true);
     expect(ruleMatches("rm *", one("FOO=1 nice -n 5 rm x"), false)).toBe(true);

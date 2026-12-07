@@ -15,6 +15,7 @@ import {
 import { createExecutorService } from "../../executor/service.ts";
 import type { ServerToExecutor } from "../../executor/protocol.ts";
 import { decodeExecutorRef, encodeExecutorRef } from "../executor-provider.ts";
+import { toWirePath } from "../../executor/paths.ts";
 
 /**
  * A `local` workspace end to end inside one process: the registry holds a
@@ -105,7 +106,8 @@ describe("a local workspace runs on the executor", () => {
 
     const handle = await getConversationSandbox(ownerId, convId);
     expect(handle.provider).toBe("executor");
-    expect(handle.workdir).toBe(root);
+    // The folder on the wire form (`C:/…` from a Windows machine).
+    expect(handle.workdir).toBe(toWirePath(root));
     await handle.writeFile(path.join(root, "notes.txt"), "from the agent\n");
     expect(readFileSync(path.join(root, "notes.txt"), "utf8")).toBe("from the agent\n");
     expect(await handle.readFile(path.join(root, "notes.txt"))).toBe("from the agent\n");
@@ -115,7 +117,7 @@ describe("a local workspace runs on the executor", () => {
     const rows = await db.query.sandboxes.findMany({ where: eq(sandboxes.conversationId, convId) });
     expect(rows).toHaveLength(1);
     expect(rows[0].provider).toBe("executor");
-    expect(decodeExecutorRef(rows[0].containerId)).toEqual({ executorId: "laptop", ref: root });
+    expect(decodeExecutorRef(rows[0].containerId)).toEqual({ executorId: "laptop", ref: toWirePath(root) });
   });
 
   it("reuses the row on the next call, and survives the row being marked stopped", async () => {
@@ -124,7 +126,7 @@ describe("a local workspace runs on the executor", () => {
     await getConversationSandbox(ownerId, convId);
     await stopAllSandboxes("executor");
     const again = await getConversationSandbox(ownerId, convId);
-    expect(again.workdir).toBe(root);
+    expect(again.workdir).toBe(toWirePath(root));
     const rows = await db.query.sandboxes.findMany({ where: eq(sandboxes.conversationId, convId) });
     expect(rows).toHaveLength(1);
     expect(rows[0].status).toBe("running");
@@ -145,7 +147,8 @@ describe("a local workspace runs on the executor", () => {
     // Back online: the same row, the same directory.
     unregister = registerExecutor(inProcessExecutor("laptop", ownerId, () => [root]));
     const handle = await getConversationSandbox(ownerId, convId);
-    expect(handle.workdir).toBe(root);
+    // The folder on the wire form (`C:/…` from a Windows machine).
+    expect(handle.workdir).toBe(toWirePath(root));
   });
 
   it("refuses a directory the machine has not approved, in the executor's own words", async () => {

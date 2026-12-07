@@ -20,6 +20,8 @@ import { getOwnerToken, GithubTokenUnreadableError } from "../github/connection.
 import { getBranch, getRepo, GithubApiError } from "../github/client.ts";
 import { describeGithubPermissionFailure } from "../github/permissions.ts";
 import { getExecutor } from "../executor/registry.ts";
+import { isDrivePath, toWirePath } from "../executor/paths.ts";
+import { NO_SHELL_MESSAGE } from "../executor/shell.ts";
 
 export class WorkspaceError extends Error {
   constructor(message: string) {
@@ -182,9 +184,17 @@ export async function parseWorkspaceInput(raw: unknown, ctx: { userId: string })
     if (typeof input.path !== "string" || !isUnderAnnouncedRoot(input.path, executor.roots)) {
       throw new WorkspaceError("workspace.path must be a folder you have chosen on that machine");
     }
+    // A Windows machine's folder is stored on the wire form (`C:/…`), which
+    // every later check and the system prompt read.
+    const path = isDrivePath(input.path) ? toWirePath(input.path, "win32") : input.path;
     const isolation = input.isolation === undefined ? "direct" : input.isolation;
     if (isolation !== "direct" && isolation !== "container") {
       throw new WorkspaceError("workspace.isolation must be direct or container");
+    }
+    // A Windows machine with no Git Bash cannot run a command directly; in a
+    // container it can. Absent (an older executor) is a machine that could.
+    if (isolation === "direct" && executor.capabilities.shell === false) {
+      throw new WorkspaceError(`That machine cannot run commands directly yet. ${NO_SHELL_MESSAGE}`);
     }
     // Asked of the machine, not assumed: it reports whether a container engine
     // is actually running there, and a workspace that cannot be created is
@@ -197,7 +207,7 @@ export async function parseWorkspaceInput(raw: unknown, ctx: { userId: string })
     // `executorName` comes from the live executor, never the client: it
     // goes into the system prompt, and a client naming the machine could
     // put anything there.
-    return { kind: "local", executorId: input.executorId, executorName: executor.name, path: input.path, isolation };
+    return { kind: "local", executorId: input.executorId, executorName: executor.name, path, isolation };
   }
 
   throw new WorkspaceError("workspace.kind must be one of scratch, github, local");
@@ -229,12 +239,22 @@ export async function parseImageChoice(raw: unknown, ownerId: string, github: bo
  * decides, on every call, and it does not trust this server's answer. What
  * this buys is a 400 at creation instead of a failed first tool call — and a
  * refusal to even *store* a path the machine has not agreed to. Separator
- * follows the root, since the executor may not run on this OS.
+ * follows the root, since the executor may not run on this OS; a drive path
+ * (a Windows machine's) is compared in either spelling and any case, as
+ * Windows itself does.
  */
 export function isUnderAnnouncedRoot(candidate: string, roots: string[]): boolean {
   if (candidate.length === 0 || candidate.includes("\0")) return false;
   const segments = candidate.split(/[\\/]/);
   if (segments.includes("..")) return false;
+  if (isDrivePath(candidate)) {
+    const c = toWirePath(candidate, "win32").toLowerCase().replace(/\/+$/, "");
+    return roots.some((root) => {
+      if (!isDrivePath(root)) return false;
+      const r = toWirePath(root, "win32").toLowerCase().replace(/\/+$/, "");
+      return c === r || c.startsWith(`${r}/`);
+    });
+  }
   for (const root of roots) {
     const sep = root.startsWith("/") ? "/" : "\\";
     const base = root.endsWith(sep) ? root.slice(0, -1) : root;

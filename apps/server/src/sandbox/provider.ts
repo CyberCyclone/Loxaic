@@ -89,6 +89,13 @@ export interface TerminalSession {
 }
 
 /** A single sandbox's execution surface — one container, or one host directory. */
+export interface SandboxFiles {
+  readLines(path: string, offset: number, limit: number): Promise<{ text: string; total: number }>;
+  /** `path:line:text` per match. */
+  grep(pattern: string, path?: string): Promise<string[]>;
+  glob(pattern: string, path?: string): Promise<string[]>;
+}
+
 export interface SandboxHandle {
   readonly provider: SandboxKind;
   /** Opaque provider-specific reference (container id, or host directory path). Persisted as sandboxes.container_id. */
@@ -115,6 +122,13 @@ export interface SandboxHandle {
    * provider cannot pass megabytes as an exec argument. */
   writeFileBinary(path: string, data: Buffer): Promise<void>;
   fileTree(path?: string): Promise<FileNode[]>;
+  /**
+   * Line-numbered reads and file searches done by the machine itself, for
+   * `fs_read`, `grep` and `glob`. Present only where it answers them (a
+   * user's machine whose executor says `files`); everywhere else those tools
+   * run awk and rg in the sandbox. Paths are absolute, as `resolvePath` gives.
+   */
+  readonly files?: SandboxFiles;
   /** Absent when the provider has no interactive-terminal support. `env` is
    * added to the shell's environment (egress/env.ts's proxy settings). */
   openTerminal?(options?: { env?: Record<string, string> }): Promise<TerminalSession>;

@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import { existsSync } from "node:fs";
@@ -7,6 +7,7 @@ import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import path from "node:path";
 import { CappedSink } from "./exec-common.ts";
 import { cloneInto } from "./git.ts";
+import { mergeEnv, NO_SHELL_MESSAGE, type Shell } from "../executor/shell.ts";
 import type {
   CreateSandboxConfig,
   ExecOptions,
@@ -26,6 +27,52 @@ function hostRoot(): string {
     ?? path.join(process.env.LOXAIC_DATA_DIR ?? process.cwd(), "sandboxes");
 }
 
+const WINDOWS = process.platform === "win32";
+
+/** taskkill's exit status when the process is already gone. */
+const TASKKILL_NOT_FOUND = 128;
+
+/** Ends a process and everything it started. Windows has no process groups:
+ * `taskkill /T` walks the tree instead. Synchronous, so the exit handler
+ * below can use it. Throws when the tree may still be running (with code
+ * ESRCH when it is already gone): spawnSync never throws by itself, so a
+ * taskkill that could not be run, or was refused, would otherwise pass for a
+ * kill. */
+export function killTree(pid: number, opts: { windows?: boolean; run?: typeof spawnSync } = {}): void {
+  if (opts.windows ?? WINDOWS) {
+    const res = (opts.run ?? spawnSync)("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+    if (res.error) throw res.error;
+    if (res.status === TASKKILL_NOT_FOUND) throw Object.assign(new Error("no such process"), { code: "ESRCH" });
+    if (res.status !== 0) throw new Error(`taskkill exited ${String(res.status)}`);
+    return;
+  }
+  process.kill(-pid, "SIGKILL");
+}
+
+/** SIGKILL a command's group, falling back to the child alone where the
+ * group kill is not available or failed, and ignoring the race where it has
+ * already exited. */
+export function killGroup(child: { pid?: number | undefined; kill: (signal: NodeJS.Signals) => boolean }, tree: (pid: number) => void = killTree): void {
+  if (child.pid === undefined) return;
+  try {
+    tree(child.pid);
+  } catch (e) {
+    // ESRCH: already gone between the check and the signal — nothing to
+    // do. Anything else (EINVAL/ENOSYS where there are no process groups, or
+    // a taskkill that failed) means the tree kill did not happen, and
+    // killing what we can beats killing nothing — which is what swallowing
+    // every error used to do, while reporting exit 130 for a command still
+    // running.
+    if ((e as NodeJS.ErrnoException).code !== "ESRCH") {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    }
+  }
+}
+
 /**
  * Process groups this process has spawned and not yet seen exit. `detached:
  * true` is what lets a cancel or timeout take a command's whole tree, but it
@@ -39,15 +86,28 @@ const liveGroups = new Set<number>();
 process.once("exit", () => {
   for (const pid of liveGroups) {
     try {
-      process.kill(-pid, "SIGKILL");
+      killTree(pid);
     } catch {
       // Already gone.
     }
   }
 });
 
-async function execHost(cwd: string, command: string[], options?: ExecOptions): Promise<ExecResult> {
+/**
+ * The command as this machine runs it: a `bash` or `sh` goes to `shell` when
+ * there is one (Git Bash on Windows), and is refused, saying what to install,
+ * when there is none to be had (`null`). Undefined: run it as given.
+ */
+function withShell(command: string[], shell: Shell | null | undefined): { argv: string[]; env?: Record<string, string> } {
+  const isShell = command[0] === "bash" || command[0] === "sh";
+  if (!isShell || shell === undefined) return { argv: command };
+  if (shell === null) throw new Error(NO_SHELL_MESSAGE);
+  return { argv: [shell.path, ...command.slice(1)], env: shell.env };
+}
+
+async function execHost(cwd: string, command: string[], options?: ExecOptions, shell?: Shell | null): Promise<ExecResult> {
   if (command.length === 0) throw new Error("exec requires a non-empty command");
+  const { argv, env: shellEnv } = withShell(command, shell);
   const timeoutMs = options?.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
 
   // A signal that is already aborted means nothing should start. After a
@@ -61,44 +121,23 @@ async function execHost(cwd: string, command: string[], options?: ExecOptions): 
     return { stdout: "", stderr: "… [stopped by the user]", exitCode: 130, truncated: false, timedOut: false };
   }
 
-  const child = spawn(command[0], command.slice(1), {
+  const child = spawn(argv[0], argv.slice(1), {
     cwd: options?.workdir ?? cwd,
     stdio: ["ignore", "pipe", "pipe"],
     // Its own process group, so cancelling or timing out can take the whole
     // tree. `bash -lc "npm install"` spawns grandchildren, and signalling
     // only the direct child leaves those running — which is what the old
-    // timeout did (#119).
-    detached: true,
-    // The host's own environment plus whatever this one command was given —
-    // a git credential, most likely (sandbox/git.ts). Only set when asked, so
-    // the default stays exactly what spawn would have done on its own.
-    ...(options?.env ? { env: { ...process.env, ...options.env } } : {}),
+    // timeout did (#119). Not on Windows, where it opens a console window
+    // per command instead; killTree walks the tree there.
+    detached: !WINDOWS,
+    windowsHide: true,
+    // The host's own environment plus the shell's and whatever this one
+    // command was given — a git credential, most likely (sandbox/git.ts).
+    // Only set when asked, so the default stays what spawn would do alone.
+    ...(options?.env || shellEnv ? { env: mergeEnv(process.env, [shellEnv, options?.env]) } : {}),
   });
 
   if (child.pid !== undefined) liveGroups.add(child.pid);
-
-  /** SIGKILL the group, falling back to the child alone where process
-   * groups do not exist, and ignoring the race where it has already exited. */
-  const killGroup = () => {
-    if (child.pid === undefined) return;
-    try {
-      process.kill(-child.pid, "SIGKILL");
-    } catch (e) {
-      // ESRCH: already gone between the check and the signal — nothing to
-      // do. Anything else (EINVAL/ENOSYS where there are no process groups:
-      // Windows, where `detached` opens a console instead) means the group
-      // kill is not available here, and killing what we can beats killing
-      // nothing — which is what swallowing every errno used to do, while
-      // reporting exit 130 for a command still running.
-      if ((e as NodeJS.ErrnoException).code !== "ESRCH") {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // Already gone.
-        }
-      }
-    }
-  };
 
   const out = new CappedSink();
   const err = new CappedSink();
@@ -115,11 +154,11 @@ async function execHost(cwd: string, command: string[], options?: ExecOptions): 
       // No graceful-then-force here (unlike the supervisor's own child
       // shutdown): an agent-issued command that's overrun its budget gets no
       // benefit from a SIGTERM grace period.
-      killGroup();
+      killGroup(child);
       resolve({ exitCode: 124, timedOut: true, cancelled: false });
     }, timeoutMs);
     const onAbort = () => {
-      killGroup();
+      killGroup(child);
       // Resolved here rather than waiting for `exit`: the point of cancelling
       // is that the caller stops waiting *now*. The kill above is what stops
       // the work; this is what stops the run hanging on it.
@@ -188,8 +227,14 @@ async function walk(dir: string, base: string, depth: number, out: FileNode[]): 
  * mode is explicitly not isolation), so it is the approved directory that
  * gates opening one, not the shell's own reach afterwards.
  */
-export function openPipeTerminal(cwd: string, env?: Record<string, string>): TerminalSession {
-  const child = spawn("bash", [], { cwd, stdio: ["pipe", "pipe", "pipe"], ...(env ? { env: { ...process.env, ...env } } : {}) });
+export function openPipeTerminal(cwd: string, env?: Record<string, string>, shell?: Shell | null): TerminalSession {
+  const { argv, env: shellEnv } = withShell(["bash"], shell);
+  const child = spawn(argv[0], [], {
+    cwd,
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+    ...(env || shellEnv ? { env: mergeEnv(process.env, [shellEnv, env]) } : {}),
+  });
   const dataListeners: ((data: string) => void)[] = [];
   const closeListeners: (() => void)[] = [];
   // Pipe reads land wherever the kernel split them, so a multi-byte character
@@ -228,13 +273,13 @@ export function openPipeTerminal(cwd: string, env?: Record<string, string>): Ter
  * this process did not create. Contrast `makeHandle`, whose directory is a
  * throwaway the provider made and whose `destroy()` removes it.
  */
-export function attachDirectory(dir: string): SandboxHandle {
-  return makeHandle(dir, { workdir: dir, destroy: () => Promise.resolve() });
+export function attachDirectory(dir: string, opts: { shell?: Shell | null } = {}): SandboxHandle {
+  return makeHandle(dir, { workdir: dir, destroy: () => Promise.resolve(), shell: opts.shell });
 }
 
 function makeHandle(
   sandboxDir: string,
-  opts: { workdir?: string; destroy?: () => Promise<void> } = {},
+  opts: { workdir?: string; destroy?: () => Promise<void>; shell?: Shell | null } = {},
 ): SandboxHandle {
   const workdir = opts.workdir ?? path.join(sandboxDir, "repo");
   const destroy = opts.destroy ?? (async () => {
@@ -246,7 +291,7 @@ function makeHandle(
     root: sandboxDir,
     workdir,
 
-    exec: (command, options) => execHost(workdir, command, options),
+    exec: (command, options) => execHost(workdir, command, options, opts.shell),
 
     async readFile(filePath) {
       return readFile(filePath, "utf8");
@@ -268,7 +313,7 @@ function makeHandle(
       return out;
     },
 
-    openTerminal: (options?: { env?: Record<string, string> }) => Promise.resolve(openPipeTerminal(workdir, options?.env)),
+    openTerminal: (options?: { env?: Record<string, string> }) => Promise.resolve(openPipeTerminal(workdir, options?.env, opts.shell)),
 
     async isRunning() {
       try {

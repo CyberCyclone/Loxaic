@@ -2569,7 +2569,9 @@ export interface ExecutorView {
   id: string;
   name: string;
   platform: string;
-  capabilities: { direct: boolean; container: boolean };
+  /** `shell`: false on a Windows machine without Git for Windows, which
+   * cannot run commands directly. Absent from an older executor (read as true). */
+  capabilities: { direct: boolean; container: boolean; shell?: boolean };
   roots: string[];
   connectedAt: string;
 }

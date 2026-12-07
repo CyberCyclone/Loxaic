@@ -261,6 +261,9 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
               : `Your machine is ${local.state === 'connecting' ? 'reconnecting to the server' : local.reason ?? 'not connected'}…`;
 
   const selectedExecutor = executors.find((e) => e.id === executorId) ?? null;
+  // A Windows machine without Git Bash: only a container can run commands
+  // there. Absent from an older executor, which could.
+  const noShell = selectedExecutor?.capabilities.shell === false;
   const isThisMachine = selectedExecutor !== null && selectedExecutor.id === local.executorId;
 
   const pickFolder = async () => {
@@ -309,7 +312,7 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
 
   const canConfirm =
     where === 'local'
-      ? selectedExecutor !== null && localPath !== null
+      ? selectedExecutor !== null && localPath !== null && !(noShell && isolation === 'direct')
       : images.ready && (source === 'scratch' || (repo !== null && baseBranch !== '' && branchName.trim() !== ''));
 
   const confirm = () => {
@@ -455,10 +458,20 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
                     testID="agent.workspace.isolation.direct"
                     icon={ShieldOff}
                     title="Direct"
-                    detail="Commands run as you, in that folder, with no sandbox. Every change is immediate and real."
+                    detail={
+                      noShell
+                        ? 'Needs Git for Windows on that machine (git-scm.com), then a restart of Loxaic there.'
+                        : 'Commands run as you, in that folder, with no sandbox. Every change is immediate and real.'
+                    }
                     selected={isolation === 'direct'}
+                    disabled={noShell}
                     onPress={() => { setIsolation('direct'); }}
                   />
+                  {noShell && (
+                    <Text testID={`agent.workspace.executor.${selectedExecutor.id}.noShell`} size="xs" className="text-warning">
+                      This Windows machine can't run commands directly until Git for Windows is installed there.
+                    </Text>
+                  )}
                   <OptionRow
                     testID="agent.workspace.isolation.container"
                     icon={Container}

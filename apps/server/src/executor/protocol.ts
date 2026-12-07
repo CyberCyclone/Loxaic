@@ -28,6 +28,23 @@ export interface ExecutorCapabilities {
    * so the agent sees the folder and nothing else of the filesystem. False
    * when no container engine is running there. */
   container: boolean;
+  /** Commands can run here: a bash the tools are written for. False on a
+   * Windows machine without Git for Windows. Absent from an older executor,
+   * which only ever ran where bash was (read as true). */
+  shell?: boolean;
+  /** Answers `readLines`, `grep` and `glob` itself, without awk or rg.
+   * Only a Windows executor announces it (helloCapabilities); absent from an
+   * older one and from macOS and Linux, whose files are read with those. */
+  files?: boolean;
+}
+
+/**
+ * What this executor announces. `files` only on Windows, which has no rg and
+ * miscounts CRLF lines with awk: macOS and Linux keep the server's rg and awk,
+ * with rg's regex dialect, .gitignore and linear-time matching.
+ */
+export function helloCapabilities(opts: { platform: string; container: boolean; shell: boolean }): ExecutorCapabilities {
+  return { direct: true, container: opts.container, shell: opts.shell, files: opts.platform === "win32" };
 }
 
 /** First message on the socket, executor → server. Anything else first is a
@@ -202,6 +219,9 @@ export type ExecutorMethod =
   | "writeFile"
   | "writeFileBinary"
   | "fileTree"
+  | "readLines"
+  | "grep"
+  | "glob"
   | "isRunning"
   | "exists"
   | "start"
@@ -266,6 +286,23 @@ export interface FileTreeParams extends RefParams {
   path?: string;
 }
 export type FileTreeResult = FileNode[];
+
+/** Only sent to an executor that announced `files`. */
+export interface ReadLinesParams extends RefParams {
+  path: string;
+  offset: number;
+  limit: number;
+}
+export interface ReadLinesResult {
+  text: string;
+  total: number;
+}
+export interface SearchParams extends RefParams {
+  /** A file or directory to search; the ref's own directory when absent. */
+  path?: string;
+  pattern: string;
+}
+export type SearchResult = string[];
 
 /** How long the server waits for a `result` before giving up on a call.
  * `exec` gets the command's own timeout plus this margin, so the executor's

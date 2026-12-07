@@ -59,6 +59,46 @@ describe("isSensitiveWrite", () => {
       expect(isSensitiveWrite(p, roots)).toBe(true);
     },
   );
+  describe("on a Windows machine", () => {
+    const winRoots = ["C:/Users/Me/Work"];
+    it.each([
+      "C:/Users/Me/Work/a.ts", "c:/users/me/work/src/b.ts", "C:/Users/Me/Work",
+      "C:\\Users\\Me\\Work\\src\\a.ts", "/c/Users/Me/Work/a.ts", "src\\a.ts", "notes.txt", ".github\\x.yml",
+    ])("%s is not", (p) => {
+      expect(isSensitiveWrite(p, winRoots)).toBe(false);
+    });
+    it.each(["C:/Users/Me/.bashrc", "C:/Users/Me/Workx/a.ts", "D:/Users/Me/Work/a.ts", "C:/Windows/System32/x.dll", "C:/Users/Me/Work/.git/hooks/pre-commit"])(
+      "%s is",
+      (p) => {
+        expect(isSensitiveWrite(p, winRoots)).toBe(true);
+      },
+    );
+    // Each of these reaches the real `.git` (or leaves the folder) on NTFS,
+    // and resolvePath accepts it.
+    it.each([
+      ".git\\hooks\\pre-commit",
+      "C:/Users/Me/Work/x\\.git\\hooks\\pre-commit",
+      ".GIT/hooks/pre-commit",
+      ".Git/config",
+      ".git./hooks/pre-commit",
+      ".git /hooks/pre-commit",
+      ".git::$INDEX_ALLOCATION/hooks/pre-commit",
+      ".git:$I30:$INDEX_ALLOCATION/hooks/pre-commit",
+      "GIT~1/hooks/pre-commit",
+      "git~2\\config",
+      "..\\outside.txt",
+      "src\\..\\..\\outside.txt",
+      ".../outside.txt",
+      "C:\\Users\\Me\\.bashrc",
+      "/c/Users/Me/.bashrc",
+      "/Users/Me/.bashrc",
+      "C:Users/Me/.bashrc",
+      "//server/share/x",
+    ])("%s is", (p) => {
+      expect(isSensitiveWrite(p, winRoots)).toBe(true);
+    });
+  });
+
   it("treats every absolute path as outside when the root is not known", () => {
     expect(isSensitiveWrite("/tmp/x", [])).toBe(true);
   });

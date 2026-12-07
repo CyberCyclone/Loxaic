@@ -8,6 +8,7 @@ import type { ToolNotice } from "@loxaic/types";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { documentBytesMatch, sniffMime } from "../files/storage.ts";
 import { BlockedTargetError, guardedFetch, type GuardedResponse } from "./address-guard.ts";
+import { msysToDrive } from "../executor/paths.ts";
 
 /** Tools that need a live sandbox; the rest run in-process on the server. */
 const SANDBOX_TOOLS: ToolName[] = ["fs_read", "fs_write", "fs_edit", "bash", "grep", "glob"];
@@ -83,11 +84,39 @@ export function resolvePath(handle: SandboxHandle, raw: unknown): string {
   if (typeof raw !== "string" || raw.trim() === "") {
     throw new Error("path must be a non-empty string");
   }
+  if (DRIVE_ROOT_RE.test(handle.root)) return resolveDrivePath(handle, raw);
   const abs = posix.resolve(raw.startsWith("/") ? raw : posix.join(handle.workdir, raw));
   if (abs !== handle.root && !abs.startsWith(`${handle.root}/`)) {
     throw new Error(`path escapes the sandbox: ${raw}`);
   }
   return abs;
+}
+
+/** A handle on a Windows machine: its root is a drive path on the wire form. */
+const DRIVE_ROOT_RE = /^[A-Z]:\//;
+
+/**
+ * `resolvePath` for a folder on a Windows machine (executor/paths.ts). Takes
+ * `C:\x`, `c:/x`, Git Bash's `/c/x` and paths relative to the workdir; refuses
+ * another drive, a UNC path, a drive-relative `C:x` and a bare `/x` (which on
+ * Windows means "the current drive"); compares without regard to case, as the
+ * filesystem does. Answers on the wire form, in the root's own casing.
+ */
+function resolveDrivePath(handle: SandboxHandle, raw: string): string {
+  const escapes = () => new Error(`path escapes the sandbox: ${raw}`);
+  let p = raw.replace(/\\/g, "/");
+  if (p.startsWith("//")) throw escapes();
+  p = msysToDrive(p) ?? p;
+  let abs: string;
+  if (/^[A-Za-z]:\//.test(p)) abs = `${p[0].toUpperCase()}:${p.slice(2)}`;
+  else if (/^[A-Za-z]:/.test(p) || p.startsWith("/")) throw escapes();
+  else abs = `${handle.workdir}/${p}`;
+  const rest = posix.normalize(abs.slice(2)).replace(/\/+$/, "");
+  abs = `${abs.slice(0, 2)}${rest === "" ? "/" : rest}`;
+  const root = handle.root.replace(/\/+$/, "");
+  const lower = abs.toLowerCase();
+  if (lower !== root.toLowerCase() && !lower.startsWith(`${root.toLowerCase()}/`)) throw escapes();
+  return root + abs.slice(root.length);
 }
 
 function requireString(args: Record<string, unknown>, key: string): string {
@@ -233,6 +262,13 @@ async function runFsRead(handle: SandboxHandle, args: Record<string, unknown>): 
   const limit = positiveIntOrDefault(args.limit, DEFAULT_READ_LIMIT);
   const end = offset + limit - 1;
 
+  // The machine reads it itself where it can (a user's own, which may have no
+  // awk, or Windows line endings awk would miscount).
+  if (handle.files) {
+    const { text, total } = await handle.files.readLines(path, offset, limit);
+    return readResult(text, total, offset, end);
+  }
+
   // One awk pass does two jobs: print the requested line range, numbered, to
   // stdout, and the file's total line count to stderr, from its END block —
   // which runs only after awk has scanned to EOF regardless of which lines
@@ -250,7 +286,11 @@ async function runFsRead(handle: SandboxHandle, args: Record<string, unknown>): 
     throw execFailure(res, `read failed (exit ${String(res.exitCode)})`);
   }
 
-  const total = Number.parseInt(res.stderr.trim(), 10) || 0;
+  return readResult(res.stdout, Number.parseInt(res.stderr.trim(), 10) || 0, offset, end);
+}
+
+/** fs_read's answer from the numbered lines read and the file's line count. */
+function readResult(stdout: string, total: number, offset: number, end: number): ToolResult {
   if (total === 0) return { ok: true, output: "(empty file)" };
   if (offset > total) {
     return {
@@ -265,13 +305,13 @@ async function runFsRead(handle: SandboxHandle, args: Record<string, unknown>): 
   // never printed (when it wasn't). Both silently lose content, which is the
   // exact failure this offset/limit design exists to prevent. The output is
   // line-numbered, so the last number printed is the truth.
-  const lastPrinted = /(?:^|\n)(\d+)\t[^\n]*$/.exec(res.stdout.replace(/\n$/, ""));
+  const lastPrinted = /(?:^|\n)(\d+)\t[^\n]*$/.exec(stdout.replace(/\n$/, ""));
   const shown = lastPrinted ? Number(lastPrinted[1]) : Math.min(end, total);
   const footer =
     shown < total
       ? `\n… ${String(total - shown)} more line(s). Call again with offset=${String(shown + 1)} to continue.`
       : "";
-  return { ok: true, output: res.stdout + footer };
+  return { ok: true, output: stdout + footer };
 }
 
 /** Reads a file, returning null when it doesn't exist (rather than throwing). */
@@ -356,6 +396,10 @@ async function runBash(
 async function runGrep(handle: SandboxHandle, args: Record<string, unknown>): Promise<ToolResult> {
   const pattern = requireString(args, "pattern");
   const searchPath = args.path === undefined ? handle.workdir : resolvePath(handle, args.path);
+  if (handle.files) {
+    const lines = await handle.files.grep(pattern, searchPath);
+    return { ok: true, output: lines.length > 0 ? `${lines.join("\n")}\n` : `No matches for /${pattern}/ in ${searchPath}` };
+  }
   // rg exits 1 on "no matches", which the pipe to head would mask, so the
   // empty-output case is interpreted here rather than from the exit code.
   const res = await handle.exec([
@@ -374,6 +418,10 @@ async function runGrep(handle: SandboxHandle, args: Record<string, unknown>): Pr
 async function runGlob(handle: SandboxHandle, args: Record<string, unknown>): Promise<ToolResult> {
   const pattern = requireString(args, "pattern");
   const searchPath = args.path === undefined ? handle.workdir : resolvePath(handle, args.path);
+  if (handle.files) {
+    const files = await handle.files.glob(pattern, searchPath);
+    return { ok: true, output: files.length > 0 ? `${files.join("\n")}\n` : `No files match ${pattern} under ${searchPath}` };
+  }
   const res = await handle.exec([
     "bash", "-c",
     'rg --files --hidden --glob "$1" -- "$2" | head -n 500',

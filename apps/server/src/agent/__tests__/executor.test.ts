@@ -348,3 +348,95 @@ describe("executeTool — a sandbox at its process limit", () => {
     expect((await executeTool(handle, "bash", { command: "false" })).notice).toBeUndefined();
   });
 });
+
+/** A folder on a Windows machine, as its executor hands it over (`C:/…`). */
+function windowsHandle(files?: SandboxHandle["files"]): SandboxHandle & { execCalls: string[][] } {
+  const execCalls: string[][] = [];
+  return {
+    execCalls,
+    provider: "executor",
+    ref: "laptop:C:/Users/Me/Work",
+    root: "C:/Users/Me/Work",
+    workdir: "C:/Users/Me/Work",
+    ...(files ? { files } : {}),
+    exec: async (command) => {
+      execCalls.push(command);
+      return EXEC_OK;
+    },
+    readFile: async () => "",
+    writeFile: async () => {},
+    writeFileBinary: async () => {},
+    fileTree: async () => [],
+    isRunning: async () => true,
+    exists: async () => true,
+    start: async () => {},
+    stop: async () => {},
+    destroy: async () => {},
+  };
+}
+
+describe("resolvePath on a Windows machine", () => {
+  const h = windowsHandle();
+
+  it.each([
+    ["notes.txt", "C:/Users/Me/Work/notes.txt"],
+    [String.raw`src\a.ts`, "C:/Users/Me/Work/src/a.ts"],
+    [String.raw`C:\Users\Me\Work\a.ts`, "C:/Users/Me/Work/a.ts"],
+    ["c:/users/me/work/a.ts", "C:/Users/Me/Work/a.ts"],
+    ["/c/Users/Me/Work/a.ts", "C:/Users/Me/Work/a.ts"],
+    ["C:/Users/Me/Work", "C:/Users/Me/Work"],
+    ["sub/../b.ts", "C:/Users/Me/Work/b.ts"],
+  ])("takes %s as %s", (raw, expected) => {
+    expect(resolvePath(h, raw)).toBe(expected);
+  });
+
+  it.each([
+    String.raw`..\..\Windows\System32\config`,
+    "C:/Users/Me/Workx/a.ts",
+    "D:/Users/Me/Work/a.ts",
+    String.raw`\\server\share\a.ts`,
+    "//server/share/a.ts",
+    "C:a.ts",
+    "/Users/Me/Work/a.ts",
+    "/d/x",
+  ])("refuses %s", (raw) => {
+    expect(() => resolvePath(h, raw)).toThrow(/escapes the sandbox/);
+  });
+});
+
+describe("executeTool on a machine that reads and searches files itself", () => {
+  const calls: unknown[][] = [];
+  const files: NonNullable<SandboxHandle["files"]> = {
+    readLines: async (...args) => {
+      calls.push(["readLines", ...args]);
+      return { text: "2\tsecond\n3\tthird\n", total: 9 };
+    },
+    grep: async (...args) => {
+      calls.push(["grep", ...args]);
+      return ["C:/Users/Me/Work/a.ts:1:TODO"];
+    },
+    glob: async (...args) => {
+      calls.push(["glob", ...args]);
+      return [];
+    },
+  };
+
+  it("reads through it, never awk, with the same paging footer", async () => {
+    const h = windowsHandle(files);
+    const res = await executeTool(h, "fs_read", { path: "notes.txt", offset: 2, limit: 2 });
+    expect(res).toEqual({ ok: true, output: "2\tsecond\n3\tthird\n\n… 6 more line(s). Call again with offset=4 to continue." });
+    expect(calls.at(-1)).toEqual(["readLines", "C:/Users/Me/Work/notes.txt", 2, 2]);
+    expect(h.execCalls).toEqual([]);
+  });
+
+  it("greps and globs through it, never rg", async () => {
+    const h = windowsHandle(files);
+    expect(await executeTool(h, "grep", { pattern: "TODO" })).toEqual({ ok: true, output: "C:/Users/Me/Work/a.ts:1:TODO\n" });
+    expect(calls.at(-1)).toEqual(["grep", "TODO", "C:/Users/Me/Work"]);
+    expect(await executeTool(h, "glob", { pattern: "*.md", path: "docs" })).toEqual({
+      ok: true,
+      output: "No files match *.md under C:/Users/Me/Work/docs",
+    });
+    expect(h.execCalls).toEqual([]);
+  });
+});

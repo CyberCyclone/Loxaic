@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import os from "node:os";
 import path from "node:path";
 import { createExecutorService, RootViolationError } from "../service.ts";
+import { toWirePath } from "../paths.ts";
 import { SandboxGoneError } from "../../sandbox/errors.ts";
 
 /**
@@ -41,9 +42,10 @@ describe("create", () => {
   it("accepts the root itself and directories inside it, resolved through symlinks", async () => {
     mkdirSync(path.join(root, "sub"));
     const svc = service();
-    expect(await svc.handle("create", { path: root, isolation: "direct" })).toEqual({ ref: realpathSync(root) });
+    // On the wire form: `C:/…` from a Windows machine, as given elsewhere.
+    expect(await svc.handle("create", { path: root, isolation: "direct" })).toEqual({ ref: toWirePath(realpathSync(root)) });
     expect(await svc.handle("create", { path: path.join(root, "sub"), isolation: "direct" })).toEqual({
-      ref: realpathSync(path.join(root, "sub")),
+      ref: toWirePath(realpathSync(path.join(root, "sub"))),
     });
   });
 
