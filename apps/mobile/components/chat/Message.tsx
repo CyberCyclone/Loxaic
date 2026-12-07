@@ -170,11 +170,12 @@ function MessageInner({ msg, onFork, liveThinking, elapsedSince, isNewest, liveC
   }
 
   // Written by the server when someone pressed Continue under a failed reply
-  // (conversations/continue.ts). Nobody typed it.
-  if (msg.role === 'user' && msg.text === RUN_CONTINUE_NUDGE) {
+  // (conversations/continue.ts). Nobody typed it: the note has no author, so
+  // the same words typed by a person stay their message.
+  if (msg.role === 'user' && msg.text === RUN_CONTINUE_NUDGE && msg.authorUserId === null) {
     return (
       <Box className="px-4 py-2">
-        <Text testID="chat.message.continueNudge" size="xs" className="text-center italic text-muted-foreground">
+        <Text testID={`chat.message.continueNudge.${msg.id ?? ''}`} size="xs" className="text-center italic text-muted-foreground">
           Continued from where the reply stopped
         </Text>
       </Box>

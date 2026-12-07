@@ -42,7 +42,16 @@ export type LoopOptions = Omit<
 export async function startRunOnRow(input: {
   claim: RunHandle;
   surface: "chat" | "agent";
-  row: { id: string; lamport: number; parentId: string | null; text: string; attachments: AttachmentRef[] };
+  row: {
+    id: string;
+    lamport: number;
+    parentId: string | null;
+    text: string;
+    attachments: AttachmentRef[];
+    /** Null for a note the server wrote (a Continue's), said on the event so a
+     * client never draws it as someone's message. Absent for a typed row. */
+    authorUserId?: null;
+  };
   /** Built once the stream is open: the agent's prepare step writes to it. */
   loop: (producer: StreamProducer) => LoopOptions;
   /** See `startChatRun`. Must not throw. */
@@ -67,6 +76,7 @@ export async function startRunOnRow(input: {
     lamport: row.lamport,
     text: row.text,
     ...(row.attachments.length ? { attachments: row.attachments } : {}),
+    ...(row.authorUserId === null ? { author_user_id: null } : {}),
   });
   producer.emit({ kind: "message.end", message_id: row.id, status: "complete" });
   startModeLog(claim, (mode) => { producer.emit({ kind: "run.mode", mode }); });

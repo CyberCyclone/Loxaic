@@ -2,18 +2,30 @@
  * Continuing a reply that failed: nothing is removed. The failed reply stays,
  * a notice says the run carried on, and a new reply follows it, answering the
  * same message the person typed. Retry, beside it, still answers the message
- * again (rewind-retry.spec.ts).
+ * again (rewind-retry.spec.ts). On Chat and on Agent, which start their runs
+ * through different paths.
  *
  * The mock fails any request whose newest user message asks it to "fail to
  * load the model". After Continue the newest user message is the server's
  * note, so the mock answers it.
  */
 import { browser } from '@wdio/globals';
-import { BASE_URL } from '../../scripts/standup.ts';
+import { BASE_URL, SANDBOX_HOST_MODE } from '../../scripts/standup.ts';
 import { apiToken, provisionAdmin, provisionUser, uniqueCreds, type Credentials } from '../helpers/auth.ts';
 import { shot } from '../helpers/screenshot.ts';
 import { isVisible, tap, waitForAbsent, waitForFreshText, waitForVisible } from '../helpers/selectors.ts';
-import { listConversations, sendMessage, signIn, startNewThread, waitForComposerReady, waitForRunDone } from '../helpers/app.ts';
+import {
+  chooseScratchWorkspace,
+  goToSurface,
+  listConversations,
+  patchSandboxSettings,
+  resetSandboxSettings,
+  sendMessage,
+  signIn,
+  startNewThread,
+  waitForComposerReady,
+  waitForRunDone,
+} from '../helpers/app.ts';
 
 interface Row {
   id: string;
@@ -46,10 +58,13 @@ describe('continuing a failed reply', () => {
     await signIn(alice);
   });
 
-  it('keeps the failed reply and carries on after it', async function () {
-    this.timeout(3 * 60_000);
+  after(async () => {
+    await resetSandboxSettings();
+  });
+
+  /** Sends a message the mock fails, presses Continue, and checks the thread. */
+  async function failThenContinue(surface: 'chat' | 'agent'): Promise<void> {
     const known = new Set((await listConversations(alice)).map((c) => c.id));
-    await startNewThread();
     await waitForComposerReady();
     await sendMessage('please fail to load the model');
 
@@ -68,7 +83,7 @@ describe('continuing a failed reply', () => {
     // Both ways forward are offered under the failed reply.
     await waitForVisible('chat.message.continue', 15_000);
     expect(await isVisible('chat.message.retry')).toBe(true);
-    await shot('continue-offered');
+    await shot(`continue-offered-${surface}`);
 
     await tap('chat.message.continue');
     await browser.waitUntil(
@@ -84,14 +99,32 @@ describe('continuing a failed reply', () => {
     expect(after.slice(0, 2).map((r) => r.id)).toEqual(before.map((r) => r.id));
     expect(after[1].status).toBe('error');
     // The note nobody typed, then the new reply.
-    expect(after[2].authorType).toBe('user');
-    expect(after[2].authorUserId).toBeNull();
-    expect(textOf(after[2])).toBe(RUN_CONTINUE_NUDGE);
+    const note = after[2];
+    expect(note.authorType).toBe('user');
+    expect(note.authorUserId).toBeNull();
+    expect(textOf(note)).toBe(RUN_CONTINUE_NUDGE);
 
     // Shown as a notice, not as a message the person sent.
-    await waitForFreshText('chat.message.continueNudge', 'Continued from where the reply stopped', 15_000);
+    await waitForFreshText(`chat.message.continueNudge.${note.id}`, 'Continued from where the reply stopped', 15_000);
     // The newest reply finished: nothing left to continue.
     await waitForAbsent('chat.message.continue', 15_000);
-    await shot('continue-carried-on');
+    await shot(`continue-carried-on-${surface}`);
+  }
+
+  it('keeps the failed reply and carries on after it, in a chat', async function () {
+    this.timeout(3 * 60_000);
+    await goToSurface('chat');
+    await startNewThread();
+    await failThenContinue('chat');
+  });
+
+  it('keeps the failed reply and carries on after it, in an agent run', async function () {
+    this.timeout(3 * 60_000);
+    // A host sandbox, so no container engine is needed; a server pinned to
+    // host mode is one already.
+    if (!SANDBOX_HOST_MODE) await patchSandboxSettings({ mode: 'host' });
+    await goToSurface('agent');
+    await chooseScratchWorkspace();
+    await failThenContinue('agent');
   });
 });

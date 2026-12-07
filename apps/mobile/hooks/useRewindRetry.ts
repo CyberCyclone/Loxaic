@@ -153,8 +153,11 @@ export function useRewindRetry(opts: {
     setDialog(null);
   }, []);
 
-  // Nothing to ask: a continue removes nothing and touches no files.
+  // Nothing to ask: a continue removes nothing and touches no files. It
+  // retires a Retry still waiting on its file question, which would otherwise
+  // be sent when the answer lands and undo the continue chosen after it.
   const onContinue = useCallback(() => {
+    asked.current += 1;
     if (optsRef.current.conversationId) optsRef.current.continueRun();
   }, []);
 

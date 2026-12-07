@@ -182,13 +182,14 @@ export function isNudgeText(text: string): boolean {
  * it. Use this wherever the author is at hand; `isNudgeText` is for the places
  * that have only the words.
  *
- * A progress note is only ever written with no author, so its text under
- * anyone's name is that person's message: typed by them, shown as theirs,
- * and theirs to rewind to. The older nudges are matched on their text alone,
- * because an answered check-in's carries the id of whoever pressed the button.
+ * A progress note and a Continue's note are only ever written with no author,
+ * so their text under anyone's name is that person's message: typed by them,
+ * shown as theirs, and theirs to rewind to. The older nudges are matched on
+ * their text alone, because an answered check-in's carries the id of whoever
+ * pressed the button.
  */
 export function isServerNote(text: string, authorUserId: string | null | undefined): boolean {
-  return parseProgressNote(text) !== null ? authorUserId === null : isNudgeText(text);
+  return parseProgressNote(text) !== null || text === RUN_CONTINUE_NUDGE ? authorUserId === null : isNudgeText(text);
 }
 
 /**

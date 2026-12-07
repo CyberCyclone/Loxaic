@@ -54,6 +54,9 @@ describe('canRewind and retryIndex', () => {
     expect(canRewind({ ...user(5), text: noteText, authorUserId: null })).toBe(false);
     expect(canRewind({ ...user(6), text: noteText, authorUserId: 'u1' })).toBe(true);
     expect(canRewind({ ...user(4), fromAgent: true })).toBe(false);
+    // A Continue's note likewise: the server's only with no author.
+    expect(canRewind({ ...user(7), text: RUN_CONTINUE_NUDGE, authorUserId: null })).toBe(false);
+    expect(canRewind({ ...user(8), text: RUN_CONTINUE_NUDGE, authorUserId: 'u1' })).toBe(true);
   });
 
   it('puts retry on the newest reply to the newest typed message', () => {

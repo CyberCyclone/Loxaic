@@ -349,8 +349,11 @@ export async function continueAgentRun(input: {
   };
   claimConversation(claim);
   try {
-    if (ownerId === userId) await recordPermissionMode(convId, mode);
+    // After the note: a continue refused (nothing to pick up) runs nothing,
+    // so it must not overwrite the mode the owner last sent in. Still under
+    // the claim, so a later pick still lands after it (#311).
     const { row, turnMessageId } = await writeContinueNote(convId);
+    if (ownerId === userId) await recordPermissionMode(convId, mode);
     await recordModelUse(userId, model);
     return await startRunOnRow({
       claim,
