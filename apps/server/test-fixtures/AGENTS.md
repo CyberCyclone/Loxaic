@@ -25,7 +25,7 @@ Fixtures for server tests and the e2e lane: the fake llama.cpp router (`fake-lla
 
 - `LOXAIC_LLAMA_SERVER_BIN` runs this fake in place of the bundled build only; a chosen version still runs as itself.
 - `LOXAIC_FAKE_ROUTER_LOG`: loads and unloads as JSON lines. Assert on it (and `models.ini`), not on UI switches.
-- `LOXAIC_FAKE_HARDWARE`: `gpu`, `none`, or a file holding one, re-read at every detection and by `--list-devices`. Under it the machine is fixed to `linux-x64-vulkan` (`assetKey`).
+- `LOXAIC_FAKE_HARDWARE`: `gpu`, `none`, or a file holding one, re-read at every detection and by `--list-devices`. Under it the machine is fixed to `linux-x64-vulkan` (`assetKey`). A test that restarts the runtime must set it: a restart re-detects, discarding `__setHardwareForTest`.
 - `LOXAIC_FAKE_DEVICES`: what `--list-devices` prints.
 - `LOXAIC_FAKE_MODEL_MIB` + `LOXAIC_FAKE_VRAM_STATE`: each load holds that much of the first device, loads past it fail.
 - `LOXAIC_FAKE_HELP_OMIT`: one option neither listed nor accepted (an older build).

@@ -137,6 +137,9 @@ beforeAll(async () => {
   vi.stubEnv("LOXAIC_LLAMA_SERVER_BIN", FAKE);
   vi.stubEnv("LOXAIC_FAKE_ROUTER_LOG", loadLog);
   vi.stubEnv("LOXAIC_FAKE_DEVICES", "FAKE0: Fake GPU (24576 MiB, 24000 MiB free)");
+  // A restart detects the hardware afresh, so the GPU must be faked by env,
+  // not only by __setHardwareForTest, or it is the runner's own.
+  vi.stubEnv("LOXAIC_FAKE_HARDWARE", "gpu");
   vi.stubEnv("MOCK_INFERENCE", "false");
   vi.stubEnv("LLAMA_MODE", "managed");
   await db.insert(localModels).values([
