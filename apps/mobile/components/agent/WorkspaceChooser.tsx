@@ -97,6 +97,8 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
   const [executors, setExecutors] = useState<ExecutorView[]>([]);
   const [executorId, setExecutorId] = useState<string | null>(value.kind === 'local' ? value.executorId : null);
   const [localPath, setLocalPath] = useState<string | null>(value.kind === 'local' ? value.path : null);
+  // A new folder made in the machine's Loxaic folder (named by the server).
+  const [newFolder, setNewFolder] = useState(value.kind === 'local' && value.newFolder === true);
   const [isolation, setIsolation] = useState<'direct' | 'container'>(value.kind === 'local' ? value.isolation : 'direct');
   const [picking, setPicking] = useState(false);
   const [pickError, setPickError] = useState<string | null>(null);
@@ -144,6 +146,7 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
     setBranchName('');
     setWhere(value.kind === 'local' ? 'local' : 'remote');
     setSource(value.kind === 'github' ? 'github' : 'scratch');
+    setNewFolder(value.kind === 'local' && value.newFolder === true);
     setImageId(value.kind !== 'local' ? (value.image?.id ?? null) : null);
     getCluster()
       .then((c) => { setHostName(c?.hosts.find((h) => h.self)?.name ?? null); })
@@ -226,6 +229,7 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
     const mine = executors.find((e) => e.id === local.executorId) ?? executors.at(0);
     setExecutorId(mine?.id ?? null);
     setLocalPath(null);
+    setNewFolder(false);
     // A choice made against one machine must not survive onto another that
     // cannot honour it.
     if (!mine?.capabilities.container) setIsolation('direct');
@@ -261,10 +265,21 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
               : `Your machine is ${local.state === 'connecting' ? 'reconnecting to the server' : local.reason ?? 'not connected'}…`;
 
   const selectedExecutor = executors.find((e) => e.id === executorId) ?? null;
+  // A new folder can be made in the machine's own Loxaic folder, by a desktop
+  // new enough to make one.
+  const canMakeFolder = Boolean(selectedExecutor?.defaultRoot) && selectedExecutor?.capabilities.makeDir === true;
   // A Windows machine without Git Bash: only a container can run commands
   // there. Absent from an older executor, which could.
   const noShell = selectedExecutor?.capabilities.shell === false;
   const isThisMachine = selectedExecutor !== null && selectedExecutor.id === local.executorId;
+  // From another device only the Loxaic folder may be used (the server
+  // refuses the rest); on the machine itself, every folder picked there.
+  const offeredRoots =
+    selectedExecutor === null
+      ? []
+      : isThisMachine || selectedExecutor.capabilities.makeDir !== true
+        ? selectedExecutor.roots
+        : selectedExecutor.roots.filter((r) => r === selectedExecutor.defaultRoot);
 
   const pickFolder = async () => {
     setPicking(true);
@@ -318,7 +333,14 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
   const confirm = () => {
     if (where === 'local') {
       if (selectedExecutor && localPath) {
-        onChange({ kind: 'local', executorId: selectedExecutor.id, executorName: selectedExecutor.name, path: localPath, isolation });
+        onChange({
+          kind: 'local',
+          executorId: selectedExecutor.id,
+          executorName: selectedExecutor.name,
+          path: localPath,
+          isolation,
+          ...(newFolder ? { newFolder: true as const } : {}),
+        });
       }
     } else {
       const image = chosenImage ? { image: { id: chosenImage, label: imageLabel } } : {};
@@ -380,6 +402,7 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
                       onPress={() => {
                         setExecutorId(e.id);
                         setLocalPath(null);
+                        setNewFolder(false);
                         // Same rule as the default-machine effect above: a
                         // container choice must not carry onto a machine
                         // without an engine, where it would render selected
@@ -396,25 +419,57 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
                     <Text size="xs" className="text-muted-foreground">
                       Folder
                     </Text>
-                    {selectedExecutor.roots.length === 0 && !isThisMachine && (
+                    {canMakeFolder && (
+                      <Pressable
+                        testID="agent.workspace.newFolder"
+                        aria-selected={newFolder}
+                        onPress={() => {
+                          setNewFolder(true);
+                          setLocalPath(selectedExecutor.defaultRoot ?? null);
+                        }}
+                        className={`flex-row items-center justify-between rounded-md border px-3 py-2 ${
+                          newFolder ? 'border-primary bg-primary/10' : 'border-border bg-card'
+                        }`}
+                      >
+                        <VStack className="min-w-0 flex-1">
+                          <Text size="sm" className="text-foreground">
+                            New folder
+                          </Text>
+                          <Text size="xs" className="text-muted-foreground" numberOfLines={1}>
+                            {`In ${selectedExecutor.defaultRoot ?? ''}`}
+                          </Text>
+                        </VStack>
+                        {newFolder && <Icon as={Check} size="sm" className="text-primary" />}
+                      </Pressable>
+                    )}
+                    {offeredRoots.length === 0 && !isThisMachine && !canMakeFolder && (
                       <Text size="xs" className="text-muted-foreground">
                         Folders are chosen on that machine, in its own desktop app.
                       </Text>
                     )}
-                    {selectedExecutor.roots.map((root) => (
+                    {!isThisMachine && selectedExecutor.capabilities.makeDir === true && (
+                      <Text testID="agent.workspace.remoteFolders" size="xs" className="text-muted-foreground">
+                        From another device, work on that machine starts in its Loxaic folder. Its commands
+                        still run as you, as they would on that machine.
+                      </Text>
+                    )}
+                    {offeredRoots.map((root) => (
                       <Pressable
                         key={root}
                         testID={`agent.workspace.root.${encodeURIComponent(root)}`}
-                        onPress={() => { setLocalPath(root); }}
+                        onPress={() => {
+                          setNewFolder(false);
+                          setLocalPath(root);
+                        }}
                         className={`flex-row items-center justify-between rounded-md border px-3 py-2 ${
-                          localPath === root ? 'border-primary bg-primary/10' : 'border-border bg-card'
+                          localPath === root && !newFolder ? 'border-primary bg-primary/10' : 'border-border bg-card'
                         }`}
                       >
                         <Text size="sm" className="flex-1 text-foreground" numberOfLines={1}>
                           {root}
                         </Text>
                         <HStack space="sm" className="items-center">
-                          {localPath === root && <Icon as={Check} size="sm" className="text-primary" />}
+                          {localPath === root && !newFolder && <Icon as={Check} size="sm" className="text-primary" />}
                           {isThisMachine && (
                             <Pressable
                               testID={`agent.workspace.root.remove.${encodeURIComponent(root)}`}

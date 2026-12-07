@@ -11,7 +11,7 @@
  * moves its switch and says so. Without it, it hears and never answers.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -40,9 +40,13 @@ export async function startDesktopExecutor(opts: {
   name: string;
   node: NodeSwitch;
   apply: boolean;
+  /** Folders the person approved on this desktop, and which of them is its
+   * Loxaic folder (`defaultFolder`, one of `roots`), as its store holds them. */
+  folders?: { roots: string[]; defaultFolder?: string };
 }): Promise<DesktopExecutor> {
   const id = `e2e-desktop-${String(Date.now())}-${Math.random().toString(36).slice(2, 8)}`;
   const dir = mkdtempSync(path.join(tmpdir(), 'loxaic-e2e-desktop-'));
+  if (opts.folders) writeFileSync(path.join(dir, 'roots.json'), JSON.stringify(opts.folders));
   const child: ChildProcess = spawn(process.execPath, ['--import', 'tsx', 'src/executor/main.ts'], {
     cwd: SERVER_DIR,
     stdio: ['pipe', 'pipe', 'ignore'],

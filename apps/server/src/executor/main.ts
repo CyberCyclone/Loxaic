@@ -64,7 +64,8 @@ const RECONNECT_MAX_MS = 30_000;
 
 function loadRoots(): string[] {
   try {
-    const parsed = JSON.parse(readFileSync(rootsFile, "utf8")) as { roots?: unknown };
+    const parsed = JSON.parse(readFileSync(rootsFile, "utf8")) as { roots?: unknown; defaultFolder?: unknown };
+    defaultFolder = typeof parsed.defaultFolder === "string" ? parsed.defaultFolder : null;
     if (!Array.isArray(parsed.roots)) return [];
     return parsed.roots.filter((r): r is string => typeof r === "string" && r.length > 0);
   } catch {
@@ -95,6 +96,14 @@ const shell = findShell({
     return res.status === 0 ? res.stdout : null;
   },
 });
+
+/** The desktop's own default folder, when it is still one of the roots. */
+let defaultFolder: string | null = null;
+const defaultRoot = (): string | null => (defaultFolder && roots.includes(defaultFolder) ? toWirePath(defaultFolder) : null);
+const defaultRootField = (): { defaultRoot?: string } => {
+  const root = defaultRoot();
+  return root ? { defaultRoot: root } : {};
+};
 
 let roots = loadRoots();
 const service = createExecutorService({ roots: () => roots, executorId, shell, platform: process.platform });
@@ -163,6 +172,7 @@ function connect(): void {
           platform: process.platform,
           capabilities: helloCapabilities({ platform: process.platform, container, shell: shell !== null }),
           roots: roots.map((r) => toWirePath(r)),
+          ...defaultRootField(),
           ...(nodeControl ? { node: nodeControl } : {}),
         });
       });
@@ -298,7 +308,7 @@ stdin.on("line", (line) => {
   }
   if (cmd.type === "roots") {
     roots = loadRoots();
-    send({ type: "roots", roots: roots.map((r) => toWirePath(r)) });
+    send({ type: "roots", roots: roots.map((r) => toWirePath(r)), defaultRoot: defaultRoot() });
   } else if (cmd.type === "node") {
     const state = parseNodeControl(cmd);
     if (!state) return;

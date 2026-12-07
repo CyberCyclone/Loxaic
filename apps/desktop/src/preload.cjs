@@ -132,6 +132,8 @@ contextBridge.exposeInMainWorld("loxaic", {
     getState: () => ipcRenderer.invoke("loxaic:executor.getState"),
     pickDirectory: () => ipcRenderer.invoke("loxaic:pickDirectory"),
     removeRoot: (dir) => ipcRenderer.invoke("loxaic:executor.removeRoot", dir),
+    /** Whether a new agent starts on this computer, in its Loxaic folder. */
+    setNewAgentsHere: (enabled) => ipcRenderer.invoke("loxaic:executor.setNewAgentsHere", enabled === true),
     onState: (callback) => {
       const listener = (_event, state) => { callback(state); };
       ipcRenderer.on("loxaic:executorState", listener);

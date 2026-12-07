@@ -34,10 +34,81 @@ export function loadRoots(dataDir) {
   }
 }
 
-function saveRoots(dataDir, roots) {
+/** The whole file, or an empty one. Its other keys (the default folder, the
+ * "new agents here" switch) survive every write of the roots. */
+function readStore(dataDir) {
+  try {
+    const parsed = JSON.parse(readFileSync(rootsPath(dataDir), "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeStore(dataDir, store) {
   mkdirSync(dataDir, { recursive: true });
-  writeFileSync(rootsPath(dataDir), JSON.stringify({ roots }, null, 2) + "\n", { mode: 0o600 });
+  writeFileSync(rootsPath(dataDir), JSON.stringify(store, null, 2) + "\n", { mode: 0o600 });
+}
+
+function saveRoots(dataDir, roots) {
+  writeStore(dataDir, { ...readStore(dataDir), roots });
   return roots;
+}
+
+/**
+ * The desktop's own folder for agents, `~/<productName>` (`~/Loxaic`): made
+ * and approved by the main process itself, once. The one folder outside the
+ * native dialog that becomes a root, and only this one path, chosen here
+ * rather than by the renderer or a server. Removing it from the list is
+ * respected: it is never added back.
+ */
+export function ensureDefaultFolder(dataDir, { home, productName }) {
+  const store = readStore(dataDir);
+  if (store.defaultFolderSeeded === true) return loadDefaultFolder(dataDir);
+  if (typeof home !== "string" || !path.isAbsolute(home)) throw new Error("the default folder needs an absolute home directory");
+  const dir = path.join(home, productName);
+  mkdirSync(dir, { recursive: true });
+  const roots = loadRoots(dataDir);
+  writeStore(dataDir, {
+    ...store,
+    roots: roots.includes(dir) ? roots : [...roots, dir],
+    defaultFolder: dir,
+    defaultFolderSeeded: true,
+  });
+  return dir;
+}
+
+/**
+ * A seeder for the default folder that stops asking once it has worked, and
+ * only then: a failure (home not mounted yet, a permission refused) is tried
+ * again on the next call instead of leaving the switch off until a restart.
+ */
+export function defaultFolderSeeder(seed, warn = () => {}) {
+  let done = false;
+  return () => {
+    if (done) return;
+    try {
+      seed();
+      done = true;
+    } catch (err) {
+      warn(err);
+    }
+  };
+}
+
+/** The default folder while it is still a root; null once removed. */
+export function loadDefaultFolder(dataDir) {
+  const folder = readStore(dataDir).defaultFolder;
+  return typeof folder === "string" && loadRoots(dataDir).includes(folder) ? folder : null;
+}
+
+/** Whether a new agent conversation on this desktop starts on this computer. On by default. */
+export function loadNewAgentsHere(dataDir) {
+  return readStore(dataDir).newAgentsHere !== false;
+}
+
+export function setNewAgentsHere(dataDir, on) {
+  writeStore(dataDir, { ...readStore(dataDir), newAgentsHere: on === true });
 }
 
 /** Adds an absolute directory, once. Anything else is refused rather than

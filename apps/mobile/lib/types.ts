@@ -45,7 +45,16 @@ export type WorkspaceChoice =
   | { kind: 'github'; repo: string; baseBranch?: string; branch?: string; image?: ChosenImage }
   /** `executorName` is for the pill before the server has answered; the
    * server takes the name from the live machine, never from this. */
-  | { kind: 'local'; executorId: string; executorName: string; path: string; isolation: 'direct' | 'container' }
+  | {
+      kind: 'local';
+      executorId: string;
+      executorName: string;
+      /** With `newFolder`, the machine's Loxaic folder, which the new one is
+       * made in (the server names it). */
+      path: string;
+      isolation: 'direct' | 'container';
+      newFolder?: true;
+    }
 
 export interface MessageUsage {
   in: number

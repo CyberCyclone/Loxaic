@@ -17,6 +17,8 @@ export function executorRoutes(app: FastifyInstance) {
       platform: e.platform,
       capabilities: e.capabilities,
       roots: e.roots,
+      // Where work started from another device goes; null when none.
+      defaultRoot: e.defaultRoot ?? null,
       connectedAt: new Date(e.connectedAt).toISOString(),
     }));
   });

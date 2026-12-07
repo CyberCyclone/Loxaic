@@ -230,7 +230,7 @@ export function getExecutorProvider(): SandboxProvider {
       const { ref } = await callExecutor<CreateResult>(
         local.executorId,
         "create",
-        { path: local.path, isolation: local.isolation },
+        { path: local.path, isolation: local.isolation, ...(local.makeDir ? { makeDir: true } : {}) },
         // The first container-isolated workspace on a machine builds the
         // sandbox image, which is minutes rather than seconds. A direct one
         // is a realpath and a stat, and gets the ordinary deadline: the run

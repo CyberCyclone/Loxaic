@@ -3,7 +3,7 @@ import { eq, ne, and, isNull, desc, inArray, or, getTableColumns } from "@loxaic
 import { db } from "@loxaic/db";
 import { conversationShares, conversations, usageRecords } from "@loxaic/db/schema";
 import { normalizeMcpOverrides, normalizeRunLimits, type ContextBreakdown, type Workspace, type WorkspaceImage } from "@loxaic/types";
-import { authenticate } from "../auth/middleware";
+import { authenticate, authenticateWithSession } from "../auth/middleware";
 import { detectForks } from "@loxaic/sync";
 import { deleteConversation } from "../conversations/delete.ts";
 import { isRewindScope, previewRewind, rewindConversation, RewindError } from "../conversations/rewind.ts";
@@ -209,7 +209,9 @@ export function conversationRoutes(app: FastifyInstance) {
    * three tool calls later.
    */
   app.post("/v1/conversations", async (request, reply) => {
-    const userId = await authenticate(request, reply);
+    // The session too: which of the person's sign-ins asked decides which
+    // folders on their machine a local workspace may use (agent/workspace.ts).
+    const { userId, sessionId } = await authenticateWithSession(request, reply);
     const { title, kind, workspace, mcp_overrides, run_limits } = (request.body ?? {}) as {
       title?: string;
       kind?: unknown;
@@ -233,7 +235,7 @@ export function conversationRoutes(app: FastifyInstance) {
     }
     let parsed;
     try {
-      parsed = resolvedKind === "agent" ? await parseWorkspaceInput(workspace, { userId }) : null;
+      parsed = resolvedKind === "agent" ? await parseWorkspaceInput(workspace, { userId, sessionId }) : null;
     } catch (err) {
       if (err instanceof WorkspaceError) {
         reply.code(400);

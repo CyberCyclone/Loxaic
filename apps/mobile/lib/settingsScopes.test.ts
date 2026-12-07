@@ -68,7 +68,7 @@ describe('the settings menu', () => {
 
   it('files a desktop’s connection, its models and leaving under this device', () => {
     const client = kinds(settingsRows({ ...base, isDesktop: true, desktopMode: 'client', runModelsAvailable: true }).device);
-    expect(client).toEqual(['appearance', 'serverAddress', 'connection', 'runModels', 'updates', 'changelog', 'detach']);
+    expect(client).toEqual(['appearance', 'serverAddress', 'connection', 'newAgentsHere', 'runModels', 'updates', 'changelog', 'detach']);
     const web = kinds(settingsRows(base).device);
     expect(web).toEqual(['appearance', 'serverAddress', 'updates', 'changelog']);
   });

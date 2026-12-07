@@ -37,6 +37,8 @@ The local executor: `main.ts` is a second tsup entry (`dist/executor.js`) that t
 - Announce `files` only on win32 (`helloCapabilities`); macOS and Linux keep the server's rg and awk.
 - Never test a model's regex on this thread: `grepFiles` runs it in the eval'd `GREP_WORKER`, terminated at `GREP_DEADLINE_MS` or on abort. Every file answer stays capped in matches, bytes and line length.
 
+- `create` with `makeDir` makes one folder (`NEW_FOLDER_RE`, one segment) directly inside an approved one, then re-checks it; nothing else makes a directory.
+
 ## Terminals (terminal.ts)
 
 - Terminals stream over the executor's existing socket keyed by `terminalId`; opening requires an approved directory re-checked at open time, and at most `MAX_TERMINALS` (8) are open.

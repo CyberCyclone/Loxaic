@@ -136,6 +136,11 @@ export interface ExecutorState {
   executorId: string;
   name: string;
   roots: string[];
+  /** This desktop's own Loxaic folder, while it is still a root. Absent from
+   * an older desktop. */
+  defaultFolder?: string | null;
+  /** Whether a new agent here starts on this computer (default on). */
+  newAgentsHere?: boolean;
 }
 
 /** This desktop as a device node (#371), as the main process reports it. */
@@ -197,6 +202,8 @@ export interface LoxaicBridge {
      * root), or `canceled`. Takes no path — that is the whole point. */
     pickDirectory: () => Promise<{ path: string; roots: string[] } | { canceled: true }>;
     removeRoot: (dir: string) => Promise<ExecutorState>;
+    /** Absent from an older desktop. */
+    setNewAgentsHere?: (enabled: boolean) => Promise<ExecutorState>;
     onState: (cb: (state: ExecutorState) => void) => () => void;
   };
   instance: {

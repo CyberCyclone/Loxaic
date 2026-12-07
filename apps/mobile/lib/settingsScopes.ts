@@ -62,6 +62,8 @@ export const PAGE_TITLE: Record<SettingsPage, string> = {
  * - `appearance`, `serverAddress`, `updates`, `changelog`: this copy of the app.
  * - `connection`: a desktop connected to someone else's host, and Change host.
  * - `runModels`: whether this desktop runs models for the server it is on.
+ * - `newAgentsHere`: whether a new agent on this desktop runs on it, in its
+ *   Loxaic folder, with no sandbox.
  * - `detach`: a desktop leaving its host.
  * - `thisServer`: the server this desktop runs (solo or host): its port,
  *   address and Tailscale, which every user of it reaches it by.
@@ -75,6 +77,7 @@ export type SettingsRow =
         | 'serverAddress'
         | 'connection'
         | 'runModels'
+        | 'newAgentsHere'
         | 'updates'
         | 'changelog'
         | 'detach'
@@ -137,6 +140,7 @@ export function settingsRows(input: SettingsRowsInput): Record<SettingsScope, Se
     { kind: 'appearance' },
     { kind: 'serverAddress' },
     ...(input.desktopMode === 'client' ? [{ kind: 'connection' } as const] : []),
+    ...(input.isDesktop ? [{ kind: 'newAgentsHere' } as const] : []),
     ...(input.runModelsAvailable ? [{ kind: 'runModels' } as const] : []),
     { kind: 'updates' },
     { kind: 'changelog' },

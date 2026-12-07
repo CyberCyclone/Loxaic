@@ -228,6 +228,76 @@ describe("parseWorkspaceInput", () => {
       });
     }
 
+    /** A desktop new enough to have its own Loxaic folder, signed in as
+     * `desk-session`. */
+    function connectDesktop(defaultRoot: string | null = "/Users/casey/Loxaic") {
+      return registerExecutor({
+        executorId: "laptop-1",
+        userId,
+        name: "Casey's laptop",
+        platform: "darwin",
+        capabilities: { direct: true, container: false, shell: true, makeDir: true },
+        roots: ["/Users/casey/code", "/Users/casey/Loxaic"],
+        defaultRoot,
+        sessionId: "desk-session",
+        send: () => undefined,
+        close: () => undefined,
+      });
+    }
+
+    describe("on a desktop with its own Loxaic folder", () => {
+      it("makes a new folder there, named by the server, whoever asks", async () => {
+        connectDesktop();
+        const ws = await parseWorkspaceInput(
+          { kind: "local", executorId: "laptop-1", path: "/Users/casey/Loxaic", newFolder: true },
+          { userId, sessionId: "phone-session" },
+        );
+        expect(ws).toMatchObject({ kind: "local", newFolder: true });
+        expect((ws as { path: string }).path).toMatch(/^\/Users\/casey\/Loxaic\/\d{4}-\d{2}-\d{2}-[a-z0-9]{8}$/);
+      });
+
+      it("never makes a new folder anywhere but the Loxaic folder", async () => {
+        connectDesktop();
+        await expect(
+          parseWorkspaceInput({ kind: "local", executorId: "laptop-1", path: "/Users/casey/code", newFolder: true }, { userId, sessionId: "desk-session" }),
+        ).rejects.toThrow(/only be made in that machine's Loxaic folder/);
+      });
+
+      it("lets the machine itself use any folder picked there", async () => {
+        connectDesktop();
+        await expect(
+          parseWorkspaceInput({ kind: "local", executorId: "laptop-1", path: "/Users/casey/code/app" }, { userId, sessionId: "desk-session" }),
+        ).resolves.toMatchObject({ path: "/Users/casey/code/app" });
+      });
+
+      it("keeps work started from another device inside the Loxaic folder", async () => {
+        connectDesktop();
+        await expect(
+          parseWorkspaceInput({ kind: "local", executorId: "laptop-1", path: "/Users/casey/code/app" }, { userId, sessionId: "phone-session" }),
+        ).rejects.toThrow(/starts in its Loxaic folder/);
+        await expect(
+          parseWorkspaceInput({ kind: "local", executorId: "laptop-1", path: "/Users/casey/code/app" }, { userId }),
+        ).rejects.toThrow(/starts in its Loxaic folder/);
+        await expect(
+          parseWorkspaceInput({ kind: "local", executorId: "laptop-1", path: "/Users/casey/Loxaic/proj" }, { userId, sessionId: "phone-session" }),
+        ).resolves.toMatchObject({ path: "/Users/casey/Loxaic/proj" });
+      });
+
+      it("refuses every folder to another device once the Loxaic folder is removed", async () => {
+        connectDesktop(null);
+        await expect(
+          parseWorkspaceInput({ kind: "local", executorId: "laptop-1", path: "/Users/casey/code/app" }, { userId, sessionId: "phone-session" }),
+        ).rejects.toThrow(/no Loxaic folder/);
+      });
+    });
+
+    it("refuses a new folder on a desktop too old to make one", async () => {
+      connectMachine();
+      await expect(
+        parseWorkspaceInput({ kind: "local", executorId: "laptop-1", path: "/Users/casey/code", newFolder: true }, { userId }),
+      ).rejects.toThrow(/too old to make a new folder/);
+    });
+
     it("refuses a machine that is not connected, with a reason a client can show", async () => {
       await expect(parseWorkspaceInput({ kind: "local", executorId: "laptop-1", path: "/Users/casey/code/app" }, { userId })).rejects.toThrow(
         /not connected — open the Loxaic desktop app/,

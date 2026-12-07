@@ -15,7 +15,13 @@ import { EXECUTOR_PROTOCOL_VERSION, type ServerToExecutor } from "../../executor
 const userId = "user-1";
 vi.mock("../../auth/middleware", () => ({
   resolveSessionFromToken: (token: string) =>
-    Promise.resolve(token === "good" ? { user: { id: userId } } : token === "other" ? { user: { id: "user-2" } } : null),
+    Promise.resolve(
+      token === "good"
+        ? { user: { id: userId }, session: { id: "session-good" } }
+        : token === "other"
+          ? { user: { id: "user-2" }, session: { id: "session-other" } }
+          : null,
+    ),
   authenticate: () => Promise.resolve(userId),
 }));
 
@@ -190,5 +196,38 @@ describe("/ws/executor", () => {
     expect(getExecutor("laptop-1")).toBeNull();
     const res = await app.inject({ method: "GET", url: "/v1/executors" });
     expect(res.json()).toEqual([]);
+  });
+});
+
+describe("/ws/executor, the desktop's own folder", () => {
+  it("records which root is the Loxaic folder, and the session the desktop signed in with", async () => {
+    await connectedExecutor({ roots: ["/Users/casey/code", "/Users/casey/Loxaic"], defaultRoot: "/Users/casey/Loxaic" });
+    expect(getExecutor("laptop-1")).toMatchObject({ defaultRoot: "/Users/casey/Loxaic", sessionId: "session-good" });
+    // Listed for the owner's chooser; the session never is.
+    const listed = (await app.inject({ method: "GET", url: "/v1/executors" })).json<Record<string, unknown>[]>();
+    expect(listed[0]).toMatchObject({ defaultRoot: "/Users/casey/Loxaic" });
+    expect(listed[0]).not.toHaveProperty("sessionId");
+  });
+
+  it("drops a default folder that is not one of the roots it announced", async () => {
+    await connectedExecutor({ defaultRoot: "/etc" });
+    expect(getExecutor("laptop-1")?.defaultRoot).toBeNull();
+  });
+
+  it("drops the default folder when a roots update no longer has it, or names one it lacks", async () => {
+    const roots = ["/Users/casey/code", "/Users/casey/Loxaic"];
+    const ws = await connectedExecutor({ roots, defaultRoot: "/Users/casey/Loxaic" });
+    // Spelled differently from every root: not kept as it was.
+    ws.send(JSON.stringify({ type: "roots", roots, defaultRoot: "/Users/casey/Loxaic/" }));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(getExecutor("laptop-1")?.defaultRoot).toBeNull();
+
+    ws.send(JSON.stringify({ type: "roots", roots, defaultRoot: "/Users/casey/Loxaic" }));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(getExecutor("laptop-1")?.defaultRoot).toBe("/Users/casey/Loxaic");
+    // An older executor's update says nothing of a default, and drops the folder.
+    ws.send(JSON.stringify({ type: "roots", roots: ["/Users/casey/code"] }));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(getExecutor("laptop-1")?.defaultRoot).toBeNull();
   });
 });

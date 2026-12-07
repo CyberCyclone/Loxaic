@@ -12,6 +12,7 @@ import { conversations, user } from "@loxaic/db/schema";
 const currentUser = { id: "" };
 vi.mock("../../auth/middleware", () => ({
   authenticate: () => Promise.resolve(currentUser.id),
+  authenticateWithSession: () => Promise.resolve({ userId: currentUser.id, sessionId: "test-session" }),
 }));
 
 const { conversationRoutes } = await import("../conversations.ts");

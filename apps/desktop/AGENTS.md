@@ -23,7 +23,8 @@ The Electron app and its supervisor (`src/supervisor/`), which runs an embedded 
 
 ## The local executor
 
-- Folder paths reach the executor only from the native dialog. Nothing but `supervisor/executor-store.js` writes `<dataDir>/executor-roots.json` (0600).
+- Folder paths reach the executor only from the native dialog, or as `~/<productName>` from `ensureDefaultFolder`, seeded once (a removed default stays removed). Nothing but `supervisor/executor-store.js` writes `<dataDir>/executor-roots.json` (0600), and every write keeps its other keys.
+- `loxaic:executor.setNewAgentsHere` takes a boolean and nothing else; the folder a new agent uses is the main process's own.
 - `LOXAIC_E2E_PICK_DIR` stands in for the dialog under test; read it only from the app's own env, with a loud one-time warning.
 - Pass the executor's session token only on stdin, first line — never env, argv, disk or logs. `supervisor/executor.js` builds the child env from scratch, plus the fixed Windows names in `WINDOWS_ENV_NAMES` (never a token or credential); `executor.test.js` checks the token is absent.
 - Change "Run models on this device" only through `setRunModels` in `main.js` (`withRunModels`); a request relayed by the executor goes through it with `remote: true`, which acts only when `remoteRunModelsAllowed`.
