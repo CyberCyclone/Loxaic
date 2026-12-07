@@ -31,9 +31,12 @@ import {
   type CreateResult,
   type ExecCallResult,
   type FileTreeResult,
+  type ReadLinesResult,
+  type SearchResult,
 } from "../executor/protocol.ts";
+import { isDrivePath, toWirePath } from "../executor/paths.ts";
 import { CONTAINER_ROOT, CONTAINER_WORKDIR } from "./container-engine.ts";
-import type { CreateSandboxConfig, SandboxHandle, SandboxProvider, TerminalSession } from "./provider.ts";
+import type { CreateSandboxConfig, SandboxFiles, SandboxHandle, SandboxProvider, TerminalSession } from "./provider.ts";
 
 export function encodeExecutorRef(executorId: string, ref: string): string {
   return `${executorId}:${ref}`;
@@ -58,7 +61,10 @@ function isOnline(executorId: string): boolean {
  */
 function layoutOf(ref: string): { root: string; workdir: string } {
   if (isContainerRef(ref)) return { root: CONTAINER_ROOT, workdir: CONTAINER_WORKDIR };
-  return { root: ref, workdir: ref };
+  // A Windows machine's folder on the wire form (`C:/…`), whatever an older
+  // executor stored it as: resolvePath roots its checks on this.
+  const dir = isDrivePath(ref) ? toWirePath(ref, "win32") : ref;
+  return { root: dir, workdir: dir };
 }
 
 /** Whether a shell on this ref will be a real terminal. Derived rather than
@@ -75,9 +81,20 @@ function makeHandle(executorId: string, ref: string): SandboxHandle {
   const call = <T>(method: Parameters<typeof callExecutor>[1], params: object, timeoutMs?: number) =>
     callExecutor<T>(executorId, method, { ref, ...params }, timeoutMs === undefined ? {} : { timeoutMs });
 
+  // Asked on each use, not fixed at attach: the machine may reconnect as a
+  // newer executor. Never for a container, whose files are inside it.
+  const files: SandboxFiles = {
+    readLines: (filePath, offset, limit) => call<ReadLinesResult>("readLines", { path: filePath, offset, limit }),
+    grep: (pattern, searchPath) => call<SearchResult>("grep", { pattern, ...(searchPath === undefined ? {} : { path: searchPath }) }, 35_000),
+    glob: (pattern, searchPath) => call<SearchResult>("glob", { pattern, ...(searchPath === undefined ? {} : { path: searchPath }) }, 35_000),
+  };
+
   return {
     provider: "executor",
     ref: encodeExecutorRef(executorId, ref),
+    get files() {
+      return !isContainerRef(ref) && getExecutor(executorId)?.capabilities.files === true ? files : undefined;
+    },
     root: layout.root,
     workdir: layout.workdir,
 

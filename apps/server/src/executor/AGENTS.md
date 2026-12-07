@@ -27,6 +27,14 @@ The local executor: `main.ts` is a second tsup entry (`dist/executor.js`) that t
 - Network is on for local containers, deliberately: the user already chose to run commands on their own machine.
 - A container-isolated workspace bind-mounts only the chosen folder (at `/home/loxaic/repo`); never mount anything else from the host.
 
+## Windows
+
+- Every path on the wire from a Windows machine is `C:/…` (`paths.ts` `toWirePath`): refs, roots, attach and fileTree answers; either separator is accepted coming in.
+- `bash`/`sh` run only as the Git Bash `findShell` found (`usrinash.exe`), never anything under `%SystemRoot%` (the WSL launcher) or `WindowsApps`; with none, refuse with `NO_SHELL_MESSAGE` and announce `shell: false`.
+- On Windows spawn with `windowsHide` and no `detached`, and end a command with `taskkill /T /F` (`killTree`): there are no process groups.
+- Merge environments with `mergeEnv`: `Path` and `PATH` are one variable there.
+- `readLines`/`grep`/`glob` (`files.ts`) run on a resolved path, never follow a symlink, and are offered only for direct refs and only to a server told `files: true`.
+
 ## Terminals (terminal.ts)
 
 - Terminals stream over the executor's existing socket keyed by `terminalId`; opening requires an approved directory re-checked at open time, and at most `MAX_TERMINALS` (8) are open.

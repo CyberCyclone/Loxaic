@@ -21,6 +21,7 @@ import { loadWorkspace } from "../agent/workspace.ts";
 import { getSandboxMode } from "../sandbox/provider.ts";
 import { getSandboxSettings } from "../settings.ts";
 import { CONTAINER_WORKDIR } from "../sandbox/container-engine.ts";
+import { isDrivePath } from "../executor/paths.ts";
 
 export interface Isolation {
   isolated: boolean;
@@ -63,6 +64,15 @@ export async function isolationFor(conversationId: string): Promise<Isolation> {
 export function isSensitiveWrite(path: string, roots: readonly string[]): boolean {
   const segments = path.split("/");
   if (path.startsWith("~") || segments.includes("..") || segments.includes(".git")) return true;
+  // A Windows machine's paths are drive paths (`C:/…`, executor/paths.ts),
+  // compared without regard to case, as its filesystem does.
+  if (isDrivePath(path)) {
+    const p = path.toLowerCase();
+    return !roots.some((root) => {
+      const r = root.replace(/\/+$/, "").toLowerCase();
+      return p === r || p.startsWith(`${r}/`);
+    });
+  }
   if (!path.startsWith("/")) return false;
   return !roots.some((root) => path === root || path.startsWith(`${root.replace(/\/+$/, "")}/`));
 }

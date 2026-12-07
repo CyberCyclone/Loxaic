@@ -11,10 +11,11 @@
  * and shows the run failing *with a reason*, not hanging.
  */
 import { browser } from '@wdio/globals';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { E2E_PICK_DIR } from '../../../scripts/electron-env.ts';
-import { provisionUser, uniqueCreds } from '../../helpers/auth.ts';
+import { BASE_URL } from '../../../scripts/standup.ts';
+import { apiToken, provisionUser, uniqueCreds } from '../../helpers/auth.ts';
 import { shot } from '../../helpers/screenshot.ts';
 import { tap, typeInto, waitForTextIn, waitForVisible } from '../../helpers/selectors.ts';
 import {
@@ -60,6 +61,21 @@ async function waitForExecutor(state: (s: ExecutorState) => boolean, timeoutMs =
   }
 }
 
+/** What each of a conversation's tool calls answered, by tool, in order. */
+async function toolOutputs(creds: { email: string; password: string }, conversationId: string): Promise<{ tool: string; output: string }[]> {
+  const res = await fetch(`${BASE_URL}/v1/conversations/${conversationId}/messages`, {
+    headers: { authorization: `Bearer ${await apiToken(creds)}` },
+  });
+  const body = (await res.json()) as {
+    messages: { content: { kind: string; call_id?: string; tool?: string; output?: string }[] }[];
+  };
+  const blocks = body.messages.flatMap((m) => m.content);
+  const toolOf = new Map(blocks.filter((b) => b.kind === 'tool_call').map((b) => [b.call_id, b.tool ?? '']));
+  return blocks
+    .filter((b) => b.kind === 'tool_result')
+    .map((b) => ({ tool: toolOf.get(b.call_id) ?? '', output: b.output ?? '' }));
+}
+
 describe('electron local workspace', () => {
   const creds = uniqueCreds();
 
@@ -102,6 +118,32 @@ describe('electron local workspace', () => {
     await tap('agent.inspector.toggle');
     await waitForTextIn('agent.inspector.workspace.kind', E2E_PICK_DIR);
     await shot('local-dir-written');
+  });
+
+  it('reads and searches the folder with the machine’s own tools, not awk or rg', async function () {
+    this.timeout(3 * 60_000);
+    // What rg would find and the machine's own search must not: a dependency.
+    mkdirSync(path.join(E2E_PICK_DIR, 'src'), { recursive: true });
+    mkdirSync(path.join(E2E_PICK_DIR, 'node_modules', 'dep'), { recursive: true });
+    writeFileSync(path.join(E2E_PICK_DIR, 'src', 'todo.ts'), ['const x = 1; // TODO here', ''].join('\r\n'));
+    writeFileSync(path.join(E2E_PICK_DIR, 'node_modules', 'dep', 'x.txt'), ['TODO in a dependency', ''].join('\n'));
+    const [conversation] = await listConversations(creds);
+
+    // Read-only tools ask nothing in manual mode.
+    for (const prompt of ['search for TODO', 'list files', 'read notes.txt']) {
+      await sendMessage(prompt);
+      await waitForRunDone(creds, conversation.id);
+    }
+    const outputs = await toolOutputs(creds, conversation.id);
+    const grep = outputs.filter((o) => o.tool === 'grep').at(-1)?.output ?? '';
+    const glob = outputs.filter((o) => o.tool === 'glob').at(-1)?.output ?? '';
+    const read = outputs.filter((o) => o.tool === 'fs_read').at(-1)?.output ?? '';
+    expect(grep).toContain('todo.ts:1:const x = 1; // TODO here');
+    expect(grep).not.toContain('node_modules');
+    expect(glob).toContain('todo.ts');
+    expect(glob).not.toContain('node_modules');
+    expect(read).toBe(['1', 'written by the mock agent'].join('\t') + '\n');
+    await shot('local-dir-searched');
   });
 
   it('opens a terminal in that folder, on this machine', async function () {

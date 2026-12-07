@@ -98,7 +98,14 @@ function validateHello(raw: ExecutorToServer): HelloMessage | null {
     executorId: raw.executorId,
     name,
     platform: raw.platform,
-    capabilities: { direct: caps.direct, container: caps.container },
+    // The newer flags are optional: an older executor still connects, and
+    // absent reads as "unknown" (shell: yes; files: read with awk and rg).
+    capabilities: {
+      direct: caps.direct,
+      container: caps.container,
+      ...(typeof caps.shell === "boolean" ? { shell: caps.shell } : {}),
+      ...(typeof caps.files === "boolean" ? { files: caps.files } : {}),
+    },
     roots,
     ...(node ? { node } : {}),
   };
