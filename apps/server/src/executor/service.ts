@@ -304,7 +304,7 @@ export function createExecutorService(opts: ExecutorServiceOptions): ExecutorSer
           const file = await resolveInside(ref, requireString(obj as unknown as Record<string, unknown>, "path", method));
           const offset = Number.isInteger(obj.offset) && obj.offset > 0 ? obj.offset : 1;
           const limit = Number.isInteger(obj.limit) && obj.limit > 0 ? obj.limit : 2000;
-          return readLines(file, offset, limit);
+          return readLines(file, offset, limit, signal ? { signal } : {});
         }
 
         case "grep":
@@ -314,7 +314,8 @@ export function createExecutorService(opts: ExecutorServiceOptions): ExecutorSer
           const obj = params as SearchParams;
           const pattern = requireString(obj as unknown as Record<string, unknown>, "pattern", method);
           const target = obj.path === undefined ? ref : await resolveInside(ref, obj.path);
-          return method === "grep" ? grepFiles(target, pattern) : globFiles(target, pattern);
+          const opts = signal ? { signal } : {};
+          return method === "grep" ? grepFiles(target, pattern, opts) : globFiles(target, pattern, opts);
         }
 
         case "isRunning":
