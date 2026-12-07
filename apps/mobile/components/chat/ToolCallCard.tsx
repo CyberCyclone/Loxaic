@@ -24,7 +24,8 @@ import { Text } from '@/components/ui/text';
 import { Pressable } from '@/components/ui/pressable';
 import { Icon } from '@/components/ui/icon';
 import type { ToolCall } from '@/lib/types';
-import { permissionBadge } from '@/lib/permissionBar';
+import { permissionBadge, riskView } from '@/lib/permissionBar';
+import { RiskBadge } from '@/components/agent/RiskBadge';
 import { useSession } from '@/lib/session';
 import { ImageViewer } from '@/components/viewer/ImageViewer';
 import { CARD_VALUE_MAX_HEIGHT, ToolCallDetails } from '@/components/chat/ToolCallDetails';
@@ -160,13 +161,19 @@ export function ToolCallCard({ tool }: { tool: ToolCall }) {
         </HStack>
       </Pressable>
       {permissionBadge(tool.permission) ? (
-        <Text
-          testID={tool.callId ? `chat.toolCall.permission.${tool.callId}` : undefined}
-          size="2xs"
-          className="px-3 pb-2 text-muted-foreground"
-        >
-          {permissionBadge(tool.permission)}
-        </Text>
+        <HStack space="xs" className="items-center px-3 pb-2">
+          <RiskBadge
+            risk={riskView(tool.permission?.risk)}
+            testID={tool.callId ? `chat.toolCall.risk.${tool.callId}` : undefined}
+          />
+          <Text
+            testID={tool.callId ? `chat.toolCall.permission.${tool.callId}` : undefined}
+            size="2xs"
+            className="min-w-0 shrink text-muted-foreground"
+          >
+            {permissionBadge(tool.permission)}
+          </Text>
+        </HStack>
       ) : null}
       {/* A sandbox refused for a full allocation (#254), or at its process
           limit, is the person's to fix, not the model's: the way out shows

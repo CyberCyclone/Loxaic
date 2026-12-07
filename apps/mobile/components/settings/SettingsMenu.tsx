@@ -62,7 +62,7 @@ const THEMES: ThemePreference[] = ['light', 'dark', 'system'];
 const PAGE_ROW: Record<SettingsPage, { icon: LucideIcon; subtitle: string; nav?: string }> = {
   account: { icon: UserRound, subtitle: 'Your name, email and password' },
   defaults: { icon: MessageSquarePlus, subtitle: 'The thinking level a chat starts at, and what Accept runs a plan in' },
-  checkins: { icon: Hourglass, subtitle: 'How long an approval waits for you, and how long runs are reviewed' },
+  checkins: { icon: Hourglass, subtitle: 'How long a routine waits when nobody is there, and how long runs are reviewed' },
   location: { icon: MapPin, subtitle: 'Whether the assistant may ask where you are' },
   permissions: { icon: ShieldCheck, subtitle: 'Which commands the agent may run without asking' },
   mcp: { icon: Plug, subtitle: 'Connect external tools for the agent' },

@@ -71,6 +71,9 @@ export interface SubagentParent {
   thinkingLevel?: ThinkingLevel;
   /** The parent turn's checkpoint, which the child's file edits go under. */
   checkpointTurn?: CheckpointTurn;
+  /** The parent is a routine's scheduled run: nobody is there to answer the
+   * child's approvals or location requests either. */
+  scheduled?: boolean;
 }
 
 export interface SubagentCall {
@@ -417,6 +420,7 @@ export async function runSubagent(
       nestedInstructions: parent.surface === "agent" && workspace.kind !== "scratch",
       role: { kind: "subagent", parentConvId: parent.convId },
       ...(parent.checkpointTurn ? { checkpointTurn: parent.checkpointTurn } : {}),
+      ...(parent.scheduled ? { scheduled: true } : {}),
       abort,
       producer: childProducer,
     });

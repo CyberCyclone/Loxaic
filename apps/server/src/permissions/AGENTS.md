@@ -34,5 +34,8 @@ Per-command `bash` permissions (`bash/`), command rules, isolation, and the mode
 
 ## Permission check (`check.ts`)
 
-- Only an exact `VERDICT: ALLOW` in the reply text allows; the last `VERDICT:` line wins and reasoning is never read. A refusal, tool call, missing verdict, timeout or error asks the person, with `check` on the approval saying why. A stop records the call as stopped.
+- The check is context-free: one message from `permissionCheckPrompt` holding the policy, environment facts (`isolationFor`'s `where`, roots) and the action inside a per-check nonce fence. Never add conversation text, tool results, the user's message or the run's purpose to it, and never send it `tools` or a `conversationId`.
+- Only an exact `VERDICT: ALLOW` in the reply text allows; the last `VERDICT:` line wins and reasoning is never read. `RISK: HIGH` asks whatever the verdict; an unreadable risk is absent, never low. A refusal, tool call, missing verdict, timeout or error asks the person, with `check` on the approval saying why. A stop records the call as stopped.
+- Pass the check's `effect` and `risk` on both `check` (asked) and `permission` (allowed).
+- In auto mode, `web_fetch` is checked whatever the isolation, unless `toolset.trusted()` (the person's allowlist or "Allow always").
 - It runs under the run's slot; its usage row has `purpose = 'permission_check'` and no `message_id`.

@@ -36,6 +36,13 @@ export interface Toolset {
    * own user asked for it — see `runOneToolCall` in the engine.
    */
   grantTrust(tool: ResolvedTool): Promise<void>;
+  /**
+   * Whether the person has put this builtin on their tool allowlist, or
+   * granted it "Allow always" in this run: standing trust, which also skips
+   * auto mode's permission check on a tool that otherwise never asks
+   * (`web_fetch`). Never true for an MCP tool or `bash`.
+   */
+  trusted(tool: ResolvedTool): boolean;
 }
 
 // MCP servers ship arbitrary JSON Schema; strict mode would reject harmless
@@ -87,7 +94,8 @@ export async function buildToolset(
     location?: boolean;
   },
 ): Promise<Toolset> {
-  const allowlist = opts.allowlist ?? (await builtinAllowlist(userId));
+  // A copy: `grantTrust` adds to it for the rest of this run.
+  const allowlist = new Set(opts.allowlist ?? (await builtinAllowlist(userId)));
   // An allowlisted `bash` (from before command rules) is ignored: whether a
   // command asks is decided per command (permissions/bash/policy.ts).
   const resolved = resolveBuiltinTools(opts.mode, {
@@ -126,7 +134,11 @@ export async function buildToolset(
     requiresApproval: toolsetRequiresApproval,
     systemPromptAddendum: addendum === "" ? null : addendum,
     dispatchMcp: (tool, args) => dispatchMcpTool(userId, tool, args, mcpEntries),
-    grantTrust: (tool) => grantTrust(userId, tool, mcpEntries),
+    grantTrust: (tool) => {
+      if (tool.source.kind === "builtin" && isAllowlistableTool(tool.name)) allowlist.add(tool.name);
+      return grantTrust(userId, tool, mcpEntries);
+    },
+    trusted: (tool) => tool.source.kind === "builtin" && isAllowlistableTool(tool.name) && allowlist.has(tool.name),
   };
 }
 

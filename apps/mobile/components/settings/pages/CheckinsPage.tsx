@@ -55,15 +55,16 @@ export function CheckinsPage() {
     return (
       <VStack space="lg" className="p-4">
         <Text size="xs" className="text-muted-foreground">
-          The agent stops to ask before it runs a tool that needs your approval, and a progress review
-          keeps a long run from going nowhere without asking you anything. These settings decide how
-          long an approval waits for you, and how often a run is reviewed.
+          The agent stops to ask before it runs a tool that needs your approval, and waits until you
+          answer or stop it. A progress review keeps a long run from going nowhere without asking you
+          anything. These settings decide how long a routine waits when nobody is there, and how often a
+          run is reviewed.
         </Text>
 
         {prefs.approvalTimeoutMs !== undefined && (
           <WaitTimeout
-            label="Wait for a tool approval"
-            help="How long a request to run a tool waits for you. If nobody answers, that call does not run and the agent is told nobody answered — not that you refused."
+            label="Wait when nobody is there"
+            help="How long a routine's scheduled run waits for a tool approval, and how long any run waits for your device's location. If nobody answers, the call does not run and the agent is told nobody answered — not that you refused. A run you started waits for your approval until you answer."
             value={prefs.approvalTimeoutMs}
             serverDefaultMs={prefs.serverDefaults?.approvalTimeoutMs}
             onChoose={(v) => { save({ approvalTimeoutMs: v }); }}

@@ -621,6 +621,30 @@
     "finalText": "[Mock] Made the slow note."
   },
   {
+    "match": "make a classifier-high note",
+    "steps": [
+      {
+        "tool": "bash",
+        "args": {
+          "command": "touch classifier-high-note.txt"
+        }
+      }
+    ],
+    "finalText": "[Mock] Made the high-risk note."
+  },
+  {
+    "match": "fetch a classifier-ask page",
+    "steps": [
+      {
+        "tool": "web_fetch",
+        "args": {
+          "url": "http://127.0.0.1:1/classifier-ask?token=e2e"
+        }
+      }
+    ],
+    "finalText": "[Mock] Fetched the asked-about page."
+  },
+  {
     "match": "egress drill: push the branch",
     "steps": [
       {

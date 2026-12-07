@@ -1,6 +1,7 @@
 import { Text } from '@/components/ui/text';
 import { DeadlineCountdown } from '@/components/chat/DeadlineCountdown';
 import { DisconnectedNote } from '@/components/shell/DisconnectedNote';
+import { RiskBadge } from '@/components/agent/RiskBadge';
 import type { PermissionBarView } from '@/lib/permissionBar';
 import type { WaitDeadline } from '@/lib/pendingWaits';
 import { clampLines } from '@/lib/truncate';
@@ -74,6 +75,12 @@ export function ApprovalNotes({
       {view.modeNote ? (
         <Text testID={`${testIDBase}.mode`} size="2xs" className="text-muted-foreground">
           {view.modeNote}
+        </Text>
+      ) : null}
+      <RiskBadge risk={view.risk} testID={`${testIDBase}.risk`} />
+      {view.effectNote ? (
+        <Text testID={`${testIDBase}.effectNote`} size="2xs" className="text-foreground">
+          {view.effectNote}
         </Text>
       ) : null}
       {view.checkNote ? (

@@ -650,7 +650,8 @@ describe("sub-agents", () => {
     const [child] = await childrenOf(convId);
     const info = child.subagent as SubAgentInfo;
     expect(approval).toMatchObject({ stream_id: info.streamId, tool: "fs_write" });
-    expect(approval?.expires_at).toBeGreaterThan(Date.now());
+    // A child of a run a person started waits for them, like the run's own.
+    expect(approval).not.toHaveProperty("expires_at");
     expect((await snapshotOf(streamId)).subagents?.[0].state).toBe("awaiting_approval");
     // The parent itself is not waiting on anyone.
     expect((await snapshotOf(streamId)).pending_approval).toBeUndefined();

@@ -22,6 +22,8 @@ import { destroyConversationSandboxes } from "../../../agent/sandbox-manager.ts"
  *   1. `waitForApproval` settled on approve/deny or the five-minute
  *      APPROVAL_TIMEOUT_MS and nothing else, so a stop at a permission prompt
  *      — manual mode, the default — parked the run for up to five minutes.
+ *      (An attended run's approval now has no timeout at all, so the stop is
+ *      the only thing that ends it.)
  *   2. The per-call loop never re-checked abort, so a stop during a batch of
  *      tool calls still ran every remaining one. A real session issued five
  *      in a single message and took 6m39s over them.
