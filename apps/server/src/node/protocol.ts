@@ -46,10 +46,15 @@ export const NODE_CLOSE = {
 export const NODE_PING_MS_DEFAULT = 15_000;
 export const NODE_MISSED_PINGS = 2;
 
+/** The longest ping interval either end uses: past this, a dead socket would
+ * go unnoticed for most of an hour. The host caps its own interval here too,
+ * so its welcome never names one the node would not honour. */
+export const NODE_PING_MS_MAX = 5 * 60_000;
+
 /** Read at call time so a test can shorten the heartbeat. */
 export function nodePingMs(): number {
   const raw = Number(process.env.NODE_PING_MS);
-  return Number.isFinite(raw) && raw >= 100 ? raw : NODE_PING_MS_DEFAULT;
+  return Number.isFinite(raw) && raw >= 100 ? Math.min(raw, NODE_PING_MS_MAX) : NODE_PING_MS_DEFAULT;
 }
 
 /**

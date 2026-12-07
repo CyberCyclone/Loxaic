@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { createServer, type AddressInfo, type Server, type Socket } from "node:net";
 import { WebSocketServer } from "ws";
 import { startTunnel, welcomePingMs } from "../tunnel-client.ts";
-import { NODE_CLOSE, NODE_STDOUT, nodeSilenceLimitMs } from "../protocol.ts";
+import { NODE_CLOSE, NODE_PING_MS_DEFAULT, NODE_STDOUT, nodePingMs, nodeSilenceLimitMs } from "../protocol.ts";
 import type { NodeService } from "../service.ts";
 
 /**
@@ -95,8 +95,10 @@ async function deadPathHost(pingMs: number): Promise<{ url: string; connections:
 let stdout: string[] = [];
 
 function tunnel(url: string, onFatal: (code: number) => void) {
-  stdout = [];
-  vi.spyOn(console, "log").mockImplementation((line: unknown) => { stdout.push(String(line)); });
+  // Each tunnel writes to its own list: a stopped tunnel's socket reports its
+  // close after the test that started it has ended, into that test's list.
+  const lines: string[] = [];
+  stdout = lines;
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   const t = startTunnel({
     apiUrl: url,
@@ -106,6 +108,7 @@ function tunnel(url: string, onFatal: (code: number) => void) {
     offer: () => Promise.resolve({ models: [], slots: 1 }),
     service: {} as NodeService,
     onFatal,
+    log: (line) => { lines.push(line); },
   });
   tunnels.push(t);
 }
@@ -173,6 +176,18 @@ describe("the node's tunnel", () => {
     expect(stdout).not.toContain(NODE_STDOUT.disconnected);
   });
 
+  it("waits on an older host, whose welcome names no interval, as long as the default allows, not its own shorter one", async () => {
+    // This build would give up after 300 ms; the older host's welcome has no
+    // pingMs and it pings every 400. The default's limit is 45 s.
+    process.env.NODE_PING_MS = "100";
+    const host = await quietHost({}, 400);
+    tunnel(host.url, vi.fn());
+    await vi.waitFor(() => { expect(stdout).toContain(NODE_STDOUT.connected); });
+    await new Promise((r) => setTimeout(r, 2_000));
+    expect(host.connections()).toBe(1);
+    expect(stdout).not.toContain(NODE_STDOUT.disconnected);
+  });
+
   it("drops a dead path at once, without waiting on a close nobody will answer", async () => {
     delete process.env.NODE_PING_MS;
     const host = await deadPathHost(100);
@@ -196,6 +211,20 @@ describe("how long a node waits on a quiet host", () => {
   it("is one ping longer than the host waits for pongs", () => {
     // The host drops a node after two missed pings, at 45 s by default.
     expect(nodeSilenceLimitMs(15_000)).toBe(45_000);
+  });
+});
+
+describe("the host's own ping interval", () => {
+  it.each([
+    ["unset", undefined, NODE_PING_MS_DEFAULT],
+    ["set shorter, for a test", "2000", 2_000],
+    ["set past five minutes, which is capped as the node caps a welcome", "1200000", 300_000],
+  ])("when %s", (_label, env, expected) => {
+    if (env === undefined) delete process.env.NODE_PING_MS;
+    else process.env.NODE_PING_MS = env;
+    expect(nodePingMs()).toBe(expected);
+    // Never more than a node would take from the welcome.
+    expect(welcomePingMs(nodePingMs())).toBe(nodePingMs());
   });
 });
 

@@ -18,6 +18,8 @@ import WebSocket from "ws";
 import {
   NODE_CLOSE,
   NODE_MAX_FRAME_BYTES,
+  NODE_PING_MS_DEFAULT,
+  NODE_PING_MS_MAX,
   NODE_PROTOCOL_VERSION,
   NODE_STDOUT,
   nodePingMs,
@@ -30,14 +32,10 @@ import { toNodeFailure, type NodeService } from "./service.ts";
 const RECONNECT_BASE_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
 
-/** The most a host's welcome may set the ping interval to: past this, a
- * dead socket would go unnoticed for most of an hour. */
-const MAX_HOST_PING_MS = 5 * 60_000;
-
 /** The host's ping interval from its welcome, or null when it gave none
  * usable (an older host, which pings every `NODE_PING_MS_DEFAULT`). */
 export function welcomePingMs(raw: unknown): number | null {
-  return typeof raw === "number" && Number.isFinite(raw) && raw >= 100 ? Math.min(raw, MAX_HOST_PING_MS) : null;
+  return typeof raw === "number" && Number.isFinite(raw) && raw >= 100 ? Math.min(raw, NODE_PING_MS_MAX) : null;
 }
 
 function modelsPollMs(): number {
@@ -59,6 +57,9 @@ export interface TunnelOptions {
   service: NodeService;
   /** Called once when the process should end (refused session or version). */
   onFatal: (code: number) => void;
+  /** Where the status lines for the desktop go: stdout, unless a test gives
+   * each tunnel its own, so a stopped one's last line cannot reach the next. */
+  log?: (line: string) => void;
 }
 
 function frameText(data: WebSocket.RawData): string {
@@ -75,6 +76,7 @@ export function startTunnel(opts: TunnelOptions): { stop(): void } {
   let pollTimer: NodeJS.Timeout | null = null;
   let lastOffer = "";
   const inFlight = new Map<string, AbortController>();
+  const log = opts.log ?? ((line: string) => { console.log(line); });
 
   const send = (message: NodeToHost) => {
     if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
@@ -155,16 +157,18 @@ export function startTunnel(opts: TunnelOptions): { stop(): void } {
       const msg = raw as HostToNode;
       if (msg.type === "welcome") {
         attempt = 0;
-        pingMs = welcomePingMs(msg.pingMs) ?? pingMs;
+        // An older host pings at the default, whatever this process's own
+        // environment says.
+        pingMs = welcomePingMs(msg.pingMs) ?? NODE_PING_MS_DEFAULT;
         heard();
-        console.log(NODE_STDOUT.connected);
-        console.log(`${NODE_STDOUT.disabled} ${msg.disabled ? "on" : "off"}`);
+        log(NODE_STDOUT.connected);
+        log(`${NODE_STDOUT.disabled} ${msg.disabled ? "on" : "off"}`);
         if (pollTimer) clearInterval(pollTimer);
         pollTimer = setInterval(poll, modelsPollMs());
         return;
       }
       if (msg.type === "status") {
-        console.log(`${NODE_STDOUT.disabled} ${msg.disabled ? "on" : "off"}`);
+        log(`${NODE_STDOUT.disabled} ${msg.disabled ? "on" : "off"}`);
         return;
       }
       if (msg.type === "ping") {
@@ -202,16 +206,16 @@ export function startTunnel(opts: TunnelOptions): { stop(): void } {
       pollTimer = null;
       for (const controller of inFlight.values()) controller.abort();
       inFlight.clear();
-      console.log(NODE_STDOUT.disconnected);
+      log(NODE_STDOUT.disconnected);
       if (stopped) return;
       if (code === NODE_CLOSE.unauthorized) {
-        console.log(NODE_STDOUT.unauthorized);
+        log(NODE_STDOUT.unauthorized);
         stopped = true;
         opts.onFatal(code);
         return;
       }
       if (code === NODE_CLOSE.version || code === NODE_CLOSE.replaced || code === NODE_CLOSE.limit) {
-        console.log(`${NODE_STDOUT.refused} ${reason.toString("utf8")}`);
+        log(`${NODE_STDOUT.refused} ${reason.toString("utf8")}`);
         stopped = true;
         opts.onFatal(code);
         return;
