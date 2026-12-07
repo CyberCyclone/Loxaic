@@ -87,6 +87,8 @@ export type SettingsRow =
 
 export interface SettingsRowsInput {
   isAdmin: boolean;
+  /** Running in the desktop app, whether or not its mode is known yet. */
+  isDesktop: boolean;
   /** The desktop's instance mode; null off the desktop or while unknown. */
   desktopMode: 'solo' | 'host' | 'client' | null;
   /** This desktop can run models for the server it is connected to. */
@@ -98,8 +100,6 @@ export interface SettingsRowsInput {
 const page = (p: SettingsPage): SettingsRow => ({ kind: 'page', page: p });
 
 export function settingsRows(input: SettingsRowsInput): Record<SettingsScope, SettingsRow[]> {
-  const desktop = input.desktopMode !== null;
-
   const account: SettingsRow[] = [
     page('account'),
     page('defaults'),
@@ -114,7 +114,14 @@ export function settingsRows(input: SettingsRowsInput): Record<SettingsScope, Se
     ...(input.images.personal ? [page('myImages')] : []),
   ];
 
-  // Everything here changes the server for every user of it, so only an
+  // A desktop that runs the server: how everyone reaches it. It is this
+  // machine's own config, not an admin route, so whoever sits at the machine
+  // gets it, admin or not, and also while the server is down and the account
+  // unknown: it is how a setting that stopped the server gets repaired.
+  const thisServer: SettingsRow[] =
+    input.desktopMode === 'solo' || input.desktopMode === 'host' ? [{ kind: 'thisServer' }] : [];
+
+  // Everything else here changes the server for every user of it, so only an
   // admin gets a row that can. The sandbox page stays for everyone: it is
   // where someone finds out what their agents may do, read-only.
   const host: SettingsRow[] = input.isAdmin
@@ -125,20 +132,21 @@ export function settingsRows(input: SettingsRowsInput): Record<SettingsScope, Se
         page('sandbox'),
         ...(input.images.shared ? [page('containerImages')] : []),
         page('allDevices'),
-        // A desktop that runs the server: how everyone reaches it.
-        ...(input.desktopMode === 'solo' || input.desktopMode === 'host' ? [{ kind: 'thisServer' } as const] : []),
+        ...thisServer,
       ]
-    : [{ kind: 'hostSummary' }, page('sandbox')];
+    : [{ kind: 'hostSummary' }, page('sandbox'), ...thisServer];
 
   const device: SettingsRow[] = [
     { kind: 'appearance' },
     { kind: 'serverAddress' },
     ...(input.desktopMode === 'client' ? [{ kind: 'connection' } as const] : []),
-    ...(desktop ? [{ kind: 'newAgentsHere' } as const] : []),
+    ...(input.isDesktop ? [{ kind: 'newAgentsHere' } as const] : []),
     ...(input.runModelsAvailable ? [{ kind: 'runModels' } as const] : []),
     { kind: 'updates' },
     { kind: 'changelog' },
-    ...(desktop ? [{ kind: 'detach' } as const] : []),
+    // Leaving the host is a local action: offered whenever this is the
+    // desktop app, even before its mode is known or with the stack broken.
+    ...(input.isDesktop ? [{ kind: 'detach' } as const] : []),
   ];
 
   return { account, host, device };

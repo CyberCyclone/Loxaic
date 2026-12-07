@@ -45,6 +45,13 @@ describe('server settings', () => {
     await waitForFreshText('inference.permissionCheck.timeoutSummary', 'longer than 30 s');
     await tap('inference.permissionCheck.runModel');
     await waitForFreshText('inference.permissionCheck.model', 'Another model…');
+    // The picker it opens offers no way to Settings: from inside the panel
+    // that reset it to the menu and lost this page.
+    await tap('inference.permissionCheck.pick');
+    await waitForVisible('models.search');
+    await expectNeverPresent(['models.settings']);
+    await tap(`models.row.${CHECK_MODEL}`);
+    await waitForFreshText('inference.permissionCheck.model', CHECK_MODEL);
   });
 
   it('no longer lists them under Agent Sandbox', async () => {

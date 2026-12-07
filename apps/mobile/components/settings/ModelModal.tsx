@@ -37,7 +37,8 @@ interface ModelModalProps {
   onSelect: (modelId: string) => void;
   /** Model references this user last sent with, newest first. */
   recentModels: string[];
-  onOpenSettings: () => void;
+  /** The gear that opens Settings; left out where the picker is already in Settings. */
+  onOpenSettings?: () => void;
 }
 
 /**
@@ -283,18 +284,22 @@ export function ModelModal({
         </ModalBody>
         {/* The thinking level lives in the composer's + menu, beside the other
             per-message choices: here it took the footer's whole width. */}
-        <ModalFooter className="justify-end border-t border-border">
-          <Pressable
-            testID="models.settings"
-            onPress={() => {
-              onClose();
-              onOpenSettings();
-            }}
-            className="rounded-sm p-1.5 web:hover:bg-muted/50"
-          >
-            <Icon as={SettingsIcon} size="sm" className="text-muted-foreground" />
-          </Pressable>
-        </ModalFooter>
+        {/* Not inside Settings: opening Settings there would reset it to the
+            menu and lose the page the picker was opened from. */}
+        {onOpenSettings && (
+          <ModalFooter className="justify-end border-t border-border">
+            <Pressable
+              testID="models.settings"
+              onPress={() => {
+                onClose();
+                onOpenSettings();
+              }}
+              className="rounded-sm p-1.5 web:hover:bg-muted/50"
+            >
+              <Icon as={SettingsIcon} size="sm" className="text-muted-foreground" />
+            </Pressable>
+          </ModalFooter>
+        )}
       </ModalContent>
     </Modal>
   );

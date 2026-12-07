@@ -8,6 +8,7 @@ import { Heading } from '@/components/ui/heading';
 import { Pressable } from '@/components/ui/pressable';
 import { SettingsPageHeader } from '@/components/settings/SettingsPageHeader';
 import { saveAccountDefaults, useAccountDefaults } from '@/hooks/useAccountDefaults';
+import { retryAccountDefaults } from '@/lib/accountDefaults';
 import { describeRequestError, useServerReachable } from '@/lib/connection';
 
 const ACCEPT_MODES = [
@@ -17,8 +18,8 @@ const ACCEPT_MODES = [
 
 /**
  * Your account → New conversations: what a conversation starts with, the
- * same on every device you sign in on. Each choice saves on tap. Hidden
- * against a server too old to keep them on the account.
+ * same on every device you sign in on. Each choice saves on tap. Against a
+ * server too old to keep them, says this device's own are used instead.
  */
 export function DefaultsPage() {
   const defaults = useAccountDefaults();
@@ -39,9 +40,28 @@ export function DefaultsPage() {
       <SettingsPageHeader page="defaults" />
       <ScrollView testID="defaults.scroll" style={{ flex: 1, minHeight: 0 }}>
         <VStack space="xl" className="w-full max-w-[560px] p-4">
-          {!defaults.known ? (
+          {defaults.source === 'loading' ? (
+            <Text testID="defaults.loading" size="sm" className="text-muted-foreground">
+              Loading your defaults…
+            </Text>
+          ) : defaults.source === 'failed' ? (
+            <VStack space="sm" className="items-start">
+              <Text testID="defaults.failed" size="sm" className="text-muted-foreground">
+                Couldn&apos;t load your defaults.
+              </Text>
+              <Pressable
+                testID="defaults.retry"
+                disabled={!reachable}
+                onPress={retryAccountDefaults}
+                className={`rounded-md bg-muted px-3 py-1.5 ${reachable ? '' : 'opacity-50'}`}
+              >
+                <Text size="sm" className="text-foreground">Try again</Text>
+              </Pressable>
+            </VStack>
+          ) : defaults.source === 'device' ? (
             <Text testID="defaults.unsupported" size="sm" className="text-muted-foreground">
-              This server keeps no defaults for your account yet.
+              This server can&apos;t keep defaults on your account yet, so new conversations here start with this
+              device&apos;s own.
             </Text>
           ) : (
             <>
