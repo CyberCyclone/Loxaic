@@ -56,11 +56,39 @@ describe("renaming your account", () => {
     }
     expect((await db.query.user.findFirst({ where: eq(user.id, userId) }))?.name).toBe("Kept");
   });
+
+  it("says the account is gone, not a server error, when it was deleted meanwhile", async () => {
+    currentUser.id = `test-account-gone-${uuid()}`;
+    try {
+      const res = await rename("Nobody");
+      expect(res.statusCode).toBe(404);
+    } finally {
+      currentUser.id = userId;
+    }
+  });
 });
 
 describe("parseAccountName", () => {
-  it("allows the longest name and any language", () => {
+  it("allows the longest name and any language, emoji sequences included", () => {
     expect(parseAccountName("x".repeat(MAX_ACCOUNT_NAME_CHARS))).toEqual({ name: "x".repeat(MAX_ACCOUNT_NAME_CHARS) });
     expect(parseAccountName("Zoë Ångström 李")).toEqual({ name: "Zoë Ångström 李" });
+    // Joined by U+200D, which a family or flag emoji needs.
+    expect(parseAccountName("Casey \u{1F469}\u200D\u{1F4BB}")).toEqual({ name: "Casey \u{1F469}\u200D\u{1F4BB}" });
+  });
+
+  it("refuses characters that hide or reverse what others see", () => {
+    for (const bad of [
+      "C1\u0085control",
+      "evil\u202Egnp.exe",
+      "isolate\u2066x\u2069",
+      "mark\u200Fright",
+      "zero\u200Bwidth",
+      "word\u2060joiner",
+      "b\uFEFFom",
+      "line\u2028sep",
+      "para\u2029sep",
+    ]) {
+      expect("error" in parseAccountName(bad), JSON.stringify(bad)).toBe(true);
+    }
   });
 });

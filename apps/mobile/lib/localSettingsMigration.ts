@@ -1,12 +1,16 @@
 /**
- * The display name and the defaults for new conversations used to be kept on
- * each device (`loxaic-settings`), so each device had its own. They live on
- * the account now. This decides what one device's old values may still say
- * there, once: never over something the account already has.
+ * The defaults for new conversations used to be kept on each device
+ * (`loxaic-settings`), so each device had its own. They live on the account
+ * now. This decides what one device's old values may still say there, once:
+ * never over something the account already has.
+ *
+ * The old per-device display name is not moved: the key belongs to the
+ * device, not to an account, and a name is what everyone on the server sees,
+ * so it would land on whichever account signed in there first.
  *
  * Pure; `hooks/useAccountDefaults.ts` runs it after the prefs load.
  */
-import type { ThinkingLevel } from '@loxaic/types';
+import { isThinkingLevel, type ThinkingLevel } from '@loxaic/types';
 
 export interface LegacyDeviceSettings {
   name?: unknown;
@@ -14,13 +18,10 @@ export interface LegacyDeviceSettings {
   defaultThinkingLevel?: unknown;
 }
 
-const LEVELS: readonly ThinkingLevel[] = ['None', 'Low', 'Medium', 'High'];
-
+/** Fields for `PATCH /v1/prefs`; empty when there is nothing to say. */
 export interface LocalSettingsPush {
-  /** Fields for `PATCH /v1/prefs`; empty when there is nothing to say. */
-  prefs: { planAcceptMode?: 'manual' | 'auto'; defaultThinkingLevel?: ThinkingLevel };
-  /** A name for `PATCH /v1/account`, or null to leave the account's alone. */
-  name: string | null;
+  planAcceptMode?: 'manual' | 'auto';
+  defaultThinkingLevel?: ThinkingLevel;
 }
 
 /**
@@ -29,32 +30,41 @@ export interface LocalSettingsPush {
  * - A default is pushed only where the account has none (null), and only when
  *   it differs from what an unchosen one means anyway (manual, Medium): a
  *   device that never changed anything has nothing to say.
- * - The name only while the account still has the one sign-up gave it (the
- *   email's local part), so a name chosen since, here or on another device,
- *   is never overwritten by whichever device happens to start first.
- * - An older server that does not know a field (it is absent) gets nothing.
+ * - An older server that does not know a field (it is absent) gets nothing;
+ *   the caller keeps the device's values for it instead.
  */
 export function localSettingsToPush(input: {
   local: LegacyDeviceSettings | null;
   server: { planAcceptMode?: string | null; defaultThinkingLevel?: string | null };
-  account: { name: string; email: string };
 }): LocalSettingsPush {
-  const { local, server, account } = input;
-  const prefs: LocalSettingsPush['prefs'] = {};
-  if (!local) return { prefs, name: null };
+  const { local, server } = input;
+  const prefs: LocalSettingsPush = {};
+  if (!local) return prefs;
 
   if (server.planAcceptMode === null && local.defaultMode === 'auto') prefs.planAcceptMode = 'auto';
   if (
     server.defaultThinkingLevel === null &&
-    typeof local.defaultThinkingLevel === 'string' &&
-    (LEVELS as readonly string[]).includes(local.defaultThinkingLevel) &&
+    isThinkingLevel(local.defaultThinkingLevel) &&
     local.defaultThinkingLevel !== 'Medium'
   ) {
-    prefs.defaultThinkingLevel = local.defaultThinkingLevel as ThinkingLevel;
+    prefs.defaultThinkingLevel = local.defaultThinkingLevel;
   }
+  return prefs;
+}
 
-  const localName = typeof local.name === 'string' ? local.name.trim() : '';
-  const signUpName = account.email.split('@')[0] ?? '';
-  const name = localName && localName !== account.name && account.name === signUpName ? localName : null;
-  return { prefs, name };
+/**
+ * What to do with this device's old settings once the prefs have loaded:
+ * - `keep`: the server is too old to keep the defaults on the account
+ *   (it did not report the fields). Leave them on the device and use them,
+ *   so an upgrade of the server can still move them later.
+ * - `move`: push what the account lacks (possibly nothing), then forget the
+ *   device's copy.
+ */
+export function legacySettingsStep(input: {
+  local: LegacyDeviceSettings;
+  server: { planAcceptMode?: string | null; defaultThinkingLevel?: string | null };
+}): { kind: 'keep' } | { kind: 'move'; push: LocalSettingsPush } {
+  const { server } = input;
+  if (server.planAcceptMode === undefined || server.defaultThinkingLevel === undefined) return { kind: 'keep' };
+  return { kind: 'move', push: localSettingsToPush(input) };
 }

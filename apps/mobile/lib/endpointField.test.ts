@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { endpointFieldValue, endpointInUse, withoutStaleEndpoint } from './endpointField';
+import { endpointFieldValue, endpointInUse } from './endpointField';
 
 describe('endpointFieldValue', () => {
   it('shows an address set from the sign-in screen', () => {
@@ -64,13 +64,3 @@ describe('endpointInUse', () => {
   });
 });
 
-describe('withoutStaleEndpoint', () => {
-  it('drops the endpoint copy older builds saved, and keeps the rest', () => {
-    const stored = { name: 'Casey', defaultMode: 'manual', endpoint: 'https://old-host' };
-    expect(withoutStaleEndpoint(stored)).toEqual({ name: 'Casey', defaultMode: 'manual' });
-  });
-
-  it('leaves settings without one as they are', () => {
-    expect(withoutStaleEndpoint({ name: 'Casey' })).toEqual({ name: 'Casey' });
-  });
-});
