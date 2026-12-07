@@ -25,6 +25,8 @@ export function useRewindRetry(opts: {
   enabled: boolean;
   /** Sends the retry; false when it could not be sent (already said). */
   retry: (restoreFiles: boolean) => boolean;
+  /** Sends a continue of the failed newest reply; false as for `retry`. */
+  continueRun: () => boolean;
   applyLocalRewind: (convId: string, messageId: string, removedIds: string[]) => void;
   /** Puts a rewound message back in the composer. */
   onSeed: (seed: ComposerSeed) => void;
@@ -151,7 +153,15 @@ export function useRewindRetry(opts: {
     setDialog(null);
   }, []);
 
-  const actions: MessageActions | null = useMemo(() => ({ onRewind, onRetry, onEdit }), [onRewind, onRetry, onEdit]);
+  // Nothing to ask: a continue removes nothing and touches no files. It
+  // retires a Retry still waiting on its file question, which would otherwise
+  // be sent when the answer lands and undo the continue chosen after it.
+  const onContinue = useCallback(() => {
+    asked.current += 1;
+    if (optsRef.current.conversationId) optsRef.current.continueRun();
+  }, []);
+
+  const actions: MessageActions | null = useMemo(() => ({ onRewind, onRetry, onContinue, onEdit }), [onRewind, onRetry, onContinue, onEdit]);
 
   return {
     /** For the message list; null when this person cannot act here. */

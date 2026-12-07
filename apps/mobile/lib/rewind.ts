@@ -63,6 +63,19 @@ export function retryIndex(msgs: Message[]): number {
   return -1;
 }
 
+/**
+ * Whether the reply at `retryAt` (`retryIndex`) also offers Continue: it
+ * failed, and it is the newest thing in the thread, as the server requires.
+ * Not a reply that could not fit, which would only fail the same way again
+ * ("Edit message" is offered instead), and not a stopped one: a stop was
+ * someone's choice.
+ */
+export function canContinue(msgs: Message[], retryAt: number): boolean {
+  if (retryAt < 0 || retryAt !== msgs.length - 1) return false;
+  const m = msgs[retryAt];
+  return m.error === true && !isContextFailure(m);
+}
+
 /** A reply that failed because its request could not fit the model's context
  * — refused by Loxaic, or by the backend. Offered "Edit message". */
 export function isContextFailure(msg: Message): boolean {

@@ -230,6 +230,7 @@ export default function RoutineChatScreen() {
     messages: activeConv?.msgs,
     enabled: !showsDisconnected(connection),
     retry: (restoreFiles) => handleRetry(model, { restoreFiles }),
+    continueRun: () => handleRetry(model, { continue: true }),
     applyLocalRewind,
     onSeed: setComposerSeed,
   });

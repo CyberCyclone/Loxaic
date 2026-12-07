@@ -183,25 +183,34 @@ export async function removeAfterForRetry(
   return { id: row.id, lamport: row.lamport, parentId: row.parentId, text: textOf(blocks), attachments: attachmentsOf(blocks), files };
 }
 
-/** The newest user row a person typed, skipping nudges a run wrote. */
-async function newestTyped(convId: string) {
-  const rows = await db
-    .select({
-      id: messages.id,
-      lamport: messages.lamport,
-      parentId: messages.parentId,
-      authorUserId: messages.authorUserId,
-      content: messages.content,
-      createdAt: messages.createdAt,
-    })
-    .from(messages)
-    .where(and(eq(messages.conversationId, convId), eq(messages.authorType, "user"), isNull(messages.deletedAt)))
-    .orderBy(desc(messages.lamport), desc(messages.createdAt))
-    .limit(20);
-  // The newest user rows may be notes the last run wrote (a progress review's,
-  // a compaction's "continue"); the message to answer again is
-  // the newest one a person typed.
-  return rows.find((r) => !isServerNote(textOf(r.content as ContentBlock[]), r.authorUserId));
+/** User rows read per page while looking for the newest typed one. */
+const TYPED_PAGE = 50;
+
+/**
+ * The newest user row a person typed, skipping notes the server wrote (a
+ * progress review's, a compaction's or a Continue's). Read page by page until
+ * one is found: every Continue and every review adds a note, so no fixed
+ * number of rows is sure to reach it.
+ */
+export async function newestTyped(convId: string) {
+  for (let offset = 0; ; offset += TYPED_PAGE) {
+    const rows = await db
+      .select({
+        id: messages.id,
+        lamport: messages.lamport,
+        parentId: messages.parentId,
+        authorUserId: messages.authorUserId,
+        content: messages.content,
+        createdAt: messages.createdAt,
+      })
+      .from(messages)
+      .where(and(eq(messages.conversationId, convId), eq(messages.authorType, "user"), isNull(messages.deletedAt)))
+      .orderBy(desc(messages.lamport), desc(messages.createdAt), desc(messages.id))
+      .limit(TYPED_PAGE)
+      .offset(offset);
+    const typed = rows.find((r) => !isServerNote(textOf(r.content as ContentBlock[]), r.authorUserId));
+    if (typed || rows.length < TYPED_PAGE) return typed;
+  }
 }
 
 /** How long a files restore may hold the conversation, in total. */

@@ -13,6 +13,7 @@ import { claimConversation, unregisterRun, type RunHandle } from "../registry.ts
 import { hasNoMessages } from "./stageRun.ts";
 import { startRunOnRow, type RunSettled, type StartedRun } from "./start-run.ts";
 import { removeAfterForRetry } from "../../conversations/rewind.ts";
+import { writeContinueNote } from "../../conversations/continue.ts";
 import { assertModelUsable } from "../../inference/providers.ts";
 import { recordModelUse } from "../../inference/recent-models.ts";
 import { rememberTimeZone, sentAtBlock, type SentFrom } from "./local-time.ts";
@@ -265,6 +266,57 @@ export async function retryChatRun(input: {
       }),
     });
     return { ...started, restoredFiles: row.files };
+  } catch (err) {
+    unregisterRun(claim.streamId);
+    throw err;
+  }
+}
+
+/**
+ * Picks up a chat conversation's failed reply where it stopped
+ * (`chat.continue`, conversations/continue.ts): nothing is removed, and the
+ * new run answers a continue note. On `model`, except in a routine's
+ * conversation, as a retry.
+ */
+export async function continueChatRun(input: {
+  userId: string;
+  conversationId: string;
+  model: string;
+  thinkingLevel?: ThinkingLevel;
+}): Promise<StartChatRunResult> {
+  const { userId, conversationId: convId } = input;
+  const grant = await assertConversationAccess(userId, convId, "editor");
+  if (grant.kind !== "chat" && grant.kind !== "routine") throw new NotFoundError();
+  const routine = grant.kind === "routine";
+  const model = routine ? ((await routineModelFor(convId)) ?? input.model) : input.model;
+  await assertModelUsable(model, { userId });
+
+  const claim: RunHandle = {
+    streamId: uuid(),
+    conversationId: convId,
+    userId,
+    abort: new AbortController(),
+    approvals: new Map(),
+    model,
+  };
+  claimConversation(claim);
+  try {
+    const { row, turnMessageId } = await writeContinueNote(convId);
+    await recordModelUse(userId, model);
+    return await startRunOnRow({
+      claim,
+      surface: "chat",
+      row,
+      loop: () => ({
+        model,
+        mode: "manual",
+        basePrompt: chatSystemPrompt(),
+        thinkingLevel: input.thinkingLevel,
+        ...(routine ? { subagents: { routine: true } } : {}),
+        // See continueAgentRun.
+        checkpointTurn: { conversationId: convId, turnMessageId },
+      }),
+    });
   } catch (err) {
     unregisterRun(claim.streamId);
     throw err;

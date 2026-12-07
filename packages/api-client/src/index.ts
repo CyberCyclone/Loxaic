@@ -3264,6 +3264,29 @@ export function sendRetry(
   });
 }
 
+/** Pick up the conversation's failed reply where it stopped, removing
+ * nothing (`chat.continue` / `agent.continue`). */
+export function sendContinue(
+  ws: WebSocket,
+  surface: "chat" | "agent",
+  input: {
+    conversationId: string;
+    model?: string;
+    mode?: import("@loxaic/types").PermissionMode;
+    clientRef?: string;
+    thinkingLevel?: import("@loxaic/types").ThinkingLevel;
+  },
+): boolean {
+  return trySend(ws, {
+    type: `${surface}.continue`,
+    conversation_id: input.conversationId,
+    model: input.model ?? "default",
+    ...(surface === "agent" && input.mode ? { mode: input.mode } : {}),
+    ...(input.clientRef ? { client_ref: input.clientRef } : {}),
+    ...(input.thinkingLevel ? { thinking_level: input.thinkingLevel } : {}),
+  });
+}
+
 /** Ask what became of a send whose answer may have been lost with the socket
  * it went out on — the server replays `turn.started` (or the refusal) for it,
  * or answers `send.unknown`. */

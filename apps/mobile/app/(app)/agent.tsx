@@ -314,6 +314,10 @@ export default function AgentScreen() {
       bumpRecentModel(selectedModel);
       return handleRetry(selectedModel, mode, { restoreFiles });
     },
+    continueRun: () => {
+      bumpRecentModel(selectedModel);
+      return handleRetry(selectedModel, mode, { continue: true });
+    },
     applyLocalRewind,
     onSeed: setCommandSeed,
   });
