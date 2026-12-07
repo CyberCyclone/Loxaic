@@ -28,3 +28,14 @@ export function overlayAbovePanel<T extends { compareDocumentPosition(other: T):
   }
   return false;
 }
+
+/**
+ * True when Escape was pressed in a text field that holds something typed
+ * (the GitHub token, a command pattern, the server address): going back would
+ * throw it away, so the panel leaves that Escape alone.
+ */
+export function escapeInDraft(target: unknown): boolean {
+  if (typeof target !== 'object' || target === null) return false;
+  const { tagName, value } = target as { tagName?: unknown; value?: unknown };
+  return (tagName === 'INPUT' || tagName === 'TEXTAREA') && typeof value === 'string' && value !== '';
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { overlayAbovePanel } from './settingsEscape';
+import { escapeInDraft, overlayAbovePanel } from './settingsEscape';
 
 // A stand-in for DOM nodes: each knows its place in document order.
 function node(order: number) {
@@ -32,5 +32,18 @@ describe('whose Escape it is', () => {
 
   it('belongs to nobody but the dialog when the panel is not found', () => {
     expect(overlayAbovePanel(null, [node(9)])).toBe(false);
+  });
+});
+
+describe('an Escape in a text field', () => {
+  it('is left alone while the field holds something typed', () => {
+    expect(escapeInDraft({ tagName: 'INPUT', value: 'ghp_x' })).toBe(true);
+    expect(escapeInDraft({ tagName: 'TEXTAREA', value: 'npm *' })).toBe(true);
+  });
+
+  it('goes back from an empty field, or from anywhere else', () => {
+    expect(escapeInDraft({ tagName: 'INPUT', value: '' })).toBe(false);
+    expect(escapeInDraft({ tagName: 'DIV' })).toBe(false);
+    expect(escapeInDraft(null)).toBe(false);
   });
 });

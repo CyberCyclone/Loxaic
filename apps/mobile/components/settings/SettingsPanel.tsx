@@ -10,7 +10,7 @@ import { useEndpoint } from '@/hooks/useEndpoint';
 import { useInstanceState } from '@/hooks/useInstanceState';
 import { electronBridge } from '@/lib/endpoint';
 import { currentEntry, type SettingsEntry, type SettingsNavState, type SettingsPage } from '@/lib/settingsNav';
-import { ESCAPE_OWNERS, overlayAbovePanel } from '@/lib/settingsEscape';
+import { ESCAPE_OWNERS, escapeInDraft, overlayAbovePanel } from '@/lib/settingsEscape';
 import { hostDisplayName } from '@/lib/settingsScopes';
 import { SettingsMenu } from './SettingsMenu';
 import { SettingsPanelContext, type SettingsPanelApi } from './SettingsPanelContext';
@@ -148,7 +148,7 @@ export function SettingsPanel({
     }
     if (Platform.OS !== 'web' || typeof document === 'undefined') return undefined;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (e.key !== 'Escape' || e.defaultPrevented || escapeInDraft(e.target)) return;
       const panel = document.querySelector('[data-testid="settings.panel"]');
       if (overlayAbovePanel(panel, Array.from(document.querySelectorAll(ESCAPE_OWNERS)))) return;
       swallowEscapeKeyUp();
