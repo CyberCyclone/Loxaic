@@ -78,9 +78,10 @@ async function openChangelog(): Promise<void> {
   await waitForVisible('settings.name');
   await scrollTo('settings.nav.changelog');
   await tap('settings.nav.changelog');
-  // Swapped, not stacked: Settings is gone before the changelog is used.
-  await waitForAbsent('settings.name');
+  // Over the settings panel, which stays underneath: the panel is a view in
+  // the overlay layer, not a modal, so closing the changelog returns to it.
   await waitForVisible('changelog.close');
+  expect(await byTestId('settings.panel').isExisting()).toBe(true);
 }
 
 async function closeChangelog(): Promise<void> {

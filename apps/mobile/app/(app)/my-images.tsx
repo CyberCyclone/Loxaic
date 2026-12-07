@@ -1,7 +1,6 @@
-import { ImageManager } from '@/components/images/ImageManager';
+import { SettingsRedirect } from '@/components/settings/SettingsRedirect';
 
-/** Settings → My Images: a person's own images and registry logins (#253),
- * which nobody else, admins included, can see or use. */
-export default function MyImagesScreen() {
-  return <ImageManager scope="personal" />;
+/** An old settings address: it opens the settings panel at its page. */
+export default function Redirect() {
+  return <SettingsRedirect page="myImages" />;
 }

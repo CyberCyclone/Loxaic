@@ -13,7 +13,7 @@ import { pauseServer, resumeServer } from '../helpers/server.ts';
 import { shot } from '../helpers/screenshot.ts';
 import { startDeviceNode, type DeviceNode } from '../helpers/deviceNode.ts';
 import { isSwitchOn, tap, waitForFreshText, waitForTextIn, waitForVisible, waitForAbsent } from '../helpers/selectors.ts';
-import { goToSurface, myDevices, openDevices, setDeviceDisabled, signIn, signOut } from '../helpers/app.ts';
+import { goToSurface, myDevices, openAllDevices, openDevices, setDeviceDisabled, signIn, signOut } from '../helpers/app.ts';
 
 describe('devices (#371)', () => {
   const member = uniqueCreds();
@@ -66,7 +66,7 @@ describe('devices (#371)', () => {
   it("shows an admin everyone's devices, and their switch reaches the owner", async () => {
     await signOut();
     await signIn(adminCreds());
-    await openDevices();
+    await openAllDevices();
     await waitForFreshText(`devices.admin.${deviceId}.status`, 'Shared with everyone');
     await shot('devices-admin');
     await tap(`devices.admin.${deviceId}.enabled`);

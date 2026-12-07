@@ -147,6 +147,9 @@ export async function waitForToolResult(output: string): Promise<void> {
  * working on a phone, a tablet and a desktop window without per-platform config.
  */
 export async function openSidebar(): Promise<void> {
+  // The settings panel covers the whole shell, the pinned sidebar included,
+  // and WebDriver still calls a covered element displayed: close it first.
+  await closeSettingsPanel();
   // Retry loop rather than a single tap: right after a navigation the screen
   // may still be animating, and a tap that lands mid-transition is silently
   // swallowed (seen on iOS immediately after sign-up). Re-checking before
@@ -180,11 +183,24 @@ export async function openSidebar(): Promise<void> {
   );
 }
 
-/** Opens the Settings modal from the sidebar. Leaves the caller on whatever
- * tab the modal opens to (its top level) — navigate on from there. */
+/** Opens the settings panel from the sidebar, on its menu — navigate on
+ * from there. */
 export async function openSettings(): Promise<void> {
   await openSidebar();
   await tap('sidebar.settings');
+  await waitForVisible('settings.section.account');
+}
+
+/**
+ * Closes the settings panel if it is open, from its menu or from any page in
+ * it. A page carries its own Close (`settings.page.close`); the menu, kept
+ * mounted but hidden under a page, carries `settings.close`.
+ */
+export async function closeSettingsPanel(): Promise<void> {
+  if (!(await isVisible('settings.panel').catch(() => false))) return;
+  if (await isVisible('settings.page.close').catch(() => false)) await tap('settings.page.close');
+  else await tap('settings.close');
+  await waitForAbsent('settings.panel');
 }
 
 /**
@@ -1275,7 +1291,23 @@ export async function openSandboxes(): Promise<void> {
   await waitForVisible('sandboxes.bar.running');
 }
 
-/** Settings › Devices (#371): your desktops that run models. */
+/** Settings › This device: this desktop's own "Run models on this device"
+ * switch, which is filed under the device, not with your account's devices. */
+export async function openThisDeviceSettings(): Promise<void> {
+  await openSettings();
+  await scrollTo('devices.thisDevice.runModels');
+}
+
+/** Settings › Host server › Everyone's devices: the admin's view of every
+ * device on the server. */
+export async function openAllDevices(): Promise<void> {
+  await openSettings();
+  await scrollTo('settings.nav.allDevices');
+  await tap('settings.nav.allDevices');
+  await waitForVisible('devices.scroll');
+}
+
+/** Settings › Your account › Your devices (#371): your desktops that run models. */
 export async function openDevices(): Promise<void> {
   await openSidebar();
   await tap('sidebar.settings');

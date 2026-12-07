@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Linking, ScrollView } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useShell } from '@/components/shell/AppShell';
 import { SHEET_EXIT_MS } from '@/lib/sheetExit';
 import { inspectorLinkPlan } from '@/lib/sandboxAllocation';
 import { X, Check, Circle, Loader } from 'lucide-react-native';
@@ -496,7 +496,7 @@ interface InspectorProps {
 }
 
 export function Inspector({ open, onClose, wide, todos, onRetryTodos, changedFiles, context, mcp, workspace, git, onCompact, busy }: InspectorProps) {
-  const router = useRouter();
+  const shell = useShell();
   if (!open) return null;
 
   // On a phone the Inspector is a sheet over everything: it goes first, and
@@ -504,8 +504,8 @@ export function Inspector({ open, onClose, wide, todos, onRetryTodos, changedFil
   const openSandboxes = () => {
     const plan = inspectorLinkPlan(wide, SHEET_EXIT_MS);
     if (plan.close) onClose();
-    if (plan.delayMs > 0) setTimeout(() => { router.push('/sandboxes'); }, plan.delayMs);
-    else router.push('/sandboxes');
+    if (plan.delayMs > 0) setTimeout(() => { shell.openSettings('sandboxes'); }, plan.delayMs);
+    else shell.openSettings('sandboxes');
   };
 
   if (wide) {

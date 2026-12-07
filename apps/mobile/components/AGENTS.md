@@ -22,7 +22,9 @@ UI components, including the vendored gluestack primitives in `ui/`. These rules
 - A modal whose rows are a long, growing list (`ChangelogModal`) uses a virtualised list with `flexShrink: 1` in place of `ModalBody`, under the same `max-h-[85%]`; full screen on a phone, `h-full w-full` replaces the cap.
 - Never stack modals. Swap one for another as siblings rendered by the screen (`ModelModal` beside `RoutineModal` or the plan panel); on iOS open the second `SHEET_EXIT_MS` after the first starts closing. Never put a dialog over a sheet (`sheetGone`).
 - Size an Actionsheet with an inner view from `useWindowDimensions()` and safe-area insets — a height class on `ActionsheetContent` is erased on native and `snapPoints` is read once at load. `McpToolsSheet` gives its list a height up front on native for the same reason.
-- `SettingsModal` renders once, in `AppShell`; screens open it with `useShell().openSettings()` and never render their own.
+- Settings is `SettingsPanel`, rendered once in `AppShell` through gluestack's `Overlay` (not a `Modal`), so a page's own dialogs open over it. Anything inside it gets the shell and the panel from `ShellBridge`/`SettingsPanelContext` re-provided inside the overlay: its portal mounts above AppShell.
+- A settings page lives in `settings/pages/` and is opened with `useShell().openSettings(page)` or the panel's `push`, never `router.push`; its header is `SettingsPageHeader` (Back, scope chip, `settings.page.close`). The old routes in `app/(app)/` only redirect (`SettingsRedirect`).
+- The panel handles Escape and Android's back itself (`isKeyboardDismissable={false}`): gluestack's overlay sends Escape to every open overlay at once on the web.
 - Any Modal or Actionsheet with server-backed buttons carries a `DisconnectedNote`: portals render above `ConnectionBanner`.
 - A sheet's draft is built from a snapshot of the row it opened on, never the polled object — each poll would reset the draft (model settings sheet).
 

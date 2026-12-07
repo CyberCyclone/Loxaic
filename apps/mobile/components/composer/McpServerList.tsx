@@ -1,4 +1,4 @@
-import { router } from 'expo-router';
+import { useShell } from '@/components/shell/AppShell';
 import { Settings2 } from 'lucide-react-native';
 import { Box } from '@/components/ui/box';
 import { HStack } from '@/components/ui/hstack';
@@ -17,9 +17,10 @@ import type { McpSwitches } from '@/hooks/useMcpSwitches';
  * web, a page of the sheet on native).
  */
 export function McpServerList({ mcp, onNavigate }: { mcp: McpSwitches; onNavigate?: () => void }) {
+  const shell = useShell();
   const manage = () => {
     onNavigate?.();
-    router.push('/mcp');
+    shell.openSettings('mcp');
   };
 
   return (

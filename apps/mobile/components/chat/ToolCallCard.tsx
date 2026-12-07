@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ScrollView } from 'react-native';
 import { Image } from 'expo-image';
-import { useRouter } from 'expo-router';
+import { useShell } from '@/components/shell/AppShell';
 import { attachmentUrl } from '@loxaic/api-client';
 import {
   ChevronRight,
@@ -69,7 +69,7 @@ export function ToolCallCard({ tool }: { tool: ToolCall }) {
   const [open, setOpen] = useState(false);
   const { token } = useSession();
   const [viewerUri, setViewerUri] = useState<string | null>(null);
-  const router = useRouter();
+  const shell = useShell();
   const mcp = splitMcpTool(tool.tool);
   // A web_fetch that went through the chat's own browser (#281) says so: the
   // plain fetch and the browser answer differently, and the person should be
@@ -185,7 +185,7 @@ export function ToolCallCard({ tool }: { tool: ToolCall }) {
             size="sm"
             variant="outline"
             className="shrink-0"
-            onPress={() => { router.push('/sandboxes'); }}
+            onPress={() => { shell.openSettings('sandboxes'); }}
           >
             <ButtonText>Manage sandboxes</ButtonText>
           </Button>

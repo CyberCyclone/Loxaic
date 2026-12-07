@@ -15,10 +15,8 @@ import { useShell } from '@/components/shell/AppShell';
 import { useSession } from '@/lib/session';
 import { Badge, BadgeText } from '@/components/ui/badge';
 import { AdminTranscript } from '@/components/admin/AdminTranscript';
-import { DeletedChatRetention } from '@/components/admin/DeletedChatRetention';
 import { UsersPanel } from '@/components/admin/UsersPanel';
 import { WarningConfirmModal } from '@/components/sandbox/WarningConfirmModal';
-import { useConversationRetention } from '@/hooks/useConversationRetention';
 import { TRUNCATE_TEXT } from '@/lib/truncate';
 import { describeRequestError, useServerReachable } from '@/lib/connection';
 import { subAgentStatusLabel } from '@/lib/subAgents';
@@ -55,7 +53,7 @@ import {
  * already open as a viewer.
  */
 export default function AdminScreen() {
-  const { isAdmin, token, user } = useSession();
+  const { isAdmin, user } = useSession();
   const shell = useShell();
   const reachable = useServerReachable();
   // Two lists, one screen: conversations (what an admin oversees) and users
@@ -87,7 +85,6 @@ export default function AdminScreen() {
   // its sub-agents'. What a late response is checked against.
   const transcriptIdRef = useRef<string | null>(null);
   const [purging, setPurging] = useState<AdminConversation | null>(null);
-  const { settings: retention, update: updateRetention } = useConversationRetention(token);
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -259,9 +256,6 @@ export default function AdminScreen() {
         <VStack className="flex-1 border-r border-border">
           {error && (
             <Text testID="admin.error" size="sm" className="p-4 text-destructive">{error}</Text>
-          )}
-          {retention && (
-            <DeletedChatRetention settings={retention} onChange={(patch) => { void updateRetention(patch); }} />
           )}
           <FlatList
             testID="admin.conversationList"

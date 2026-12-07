@@ -47,7 +47,7 @@ describe('managing a device’s models through the host (#371)', () => {
     await signIn(member);
     await openDevices();
     await tap(`devices.row.${deviceId}.manage`);
-    await waitForFreshText('shell.header.title', 'Models on E2E Workstation');
+    await waitForFreshText('settings.header.title', 'Models on E2E Workstation');
     // Both live in the advanced section: open it, and wait for something in
     // it, so their absence is the device's and not a closed section's.
     await scrollTo('localModels.runtime.advanced');

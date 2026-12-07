@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform } from 'react-native';
-import { useRouter } from 'expo-router';
 import { MessagesSquare, PanelRight, TriangleAlert, WifiOff } from 'lucide-react-native';
 import type { McpOverrides, ThinkingLevel } from '@loxaic/types';
 import { disconnectedCopy, showsDisconnected, useConnection } from '@/lib/connection';
@@ -81,7 +80,6 @@ export default function AgentScreen() {
   const connection = useConnection();
   const shell = useShell();
   const { token, isAdmin } = useSession();
-  const router = useRouter();
   const { config } = useServerConfig();
   const breakpoint = useBreakpoint();
   const pendingMcpRef = useRef<McpOverrides | undefined>(undefined);
@@ -527,7 +525,7 @@ export default function AgentScreen() {
         {config && !config.sandbox.available && currentWorkspace?.kind !== 'local' && (
           <Pressable
             testID="agent.sandbox.banner"
-            onPress={() => { router.push('/sandbox'); }}
+            onPress={() => { shell.openSettings('sandbox'); }}
             className="flex-row items-center gap-2 border-b border-border bg-destructive/10 px-3 py-2 web:hover:bg-destructive/15"
           >
             <Icon as={TriangleAlert} size="xs" className="text-destructive" />
@@ -553,7 +551,7 @@ export default function AgentScreen() {
           && currentWorkspace?.kind !== 'local' && (
           <Pressable
             testID="agent.network.banner"
-            onPress={() => { router.push('/sandbox'); }}
+            onPress={() => { shell.openSettings('sandbox'); }}
             className="flex-row items-center gap-2 border-b border-border bg-warning/10 px-3 py-2 web:hover:bg-warning/15"
           >
             <Icon as={WifiOff} size="xs" className="text-warning" />
@@ -768,7 +766,7 @@ export default function AgentScreen() {
           dismissNoRoom();
         }}
         onChooseModel={() => { setModelModalOpen(true); }}
-        onManage={() => { router.push('/host-models'); }}
+        onManage={() => { shell.openSettings('hostModels'); }}
       />
       <DeleteConversationModal
         title={deletingRun?.title ?? null}
