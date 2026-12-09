@@ -26,6 +26,10 @@ export function sessionCheckOverride(value) {
  * names it in RestartPreventExitStatus so systemd does not spin on it. */
 export const EXIT_NOT_SIGNED_IN = 2;
 
+/** Backoff for a device node that fails to start (its Postgres, say). */
+export const NODE_RETRY_BASE_MS = 5_000;
+export const NODE_RETRY_MAX_MS = 5 * 60_000;
+
 /**
  * The headless client's decisions, as a pure function of its state and one
  * event: what main.js's syncExecutor/syncNode/setRunModels decide for the
@@ -38,6 +42,7 @@ export const EXIT_NOT_SIGNED_IN = 2;
  *   { type: "runModels", enabled }          the owner, relayed by the executor
  *   { type: "sessionCheck", result }        "ok" | "signed-out" | "unreachable"
  *   { type: "childUnauthorized", who }      the executor or node was refused
+ *   { type: "retry" }                       try a failed node start again
  *   { type: "shutdown" }
  * actions:
  *   { type: "sync" }                        bring executor and node in line
@@ -90,6 +95,8 @@ export function clientRuntimeStep(state, event) {
     }
     case "childUnauthorized":
       return signedOut(state, `the host rejected this session (${String(event.who)})`);
+    case "retry":
+      return { state, actions: state.suspended ? [] : [{ type: "sync" }] };
     case "shutdown":
       return { state: { ...state, suspended: true }, actions: [{ type: "exit", code: 0 }] };
     default:
@@ -149,6 +156,7 @@ export async function runClient({
   startNode = defaultStartNode,
   checkSession = defaultCheckSession,
   sessionCheckMs = SESSION_CHECK_MS,
+  nodeRetryBaseMs = NODE_RETRY_BASE_MS,
   home = os.homedir(),
   name = defaultHostName(),
   signals = process,
@@ -156,13 +164,19 @@ export async function runClient({
   const config = loadConfig(dataDir);
   let state = {
     config,
-    token: config?.mode === "client" ? readClientSession(dataDir, config.client.hostUrl) : null,
+    // `?.`: a config that says client but names no host is the start step's
+    // to refuse (exit 2), not a TypeError here (exit 1, restarted forever).
+    token: config?.mode === "client" && config.client?.hostUrl ? readClientSession(dataDir, config.client.hostUrl) : null,
     suspended: false,
   };
   let executor = null;
   let node = null;
   let chain = Promise.resolve();
   let timer = null;
+  // A node that failed to start is tried again, backing off: main.js reports
+  // the failure on screen, and here nobody would otherwise notice it.
+  let nodeRetryTimer = null;
+  let nodeFailures = 0;
   let resolveDone;
   const done = new Promise((r) => { resolveDone = r; });
   let finished = false;
@@ -217,21 +231,34 @@ export async function runClient({
       if (!existsSync(nodeEntry)) {
         log(`[client] no node payload at ${nodeEntry}`);
       } else {
-        node = await startNode({
-          dataDir,
-          entry: nodeEntry,
-          cwd: serverDir,
-          migrationsDir,
-          apiBaseUrl: state.config.client.hostUrl,
-          instanceId: state.config.instanceId,
-          name,
-          token: state.token,
-          log,
-          onState: (s) => {
-            log(`[client] models ${s.state}${s.reason ? `: ${s.reason}` : ""}`);
-            if (s.state === "unauthorized") dispatch({ type: "childUnauthorized", who: "node" });
-          },
-        });
+        try {
+          node = await startNode({
+            dataDir,
+            entry: nodeEntry,
+            cwd: serverDir,
+            migrationsDir,
+            apiBaseUrl: state.config.client.hostUrl,
+            instanceId: state.config.instanceId,
+            name,
+            token: state.token,
+            log,
+            onState: (s) => {
+              log(`[client] models ${s.state}${s.reason ? `: ${s.reason}` : ""}`);
+              if (s.state === "unauthorized") dispatch({ type: "childUnauthorized", who: "node" });
+            },
+          });
+          nodeFailures = 0;
+        } catch (err) {
+          const delay = Math.min(nodeRetryBaseMs * 2 ** nodeFailures, NODE_RETRY_MAX_MS);
+          nodeFailures++;
+          log(`[client] could not start this device's models: ${err instanceof Error ? err.message : String(err)}; trying again in ${String(Math.round(delay / 1000))}s`);
+          if (!nodeRetryTimer) {
+            nodeRetryTimer = setTimeout(() => {
+              nodeRetryTimer = null;
+              void dispatch({ type: "retry" });
+            }, delay);
+          }
+        }
       }
     } else if (!want.node.wanted) {
       log(`[client] models on this device: off (${want.node.reason})`);
@@ -243,6 +270,10 @@ export async function runClient({
     if (timer) {
       clearInterval(timer);
       timer = null;
+    }
+    if (nodeRetryTimer) {
+      clearTimeout(nodeRetryTimer);
+      nodeRetryTimer = null;
     }
     const n = node;
     const e = executor;

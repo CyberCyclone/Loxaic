@@ -129,16 +129,22 @@ a Host in one step.
 
 A machine with no screen can also join a host instead of being one: a GPU box
 whose models you want in your Loxaic, listed under Settings › Devices like any
-desktop. Sign it in once from a terminal; the password is asked for and never
-echoed, and never accepted on the command line:
+desktop. Sign it in once from a terminal, as the service's user and with the
+service's data directory, so the unit below finds the session; the password is
+asked for and never echoed, and never accepted on the command line:
 
 ```bash
-ssh -t box 'ELECTRON_RUN_AS_NODE=1 /opt/Loxaic/loxaic /opt/Loxaic/resources/app/src/headless.js --join https://your-host.example --run-models'
+ssh -t box 'sudo -u loxaic ELECTRON_RUN_AS_NODE=1 HOME=/var/lib/loxaic /opt/Loxaic/loxaic /opt/Loxaic/resources/app/src/headless.js --data-dir=/var/lib/loxaic --join https://your-host.example --run-models'
 ```
 
+Type the host's scheme: an address without one is tried over https only, and
+a plain-HTTP host must be joined as `http://…` (the password then crosses the
+network unencrypted).
+
 It asks for your email and password (and, if the install was a Host or Solo,
-to type `yes`: whoever used it loses access; its data stays on disk), then
-exits. Stop the install's service first if it is running one. Then run the
+to type `yes`: whoever used it loses access; its data stays on disk and its
+settings are kept in `config.before-join.json`, which you copy back over
+`config.json` to go back), then exits. Stop the install's service first if it is running one. Then run the
 same unit with no `--as-host` flags, and with exit code 2 excluded from
 restarts:
 

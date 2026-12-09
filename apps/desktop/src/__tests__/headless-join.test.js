@@ -4,9 +4,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-import { join, serverRunning, setRunModelsCommand, signOutCommand, terminalPrompter } from "../headless-client.js";
+import { backupPath, join, serverRunning, setRunModelsCommand, signOutCommand, terminalPrompter } from "../headless-client.js";
 import { checkSession, readClientSession, signIn } from "../supervisor/client-session.js";
-import { readSecrets } from "../supervisor/secrets.js";
+import { readSecrets, updateSecrets } from "../supervisor/secrets.js";
 
 /** A stand-in host: better-auth's answers on the three routes a headless
  * client uses, and a log of what reached it. */
@@ -16,7 +16,7 @@ let behaviour;
 
 beforeEach(async () => {
   requests = [];
-  behaviour = { password: "right-pw", mustChangePassword: false, session: 200 };
+  behaviour = { password: "right-pw", mustChangePassword: false, session: 200, sessionBody: { error: "No session" } };
   host = createServer((req, res) => {
     let body = "";
     req.on("data", (c) => { body += c; });
@@ -39,7 +39,7 @@ beforeEach(async () => {
       }
       if (req.url === "/api/auth/session") {
         res.statusCode = behaviour.session;
-        res.end(behaviour.session === 200 ? JSON.stringify({ session: {}, user: {} }) : JSON.stringify({ error: "No session" }));
+        res.end(behaviour.session === 200 ? JSON.stringify({ session: {}, user: {} }) : JSON.stringify(behaviour.sessionBody));
         return;
       }
       res.statusCode = 404;
@@ -99,11 +99,16 @@ describe("client-session", () => {
     await expect(signIn("http://127.0.0.1:1", { email: "a", password: "b" })).rejects.toThrow(/Could not reach/);
   });
 
-  it("checkSession: ok, signed-out on 401, unreachable otherwise", async () => {
+  it("checkSession: ok, signed-out on the host's own 401, unreachable otherwise", async () => {
     expect(await checkSession(hostUrl(), "t")).toBe("ok");
     expect(requests.at(-1)).toMatchObject({ url: "/api/auth/session", auth: "Bearer t" });
     behaviour.session = 401;
     expect(await checkSession(hostUrl(), "t")).toBe("signed-out");
+    behaviour.sessionBody = { error: "Account suspended", code: "account_suspended" };
+    expect(await checkSession(hostUrl(), "t")).toBe("signed-out");
+    // A 401 from a proxy or SSO gateway in front of the host is not a sign-out.
+    behaviour.sessionBody = { message: "Unauthorized" };
+    expect(await checkSession(hostUrl(), "t")).toBe("unreachable");
     behaviour.session = 502;
     expect(await checkSession(hostUrl(), "t")).toBe("unreachable");
     expect(await checkSession("http://127.0.0.1:1", "t")).toBe("unreachable");
@@ -201,12 +206,59 @@ describe("--join", () => {
     expect(requests).toHaveLength(0);
   });
 
-  it("an address with no scheme falls back from https to http when https is unreachable", async () => {
+  it("an address with no scheme is tried over https only, never falling back to http with the password", async () => {
     const d = dataDir(null);
     const bare = `127.0.0.1:${String(host.address().port)}`;
-    const code = await join({ dataDir: d, hostUrl: bare, prompter: scripted({ answers: ["a@b"], hidden: ["right-pw"] }), out: () => {}, isServerRunning: notRunning });
+    const lines = [];
+    const code = await join({ dataDir: d, hostUrl: bare, prompter: scripted({ answers: ["a@b"], hidden: ["right-pw"] }), out: (l) => lines.push(l), isServerRunning: notRunning });
+    expect(code).toBe(1);
+    // The plain-HTTP host never saw a sign-in: https failed, and that was all.
+    expect(requests.filter((r) => r.url === "/api/auth/sign-in")).toHaveLength(0);
+    expect(lines.join("\n")).toContain(`join it as http://${bare}`);
+    expect(readSecrets(d).clientSession).toBeUndefined();
+  });
+
+  it("an explicit http:// address is joined as typed", async () => {
+    const d = dataDir(null);
+    const code = await join({ dataDir: d, hostUrl: hostUrl(), prompter: scripted({ answers: ["a@b"], hidden: ["right-pw"] }), out: () => {}, isServerRunning: notRunning });
     expect(code).toBe(0);
-    expect(JSON.parse(readFileSync(path.join(d, "config.json"), "utf8")).client.hostUrl).toBe(`http://${bare}`);
+    expect(JSON.parse(readFileSync(path.join(d, "config.json"), "utf8")).client.hostUrl).toBe(hostUrl());
+  });
+
+  it("joining again signs the session it replaces out on its host", async () => {
+    const d = dataDir(null);
+    updateSecrets(d, { clientSession: { hostUrl: "https://old-host.example", token: "old-token" } });
+    const signedOut = [];
+    const code = await join({ dataDir: d, hostUrl: hostUrl(), prompter: scripted({ answers: ["a@b"], hidden: ["right-pw"] }), out: () => {}, isServerRunning: notRunning, signOut: async (h, t) => { signedOut.push([h, t]); } });
+    expect(code).toBe(0);
+    expect(signedOut).toEqual([["https://old-host.example", "old-token"]]);
+    expect(readClientSession(d, hostUrl())).toBe("tok-from-host");
+  });
+
+  it("a refused sign-in leaves the old session alone", async () => {
+    const d = dataDir(null);
+    updateSecrets(d, { clientSession: { hostUrl: hostUrl(), token: "old-token" } });
+    const signedOut = [];
+    const code = await join({ dataDir: d, hostUrl: hostUrl(), prompter: scripted({ answers: ["a@b"], hidden: ["wrong"] }), out: () => {}, isServerRunning: notRunning, signOut: async (h, t) => { signedOut.push([h, t]); } });
+    expect(code).toBe(1);
+    expect(signedOut).toEqual([]);
+    expect(readClientSession(d, hostUrl())).toBe("old-token");
+  });
+
+  it("keeps a Host's own settings beside the client config, so going back restores them", async () => {
+    const before = { version: 1, mode: "host", instanceId: "h", host: { name: "Pheonix", port: 4321, bind: "lan", db: { kind: "external", url: "postgres://db/loxaic" }, advertiseUrl: "https://p.example" } };
+    const d = dataDir(before);
+    const lines = [];
+    const code = await join({ dataDir: d, hostUrl: hostUrl(), yes: true, prompter: scripted({ answers: ["a@b"], hidden: ["right-pw"] }), out: (l) => lines.push(l), isServerRunning: notRunning });
+    expect(code).toBe(0);
+    expect(JSON.parse(readFileSync(backupPath(d), "utf8"))).toEqual(before);
+    expect(JSON.parse(readFileSync(path.join(d, "config.json"), "utf8")).mode).toBe("client");
+  });
+
+  it("writes no backup when nothing changed hands (a refused sign-in)", async () => {
+    const d = dataDir({ version: 1, mode: "host", instanceId: "h", host: { name: "P", port: 4100, bind: "lan", db: { kind: "embedded" } } });
+    await join({ dataDir: d, hostUrl: hostUrl(), yes: true, prompter: scripted({ answers: ["a@b"], hidden: ["wrong"] }), out: () => {}, isServerRunning: notRunning });
+    expect(() => readFileSync(backupPath(d))).toThrow();
   });
 
   it("a refused password at https is not retried over http", async () => {
@@ -243,11 +295,16 @@ describe("--sign-out and --run-models", () => {
 });
 
 describe("serverRunning", () => {
-  it("is true only for a server.pid naming a live process", () => {
+  it("is true only for a server.pid naming a live Loxaic server", () => {
     const d = dataDir(null);
     expect(serverRunning(d)).toBe(false);
     writeFileSync(path.join(d, "server.pid"), `${String(process.pid)}\n`);
-    expect(serverRunning(d)).toBe(true);
+    const server = () => "/opt/Loxaic/loxaic /opt/Loxaic/resources/server/dist/index.js";
+    expect(serverRunning(d, { commandOf: server })).toBe(true);
+    // A pid left by a crash and since reused by something else.
+    expect(serverRunning(d, { commandOf: () => "/usr/bin/vim notes.txt" })).toBe(false);
+    // Where the command line cannot be read, a live pid counts.
+    expect(serverRunning(d, { commandOf: () => null })).toBe(true);
     writeFileSync(path.join(d, "server.pid"), "999999999\n");
     expect(serverRunning(d, { isAlive: () => false })).toBe(false);
     writeFileSync(path.join(d, "server.pid"), "garbage\n");

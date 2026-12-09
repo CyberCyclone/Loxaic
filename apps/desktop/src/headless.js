@@ -174,6 +174,9 @@ async function main() {
       instance,
     );
     saveConfig(dataDir, instance);
+    // A Host holds no client session: one left from a --join would stay live
+    // on its host with nothing here able to revoke it.
+    await signOutCommand({ dataDir, out: () => {} });
   }
   // A client runs no server of its own: the executor, and the device node
   // when "Run models on this device" is on, connect out to its host.

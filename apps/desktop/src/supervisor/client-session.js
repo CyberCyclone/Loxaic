@@ -83,10 +83,13 @@ export async function signOut(hostUrl, token, { fetchImpl = fetch } = {}) {
 }
 
 /**
- * Whether the host still accepts this session: `"ok"`, `"signed-out"` (401:
- * expired, revoked, password changed or account suspended), or
- * `"unreachable"` (anything else — a host that is down or restarting must
- * never sign this machine out).
+ * Whether the host still accepts this session: `"ok"`, `"signed-out"` (the
+ * host's own 401: expired, revoked, password changed or account suspended),
+ * or `"unreachable"` (anything else — a host that is down or restarting must
+ * never sign this machine out). A 401 counts only with the body Loxaic's
+ * `/api/auth/session` sends (routes/auth.ts): one from a proxy or SSO gateway
+ * in front of the host is not the host signing this machine out, and treating
+ * it so would delete the token until someone ran --join again.
  *
  * It is also what keeps the session alive: better-auth renews a session only
  * when getSession sees it, and the executor's and node's sockets look at it
@@ -98,10 +101,19 @@ export async function checkSession(hostUrl, token, { fetchImpl = fetch } = {}) {
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
-    if (res.status === 401) return "signed-out";
+    if (res.status === 401) return (await isHostSignOut(res)) ? "signed-out" : "unreachable";
     return res.ok ? "ok" : "unreachable";
   } catch {
     return "unreachable";
+  }
+}
+
+async function isHostSignOut(res) {
+  try {
+    const body = await res.json();
+    return body?.error === "No session" || body?.code === "account_suspended";
+  } catch {
+    return false;
   }
 }
 

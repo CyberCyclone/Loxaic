@@ -328,3 +328,58 @@ describe("the session check interval", () => {
     expect(sessionCheckOverride("2000")).toEqual({ sessionCheckMs: 2000 });
   });
 });
+
+describe("a device node that fails to start", () => {
+  it("retry: syncs again, unless suspended", () => {
+    expect(clientRuntimeStep({ config: client(), token: "t", suspended: false }, { type: "retry" }).actions).toEqual([{ type: "sync" }]);
+    expect(clientRuntimeStep({ config: client(), token: "t", suspended: true }, { type: "retry" }).actions).toEqual([]);
+  });
+
+  it("is reported, retried with backoff, and the executor keeps running meanwhile", async () => {
+    const { dataDir, serverDir } = setUp(client({ runModels: true }), "t");
+    const { calls, startExecutor } = fakes();
+    let attempts = 0;
+    const startNode = async (opts) => {
+      attempts++;
+      if (attempts < 3) throw new Error("postgres did not start");
+      const handle = { opts, stopped: false, stop: async () => { handle.stopped = true; } };
+      calls.nodes.push(handle);
+      return handle;
+    };
+    const signals = new EventEmitter();
+    const logs = [];
+    const running = runClient({ dataDir, serverDir, migrationsDir: "m", productName: "P", home: dir, startExecutor, startNode, checkSession: async () => "ok", log: (l) => logs.push(l), signals, nodeRetryBaseMs: 10 });
+    await until(() => calls.nodes.length === 1);
+    expect(attempts).toBe(3);
+    expect(logs.filter((l) => l.includes("could not start this device's models: postgres did not start"))).toHaveLength(2);
+    expect(calls.executors).toHaveLength(1);
+    expect(calls.executors[0].stopped).toBe(false);
+    // The host still hears where the switch is, after each failure too.
+    expect(calls.executors[0].nodeStates.length).toBeGreaterThanOrEqual(3);
+    signals.emit("SIGTERM");
+    expect(await running).toBe(0);
+  });
+
+  it("a shutdown during the backoff cancels the retry", async () => {
+    const { dataDir, serverDir } = setUp(client({ runModels: true }), "t");
+    const { startExecutor } = fakes();
+    let attempts = 0;
+    const startNode = async () => { attempts++; throw new Error("no"); };
+    const signals = new EventEmitter();
+    const running = runClient({ dataDir, serverDir, migrationsDir: "m", productName: "P", home: dir, startExecutor, startNode, checkSession: async () => "ok", log: () => {}, signals, nodeRetryBaseMs: 50 });
+    await until(() => attempts === 1);
+    signals.emit("SIGTERM");
+    expect(await running).toBe(0);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(attempts).toBe(1);
+  });
+});
+
+describe("a broken client config", () => {
+  it("mode client with no client section exits 2 rather than throwing", async () => {
+    const { dataDir, serverDir } = setUp({ version: 1, mode: "client", instanceId: "i" }, null);
+    const { startExecutor, startNode } = fakes();
+    const code = await runClient({ dataDir, serverDir, migrationsDir: "m", productName: "P", home: dir, startExecutor, startNode, checkSession: async () => "ok", log: () => {}, signals: new EventEmitter() });
+    expect(code).toBe(2);
+  });
+});

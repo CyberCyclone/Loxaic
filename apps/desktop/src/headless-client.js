@@ -2,11 +2,11 @@
 // this device" switch, for an install nobody sits in front of. One-shot: each
 // changes config.json / secrets.json and exits, and the service that runs the
 // install (headless.js with no flags) picks the change up when it restarts.
-import { readFileSync } from "node:fs";
+import { copyFileSync, existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { buildConfig, hostUrlCandidates, loadConfig, saveConfig } from "./supervisor/config.js";
-import { withRunModels } from "./supervisor/node.js";
+import { buildConfig, configPath, hostUrlCandidates, loadConfig, saveConfig } from "./supervisor/config.js";
+import { processCommand, withRunModels } from "./supervisor/node.js";
 import {
   ClientSessionError,
   clearClientSession,
@@ -17,16 +17,22 @@ import {
 import { readSecrets } from "./supervisor/secrets.js";
 
 /** Whether this data directory's own server is running (a Solo or Host stack
- * started from it): its pid file names a live process. Joining underneath it
- * would hand its database to the device node while it still serves. */
-export function serverRunning(dataDir, { isAlive = pidAlive } = {}) {
+ * started from it): its pid file names a live process that is a Loxaic
+ * server. Joining underneath it would hand its database to the device node
+ * while it still serves. After a crash or power loss the file can outlive the
+ * server and its pid be reused, so a live pid alone is not enough: its command
+ * line must name the server entry. Where that cannot be read (Windows), a live
+ * pid counts, and the refusal says how to clear a stale file. */
+export function serverRunning(dataDir, { isAlive = pidAlive, commandOf = processCommand } = {}) {
   let pid;
   try {
     pid = Number(readFileSync(path.join(dataDir, "server.pid"), "utf8").trim());
   } catch {
     return false;
   }
-  return Number.isInteger(pid) && pid > 0 && isAlive(pid);
+  if (!Number.isInteger(pid) || pid <= 0 || !isAlive(pid)) return false;
+  const command = commandOf(pid);
+  return command === null || /dist[/\\]index\.js/.test(command);
 }
 
 function pidAlive(pid) {
@@ -120,23 +126,28 @@ export async function join({
   prompter = terminalPrompter(),
   out = (line) => { process.stderr.write(`${line}\n`); },
   signIn = defaultSignIn,
+  signOut = defaultSignOut,
   isServerRunning = serverRunning,
 }) {
-  let candidates;
+  // The scheme typed, or https: never a fallback to http, which anyone on the
+  // path could force (a bad certificate, a blocked 443) and then read the
+  // password. A plain-HTTP host is joined by typing http:// for it.
+  let hostUrl;
   try {
-    candidates = hostUrlCandidates(typed);
+    hostUrl = hostUrlCandidates(typed)[0];
   } catch (err) {
     out(err instanceof Error ? err.message : String(err));
     return 2;
   }
   if (isServerRunning(dataDir)) {
     out("This install's own server is running. Stop it first (for a service: systemctl --user stop <unit>), then run --join again.");
+    out(`If nothing is running, remove ${path.join(dataDir, "server.pid")}, left by a crash.`);
     return 1;
   }
   const previous = loadConfig(dataDir);
   if (previous && previous.mode !== "client" && !yes) {
-    out(`This install is set up as a ${previous.mode === "host" ? "Host: the people who use it lose access" : "Solo install"} once it joins ${candidates[0]}.`);
-    out("Its data stays on disk; run it with --as-host again to go back.");
+    out(`This install is set up as a ${previous.mode === "host" ? "Host: the people who use it lose access" : "Solo install"} once it joins ${hostUrl}.`);
+    out(`Its data stays on disk, and its settings are kept in ${backupPath(dataDir)}: to go back, copy that over config.json and start it as before.`);
     if (!prompter.isInteractive) {
       out("Run --join from a terminal to confirm, or add --yes.");
       return 2;
@@ -163,22 +174,25 @@ export async function join({
     return 2;
   }
 
-  let session = null;
-  let hostUrl = null;
-  for (const candidate of candidates) {
-    try {
-      session = await signIn(candidate, { email, password });
-      hostUrl = candidate;
-      break;
-    } catch (err) {
-      // Only an unreachable address tries the next scheme; a refused
-      // password is refused whatever the scheme.
-      const last = candidate === candidates.at(-1);
-      if (!(err instanceof ClientSessionError) || err.status !== undefined || last) {
-        out(err instanceof Error ? err.message : String(err));
-        return 1;
-      }
+  let session;
+  try {
+    session = await signIn(hostUrl, { email, password });
+  } catch (err) {
+    out(err instanceof Error ? err.message : String(err));
+    if (err instanceof ClientSessionError && err.status === undefined && !/^[a-z][a-z0-9+.-]*:\/\//i.test(String(typed).trim())) {
+      out(`If that host serves plain HTTP, join it as http://${String(typed).trim()} (the password then crosses the network unencrypted).`);
     }
+    return 1;
+  }
+
+  // The session this replaces is signed out on its host, not just forgotten
+  // here: a token this machine can no longer see could not be revoked from it.
+  const replaced = readSecrets(dataDir).clientSession;
+  if (replaced?.token && replaced.token !== session.token) await signOut(replaced.hostUrl, replaced.token);
+  // A Host's or Solo's own settings (name, port, bind, database, tailnet) are
+  // not part of a client config; kept beside it so going back restores them.
+  if (previous && previous.mode !== "client" && existsSync(configPath(dataDir))) {
+    copyFileSync(configPath(dataDir), backupPath(dataDir));
   }
 
   const config = buildConfig(
@@ -191,6 +205,11 @@ export async function join({
   out(`Run models on this device: ${config.client.runModels === true ? "on" : "off (turn it on with --run-models)"}.`);
   out("Start (or restart) the service to connect.");
   return 0;
+}
+
+/** Where a Host's or Solo's config.json is kept when it joins a host. */
+export function backupPath(dataDir) {
+  return path.join(dataDir, "config.before-join.json");
 }
 
 /** `--sign-out`: tell the host, then forget the token here. */
