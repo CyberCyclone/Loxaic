@@ -360,7 +360,7 @@ describe("a device node that fails to start", () => {
     expect(await running).toBe(0);
   });
 
-  it("a shutdown during the backoff cancels the retry", async () => {
+  it("a shutdown during the backoff starts nothing more", async () => {
     const { dataDir, serverDir } = setUp(client({ runModels: true }), "t");
     const { startExecutor } = fakes();
     let attempts = 0;
