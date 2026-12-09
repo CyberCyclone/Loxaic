@@ -279,7 +279,15 @@ describe('the scripts a call runs', () => {
     expect(scriptViews([script({ content: undefined, missing: true })])[0]).toMatchObject({ content: 'It does not exist yet.', hasContent: false });
     expect(scriptViews([script({ content: undefined })])[0]).toMatchObject({ content: 'It could not be read.', hasContent: false });
     expect(scriptViews([script({ path: '.env', content: undefined, withheld: true })])[0]).toMatchObject({
-      content: 'Not shown: its name says it may hold credentials, so it was not read.',
+      content: 'Not shown: its name or place says it may hold credentials or private settings, so it was not read.',
+      hasContent: false,
+    });
+    expect(scriptViews([script({ content: undefined, unresolved: true })])[0]).toMatchObject({
+      content: 'Not read: the command changes directory to somewhere that cannot be worked out first, so which file runs is unknown.',
+      hasContent: false,
+    });
+    expect(scriptViews([script({ path: 'package.json', content: undefined, too_large: true })])[0]).toMatchObject({
+      content: 'Not read: package.json is too large to look this script up in.',
       hasContent: false,
     });
     expect(scriptViews([script({ written_by: 'unknown', written_with: undefined })])[0]).toMatchObject({

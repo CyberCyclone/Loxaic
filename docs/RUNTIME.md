@@ -265,12 +265,15 @@ host mode, a folder on the user's own machine — the model is asked first wheth
 it may run. The check is shown the user's own messages, the agent's earlier tool
 calls and the current contents of any script the command runs, but never the
 agent's own words or any tool's output, so text the agent read cannot argue it
-into running something. It answers with what the command will do, how risky it
+into running something. It never reads a file that may hold credentials (`.env`,
+keys, dotfiles in the home folder), a link, or anything under `/proc`. It
+answers with what the command will do, how risky it
 is, which of the user's requests it serves, what it could not establish and
 what it recommends.
 
 A clear yes runs the command. A no at low or medium risk goes back to the agent
-with the reason, so it can find another way; the third in a row asks the user.
+with the reason, so it can find another way; the third in a row asks the user,
+and the count starts again after that.
 A high risk, or no clear answer in time, asks the user at once. Every call the
 check judged keeps its verdict and reason on its card, including what the user
 answered.

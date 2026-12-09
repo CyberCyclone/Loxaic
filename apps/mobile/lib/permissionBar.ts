@@ -135,8 +135,12 @@ export function scriptViews(scripts: readonly PermissionCheckScript[] | undefine
         : s.missing
           ? 'It does not exist yet.'
           : s.withheld
-            ? 'Not shown: its name says it may hold credentials, so it was not read.'
-            : 'It could not be read.';
+            ? 'Not shown: its name or place says it may hold credentials or private settings, so it was not read.'
+            : s.unresolved
+              ? 'Not read: the command changes directory to somewhere that cannot be worked out first, so which file runs is unknown.'
+              : s.too_large
+                ? 'Not read: package.json is too large to look this script up in.'
+                : 'It could not be read.';
     return {
       key: `${s.path}:${s.package_script ?? ''}`,
       title: s.package_script ? `${s.via} ${s.package_script}` : `${s.path} · run by ${s.via}`,

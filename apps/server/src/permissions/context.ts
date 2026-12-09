@@ -16,6 +16,7 @@
  * Everything here is pure and takes hostile input: the command and the calls'
  * arguments are the model's.
  */
+import { posix } from "node:path";
 import type { ChatMessage } from "../inference/provider.ts";
 import { parseCommand, type Segment, type Word } from "./bash/parse.ts";
 import { unwrap } from "./bash/readonly.ts";
@@ -43,6 +44,10 @@ export interface ScriptRef {
   /** An earlier part of this same command writes to it (`sed -i … x && node
    * x`), so what runs is not exactly what is on disk now. */
   modifiedBefore: boolean;
+  /** A relative path after a `cd` whose target cannot be worked out (a
+   * variable, `cd -`, `popd`, or a subshell that may end before it): which
+   * file it names is unknown, so it is not read. */
+  unresolved?: true;
 }
 
 /** One of the agent's earlier tool calls, as the check sees it. */
@@ -63,10 +68,13 @@ export interface ScriptFile extends ScriptRef {
   content: string | null;
   truncated: boolean;
   missing: boolean;
-  /** Not read, because its name says it may hold credentials
-   * (`mayHoldSecrets`): its content would reach the check's model and
-   * everyone the conversation is shared with. */
+  /** Not read, because its name or real path says it may hold credentials or
+   * private settings (`mayHoldSecrets`, `/proc`, a home dotfile): its content
+   * would reach the check's model and everyone the conversation is shared
+   * with. */
   withheld?: boolean;
+  /** For a project script: package.json is too large to read whole. */
+  tooLarge?: true;
 }
 
 /** Names that hold credentials more often than code: `source .env` is a
@@ -79,17 +87,43 @@ export function mayHoldSecrets(path: string): boolean {
   return SECRET_NAME.test(path) || SECRET_DIR.test(path);
 }
 
+const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
+
 const INTERPRETERS = new Set([
   "node", "nodejs", "python", "python2", "python3", "bash", "sh", "zsh", "dash", "ksh",
   "ruby", "perl", "php", "bun", "tsx", "ts-node", "deno", "pwsh", "powershell",
 ]);
 
-/** Flags after which an interpreter runs inline code or a module, not a file:
- * the code is in the command already, so there is no script to read. */
-const INLINE_FLAGS = new Set(["-e", "--eval", "-p", "--print", "-c", "-m", "-Command", "-command", "-EncodedCommand"]);
+/**
+ * Each interpreter's flags: `inline` ones run code or a module given in the
+ * command, so there is no script to read; `value` ones take the next word,
+ * so it is not the script. Kept apart per interpreter because the same letter
+ * differs: `-e` is inline code for node and errexit for bash, `-I` takes a
+ * directory for ruby and nothing for python.
+ */
+interface Flags { inline: ReadonlySet<string>; value: ReadonlySet<string> }
 
-/** Flags that take the next word as their value, so it is not the script. */
-const VALUE_FLAGS = new Set(["-r", "--require", "--import", "--loader", "-W", "-X", "--env-file", "-I", "-o", "--conditions"]);
+const JS_FLAGS: Flags = {
+  inline: new Set(["-e", "--eval", "-p", "--print"]),
+  value: new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "--env-file", "--conditions", "-C", "--input-type"]),
+};
+const SHELL_FLAGS: Flags = { inline: new Set(["-c"]), value: new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]) };
+const PYTHON_FLAGS: Flags = { inline: new Set(["-c", "-m"]), value: new Set(["-W", "-X", "--check-hash-based-pycs"]) };
+const RUBY_PERL_FLAGS: Flags = { inline: new Set(["-e", "-E"]), value: new Set(["-I", "-r", "-M", "-C"]) };
+const PHP_FLAGS: Flags = { inline: new Set(["-r", "-R", "-B", "-E"]), value: new Set(["-c", "-d", "-z"]) };
+const PWSH_FLAGS: Flags = {
+  inline: new Set(["-Command", "-command", "-c", "-EncodedCommand", "-encodedcommand", "-e"]),
+  value: new Set(["-ExecutionPolicy", "-executionpolicy", "-ex", "-WorkingDirectory", "-wd", "-ConfigurationName", "-OutputFormat", "-InputFormat"]),
+};
+
+function flagsOf(name: string): Flags {
+  if (SHELLS.has(name)) return SHELL_FLAGS;
+  if (name.startsWith("python")) return PYTHON_FLAGS;
+  if (name === "ruby" || name === "perl") return RUBY_PERL_FLAGS;
+  if (name === "php") return PHP_FLAGS;
+  if (name === "pwsh" || name === "powershell") return PWSH_FLAGS;
+  return JS_FLAGS;
+}
 
 /** Package-manager subcommands that are commands of their own, never one of
  * the project's scripts. */
@@ -145,8 +179,6 @@ export function writtenBy(seg: Segment): string[] {
 function basename(text: string): string {
   return text.split(/[\\/]/).pop() ?? text;
 }
-
-const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
 
 /** A cluster of short flags that runs inline code: `bash -lc`, `perl -pe`,
  * `python -Bc`. */
@@ -209,15 +241,16 @@ function scriptOf(argv: readonly Word[]): Omit<ScriptRef, "modifiedBefore"> | nu
     if (words[1]?.text !== "run") return null;
     i = 2;
   }
+  const flags = flagsOf(name);
   for (; i < words.length; i++) {
     const w = words[i];
     if (w.dynamic) return null;
-    if (INLINE_FLAGS.has(w.text) || inlineCluster(name, w.text)) return null;
+    if (flags.inline.has(w.text) || inlineCluster(name, w.text)) return null;
     if (/^-File$/i.test(w.text)) {
       const target = words.at(i + 1);
       return target && !target.dynamic ? { path: target.text, via: name } : null;
     }
-    if (VALUE_FLAGS.has(w.text)) {
+    if (flags.value.has(w.text)) {
       i++;
       continue;
     }
@@ -227,37 +260,94 @@ function scriptOf(argv: readonly Word[]): Omit<ScriptRef, "modifiedBefore"> | nu
   return null;
 }
 
+/** Where a `cd`/`pushd`/`popd` segment leaves the shell, relative to where
+ * the command started ("" is there): undefined when the segment is not one,
+ * null when where it goes cannot be worked out. */
+function cdTarget(seg: Segment, dir: string | null): string | null | undefined {
+  const argv = unwrap(seg.argv);
+  const name = argv.at(0)?.text;
+  if (name === "popd") return null;
+  if (name !== "cd" && name !== "pushd") return undefined;
+  const args = argv.slice(1).filter((w) => w.dynamic || !/^-[LPe@]+$/.test(w.text));
+  const target = args.at(0);
+  if (!target) return "~";
+  if (target.dynamic || target.text === "-" || args.length > 1) return null;
+  return resolveIn(dir, target.text);
+}
+
+/** A path as the shell will mean it after the `cd`s so far: unchanged when
+ * absolute or under `~`, null when it is relative to somewhere unknown. */
+function resolveIn(dir: string | null, path: string): string | null {
+  if (path.startsWith("/") || path === "~" || path.startsWith("~/") || /^[A-Za-z]:[\\/]/.test(path)) return path;
+  if (dir === "") return path;
+  if (dir === null) return null;
+  return posix.normalize(posix.join(dir, path));
+}
+
+/** Two paths one command names, both resolved from where it started: two
+ * relative ones are the same file only when equal (`run.sh` written at the
+ * top is not `tools/run.sh`); otherwise as `samePath` reads them. */
+function sameInCommand(a: string, b: string): boolean {
+  const rel = (p: string) => !p.startsWith("/") && !p.startsWith("~") && !/^[A-Za-z]:[\\/]/.test(p);
+  return rel(a) && rel(b) ? posix.normalize(a) === posix.normalize(b) : samePath(a, b);
+}
+
 /**
  * The scripts a command runs, in order, at most `SCRIPTS_MAX`, each once.
  * Empty for a command it cannot parse, and for one that runs nothing read
  * here: then the check judges the command alone, as before.
+ *
+ * A path is the file the shell will run: `cd tools && bash deploy.sh` runs
+ * `tools/deploy.sh`. After a `cd` whose target is unknown, a relative path
+ * is `unresolved`. A subshell (`( cd x; … )`) may end before a later part,
+ * and the parser flattens it, so a `cd` in a command that has one counts as
+ * unknown.
  */
 export function scriptsRun(command: string): ScriptRef[] {
   const parsed = parseCommand(command);
   if (!parsed.ok) return [];
+  const subshell = /(^|[^$])\(/.test(command);
   const out: ScriptRef[] = [];
   const written: string[] = [];
+  let dir: string | null = "";
   for (const seg of parsed.segments) {
-    const found = scriptOf(seg.argv);
-    if (found && !out.some((s) => s.path === found.path && s.packageScript === found.packageScript)) {
-      out.push({ ...found, modifiedBefore: written.some((w) => samePath(w, found.path)) });
+    const cd = cdTarget(seg, dir);
+    if (cd !== undefined) {
+      dir = subshell ? null : cd;
+      continue;
     }
-    written.push(...writtenBy(seg));
+    const found = scriptOf(seg.argv);
+    if (found) {
+      const at = resolveIn(dir, found.path);
+      const ref: ScriptRef = {
+        ...found,
+        path: at ?? found.path,
+        modifiedBefore: at !== null && written.some((w) => sameInCommand(w, at)),
+        ...(at === null ? { unresolved: true as const } : {}),
+      };
+      if (!out.some((s) => s.path === ref.path && s.packageScript === ref.packageScript)) out.push(ref);
+    }
+    for (const w of writtenBy(seg)) {
+      const at = resolveIn(dir, w);
+      if (at !== null) written.push(at);
+    }
   }
   return out.slice(0, SCRIPTS_MAX);
 }
 
 /**
  * The agent's tool calls in the messages being sent, oldest first, with their
- * arguments parsed. Never their results and never the assistant's text. The
- * call being checked is left out: it is the action.
+ * arguments parsed. Never their results and never the assistant's text. Only
+ * the calls before the one being checked: it is the action, and the calls
+ * after it in the same batch have not run yet, so a file one of them writes
+ * is not on disk.
  */
 export function priorCalls(messages: readonly ChatMessage[], exceptCallId: string | null): PriorCall[] {
   const out: PriorCall[] = [];
   for (const m of messages) {
     if (m.role !== "assistant" || !m.tool_calls) continue;
     for (const call of m.tool_calls) {
-      if (call.id === exceptCallId) continue;
+      if (call.id === exceptCallId) return out;
       let args: Record<string, unknown> = {};
       try {
         const parsed: unknown = JSON.parse(call.function.arguments);
@@ -372,4 +462,15 @@ export function packageScriptLine(packageJson: string, name: string): string | n
   } catch {
     return null;
   }
+}
+
+/**
+ * Text cut to at most `max` bytes of UTF-8, and whether it was. The cut never
+ * splits a character, and a character `head -c` already split at the end of
+ * what it read (shown as U+FFFD) is dropped.
+ */
+export function cutToBytes(text: string, max: number): { text: string; truncated: boolean } {
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= max) return { text, truncated: false };
+  return { text: bytes.subarray(0, max).toString("utf8").replace(/\uFFFD+$/, ""), truncated: true };
 }

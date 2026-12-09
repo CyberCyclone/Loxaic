@@ -383,10 +383,47 @@ describe("the permission check (auto mode outside isolation)", () => {
     expect(request).toMatchObject({ check: { scripts: [{ path: ".env", via: "source", withheld: true, missing: false }] } });
     expect(JSON.stringify(request)).not.toContain("sk-live-do-not-leak");
     const text = checkRequests().at(-1)?.messages[0].content as string;
-    expect(text).toContain("It was not read: its name says it may hold credentials.");
+    expect(text).toContain("It was not read: its name or place says it may hold credentials or private settings.");
     // Only the earlier call that wrote it shows what went in: the agent's own
     // arguments, which the run already had.
     expect(text.split("sk-live-do-not-leak")).toHaveLength(2);
+    getRun(streamId)?.approvals.entries().next().value?.[1](false, { userId: ownerId, always: false });
+    await waitFor("the run to end", () => (getRunByConversation(convId) ? null : true));
+  }, 30_000);
+
+  it("reads the script a cd leads to, never the workspace's file of the same name", async () => {
+    const convId = await newConversation();
+    const match = `perm-${uuid().slice(0, 8)}`;
+    useScenario(match, [
+      bash("mkdir -p tools && printf 'echo in-tools' > tools/run.sh && printf 'echo at-the-top' > run.sh"),
+      bash("cd tools && bash run.sh classifier-ask"),
+    ]);
+    const { streamId } = await startAgentRun({ userId: ownerId, content: `please ${match}`, model: MODEL, mode: "auto", conversationId: convId });
+    const request = await waitFor("the run to ask", async () => {
+      const records = await getStreamBroker().readFrom(streamId, 0);
+      return (records.map((r) => r.event).find((e) => e.kind === "approval.request") ?? null) as Record<string, unknown> | null;
+    });
+    expect(request).toMatchObject({ check: { scripts: [{ path: "tools/run.sh", content: "echo in-tools", written_by: "agent" }] } });
+    expect(JSON.stringify(request)).not.toContain("echo at-the-top");
+    getRun(streamId)?.approvals.entries().next().value?.[1](false, { userId: ownerId, always: false });
+    await waitFor("the run to end", () => (getRunByConversation(convId) ? null : true));
+  }, 30_000);
+
+  it("says when package.json is too large to look a script up in", async () => {
+    const convId = await newConversation();
+    const match = `perm-${uuid().slice(0, 8)}`;
+    useScenario(match, [
+      // Leading spaces are valid JSON; past the read cap the end is cut off.
+      bash(`head -c 70000 /dev/zero | tr '\\0' ' ' > package.json && printf '{"scripts":{"go":"node x.js"}}' >> package.json`),
+      bash("npm run go classifier-ask"),
+    ]);
+    const { streamId } = await startAgentRun({ userId: ownerId, content: `please ${match}`, model: MODEL, mode: "auto", conversationId: convId });
+    const request = await waitFor("the run to ask", async () => {
+      const records = await getStreamBroker().readFrom(streamId, 0);
+      return (records.map((r) => r.event).find((e) => e.kind === "approval.request") ?? null) as Record<string, unknown> | null;
+    });
+    expect(request).toMatchObject({ check: { scripts: [{ path: "package.json", package_script: "go", too_large: true, truncated: false }] } });
+    expect(checkRequests().at(-1)?.messages[0].content).toContain("It was not read: package.json is too large to look the script up in.");
     getRun(streamId)?.approvals.entries().next().value?.[1](false, { userId: ownerId, always: false });
     await waitFor("the run to end", () => (getRunByConversation(convId) ? null : true));
   }, 30_000);
@@ -617,6 +654,17 @@ describe("a check's ASK goes back to the agent first", () => {
     expect(asked).toHaveLength(1);
     expect(asked[0]).toMatchObject({ check: { outcome: "ask", risk: "medium", refusals: 2 } });
     expect(results[2]).toMatchObject({ permission: { answer: "denied" } });
+  }, 30_000);
+
+  it("starts counting again once the person has been asked", async () => {
+    const { asked, results } = await steps(await newConversation(), [
+      bash("touch classifier-doubt-1.txt"),
+      bash("touch classifier-doubt-2.txt"),
+      bash("touch classifier-doubt-3.txt"),
+      bash("touch classifier-doubt-4.txt"),
+    ]);
+    expect(results.map((r) => r.permission?.by)).toEqual(["checked-refused", "checked-refused", "asked", "checked-refused"]);
+    expect(asked).toHaveLength(1);
   }, 30_000);
 
   it("starts counting again once a call runs", async () => {

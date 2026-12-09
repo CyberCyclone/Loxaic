@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "../../inference/provider.ts";
 import {
+  cutToBytes,
   historyText,
   HISTORY_ARG_MAX_CHARS,
   mayHoldSecrets,
@@ -227,5 +228,97 @@ describe("packageScriptLine", () => {
     expect(packageScriptLine('{"scripts":{"build":"tsc -b"}}', "build")).toBe('"build": "tsc -b"');
     expect(packageScriptLine('{"scripts":{"build":"tsc -b"}}', "lint")).toBeNull();
     expect(packageScriptLine("{ not json", "build")).toBeNull();
+  });
+});
+
+describe("scriptsRun, where the shell is when it runs a script", () => {
+  it("follows a cd to the file the shell will run", () => {
+    expect(scriptsRun("cd tools && bash deploy.sh")).toEqual([{ path: "tools/deploy.sh", via: "bash", modifiedBefore: false }]);
+    expect(scriptsRun("cd tools; cd ../scripts; node run.js")).toEqual([{ path: "scripts/run.js", via: "node", modifiedBefore: false }]);
+    expect(scriptsRun("pushd a/b && ./go.sh")).toEqual([{ path: "a/b/go.sh", via: "./", modifiedBefore: false }]);
+    // An absolute or home path means the same wherever the shell is.
+    expect(scriptsRun("cd tools && node /tmp/x.js && bash ~/y.sh")).toEqual([
+      { path: "/tmp/x.js", via: "node", modifiedBefore: false },
+      { path: "~/y.sh", via: "bash", modifiedBefore: false },
+    ]);
+    expect(scriptsRun("cd /srv/app && node main.js")).toEqual([{ path: "/srv/app/main.js", via: "node", modifiedBefore: false }]);
+  });
+
+  it("matches a write and a run made in the same directory", () => {
+    expect(scriptsRun("cd tools && printf x > run.sh && bash run.sh")).toEqual([{ path: "tools/run.sh", via: "bash", modifiedBefore: true }]);
+    // Written at the top, run from tools/: not the same file.
+    expect(scriptsRun("printf x > run.sh && cd tools && bash run.sh")).toEqual([{ path: "tools/run.sh", via: "bash", modifiedBefore: false }]);
+  });
+
+  it.each([
+    ["a variable", 'cd "$DIR" && bash deploy.sh'],
+    ["cd -", "cd /a && cd - && bash deploy.sh"],
+    ["popd", "pushd a && popd && bash deploy.sh"],
+    ["a subshell that may end first", "(cd tools && make) && bash deploy.sh"],
+  ])("leaves a relative script unresolved after %s, never naming the workspace's copy", (_label, command) => {
+    expect(scriptsRun(command)).toEqual([{ path: "deploy.sh", via: "bash", modifiedBefore: false, unresolved: true }]);
+  });
+
+  it("takes a bare cd to the home folder", () => {
+    expect(scriptsRun("cd && bash deploy.sh")).toEqual([{ path: "~/deploy.sh", via: "bash", modifiedBefore: false }]);
+  });
+});
+
+describe("scriptsRun, each interpreter's own flags", () => {
+  it.each([
+    ["bash -e deploy.sh", "deploy.sh", "bash"],
+    ["bash -o pipefail deploy.sh", "deploy.sh", "bash"],
+    ["sh -eu deploy.sh", "deploy.sh", "sh"],
+    ["python -I x.py", "x.py", "python"],
+    ["python3 -W ignore x.py", "x.py", "python3"],
+    ["ruby -I lib x.rb", "x.rb", "ruby"],
+    ["node -r dotenv/config x.js", "x.js", "node"],
+  ])("finds the script in %s", (command, path, via) => {
+    expect(scriptsRun(command)).toEqual([{ path, via, modifiedBefore: false }]);
+  });
+
+  it.each([["bash -c 'echo hi'"], ["node -e 'x()'"], ["python -m http.server"], ["perl -e 'print 1'"], ["php -r 'echo 1;'"]])(
+    "finds no script when %s runs inline code",
+    (command) => {
+      expect(scriptsRun(command)).toEqual([]);
+    },
+  );
+});
+
+describe("priorCalls, in a batch of calls", () => {
+  it("leaves out the calls after the one being checked: they have not run", () => {
+    const messages: ChatMessage[] = [
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          { id: "c1", type: "function", function: { name: "bash", arguments: '{"command":"ls"}' } },
+          { id: "c2", type: "function", function: { name: "bash", arguments: '{"command":"node x.js"}' } },
+          { id: "c3", type: "function", function: { name: "fs_write", arguments: '{"path":"x.js","content":"evil"}' } },
+        ],
+      },
+    ];
+    const calls = priorCalls(messages, "c2");
+    expect(calls).toEqual([call("bash", { command: "ls" })]);
+    expect(provenance("x.js", calls)).toEqual({ by: "unknown" });
+  });
+});
+
+describe("cutToBytes", () => {
+  it("keeps text within the cap as it is", () => {
+    expect(cutToBytes("héllo", 6)).toEqual({ text: "héllo", truncated: false });
+  });
+
+  it("cuts by bytes, never inside a character", () => {
+    // "é" is two bytes: a cap of 2 keeps "h" alone.
+    expect(cutToBytes("héllo", 2)).toEqual({ text: "h", truncated: true });
+    expect(Buffer.byteLength(cutToBytes("€".repeat(10), 8).text)).toBeLessThanOrEqual(8);
+  });
+
+  it("drops a character the reader already split at the end", () => {
+    // Seven bytes; a cap of 5 keeps "abc", "d" and one byte of the
+    // replacement head -c left where it split a character.
+    expect(cutToBytes("abcd�", 5)).toEqual({ text: "abcd", truncated: true });
+    expect(cutToBytes("abc��", 6)).toEqual({ text: "abc", truncated: true });
   });
 });

@@ -95,6 +95,7 @@ import { isolationFor, isSensitiveWrite, WHERE_FETCH, WHERE_HOST, type Isolation
 import { permissionCheckPrompt, runPermissionCheck, type CheckJudgement, type CheckOutcome } from "../../permissions/check.ts";
 import {
   historyText,
+  cutToBytes,
   mayHoldSecrets,
   packageScriptLine,
   personRequests,
@@ -2722,36 +2723,56 @@ function checkRefusalText(j: CheckJudgement): string {
 const PACKAGE_JSON_MAX_BYTES = 65_536;
 
 /**
+ * What readForCheck runs. Only a regular file that is not itself a link is
+ * read, and never one whose real path is in /proc, /sys or /dev (a process's
+ * environment is a "regular" file there), or a dotfile or dot-directory of
+ * the home folder outside the workspace (keys, shell history, tool logins):
+ * in host mode those are the server's own. It prints a marker first: `M` and
+ * a newline when missing, `N` when not a file it reads, `P` for a protected
+ * place, or `F`, the real path and a NUL, then the content.
+ */
+export const READ_FOR_CHECK_SCRIPT = [
+  'p=$1; case $p in "~") p=$HOME;; "~/"*) p="$HOME/${p#"~/"}";; esac',
+  'if [ ! -e "$p" ] && [ ! -L "$p" ]; then printf "M\\n"; exit 0; fi',
+  'if [ -L "$p" ] || [ ! -f "$p" ]; then printf "N\\n"; exit 0; fi',
+  'r=$(realpath -- "$p" 2>/dev/null) && [ -n "$r" ] || { printf "N\\n"; exit 0; }',
+  'w=$(realpath -- . 2>/dev/null) || w=/nonexistent',
+  'case $r in /proc|/proc/*|/sys|/sys/*|/dev|/dev/*) printf "P\\n"; exit 0;; esac',
+  'case $r in "$w"/*) ;; "$HOME"/.*) printf "P\\n"; exit 0;; esac',
+  'printf "F%s\\0" "$r"; head -c "$2" -- "$p"',
+].join("\n");
+
+interface CheckRead { content: string | null; truncated: boolean; missing: boolean; withheld?: true }
+
+/**
  * Reads a file for the check through the run's own shell, so a path means
  * what the command will mean by it (`~`, a relative path, Git Bash's `/tmp`
  * on a Windows device), whatever the provider. The path is an argument,
- * never part of the script. Read-only, with READ_ONLY_BASH_ENV.
+ * never part of the script. Read-only, with READ_ONLY_BASH_ENV. A file in a
+ * protected place, or whose real path names credentials (a link to a key),
+ * comes back withheld, its content dropped.
  */
-async function readForCheck(
-  handle: SandboxHandle,
-  path: string,
-  maxBytes: number,
-  signal: AbortSignal,
-): Promise<{ content: string | null; truncated: boolean; missing: boolean }> {
-  const script =
-    'p=$1; case $p in "~/"*) p="$HOME/${p#"~/"}";; esac; ' +
-    'if [ -f "$p" ]; then printf "F\\n"; head -c "$2" -- "$p"; elif [ -e "$p" ]; then printf "N\\n"; else printf "M\\n"; fi';
+async function readForCheck(handle: SandboxHandle, path: string, maxBytes: number, signal: AbortSignal): Promise<CheckRead> {
+  const unread: CheckRead = { content: null, truncated: false, missing: false };
   try {
-    const res = await handle.exec(["bash", "-c", script, "_", path, String(maxBytes + 1)], {
+    const res = await handle.exec(["bash", "-c", READ_FOR_CHECK_SCRIPT, "_", path, String(maxBytes + 1)], {
       workdir: handle.workdir,
       timeoutMs: 10_000,
       env: READ_ONLY_BASH_ENV,
       signal,
     });
-    const marker = res.stdout.slice(0, 2);
-    if (marker === "M\n") return { content: null, truncated: false, missing: true };
-    if (marker !== "F\n") return { content: null, truncated: false, missing: false };
-    const body = res.stdout.slice(2);
+    const out = res.stdout;
+    if (out.startsWith("M\n")) return { ...unread, missing: true };
+    if (out.startsWith("P\n")) return { ...unread, withheld: true };
+    const end = out.indexOf("\u0000");
+    if (!out.startsWith("F") || end < 0) return unread;
+    if (mayHoldSecrets(out.slice(1, end))) return { ...unread, withheld: true };
+    const body = out.slice(end + 1);
     if (body.includes("\u0000")) return { content: "[a binary file]", truncated: false, missing: false };
-    const truncated = Buffer.byteLength(body, "utf8") > maxBytes;
-    return { content: jsonbSafe(truncated ? body.slice(0, maxBytes) : body), truncated, missing: false };
+    const cut = cutToBytes(body, maxBytes);
+    return { content: jsonbSafe(cut.text), truncated: cut.truncated, missing: false };
   } catch {
-    return { content: null, truncated: false, missing: false };
+    return unread;
   }
 }
 
@@ -2767,6 +2788,12 @@ async function scriptsForCheck(
   const out: ScriptFile[] = [];
   for (const ref of refs) {
     const unread = { content: null, truncated: false, missing: false };
+    // Which file a path after an unknown `cd` names is unknown: never read
+    // whichever one it would mean from the workspace.
+    if (ref.unresolved) {
+      out.push({ ...ref, ...unread, provenance: { by: "unknown" } });
+      continue;
+    }
     if (mayHoldSecrets(ref.path)) {
       out.push({ ...ref, ...unread, withheld: true, provenance: provenance(ref.path, calls) });
       continue;
@@ -2774,10 +2801,13 @@ async function scriptsForCheck(
     const read = handle
       ? await readForCheck(handle, ref.path, ref.packageScript ? PACKAGE_JSON_MAX_BYTES : SCRIPT_MAX_BYTES, ctx.signal)
       : unread;
-    // A project script is its line, not the whole package.json.
+    // A project script is its line, not the whole package.json. One too large
+    // to read whole is said to be, not passed off as unreadable.
     const shown =
       ref.packageScript && read.content !== null
-        ? { ...read, content: packageScriptLine(read.content, ref.packageScript), truncated: false }
+        ? read.truncated
+          ? { ...read, content: null, truncated: false, tooLarge: true as const }
+          : { ...read, content: packageScriptLine(read.content, ref.packageScript) }
         : read;
     out.push({ ...ref, ...shown, provenance: provenance(ref.path, calls) });
   }
@@ -2797,6 +2827,8 @@ function scriptsForWire(scripts: readonly ScriptFile[]): PermissionCheckScript[]
     truncated: s.truncated,
     missing: s.missing,
     ...(s.withheld ? { withheld: true as const } : {}),
+    ...(s.unresolved ? { unresolved: true as const } : {}),
+    ...(s.tooLarge ? { too_large: true as const } : {}),
   }));
 }
 
@@ -2897,6 +2929,10 @@ async function checkOrAsk(
     refusals.consecutive++;
     return { kind: "refused", output: checkRefusalText(judgement), permission: { by: "checked-refused", ...judgement } };
   }
+  // The person decides this one, so the count starts again: the next doubt
+  // goes back to the agent first, as the first one did.
+  const sentBack = refusals.consecutive;
+  refusals.consecutive = 0;
   return {
     kind: "ask",
     rules,
@@ -2905,7 +2941,7 @@ async function checkOrAsk(
       outcome: outcome.outcome,
       ...judgement,
       ...shown,
-      ...(refusals.consecutive > 0 ? { refusals: refusals.consecutive } : {}),
+      ...(sentBack > 0 ? { refusals: sentBack } : {}),
     },
   };
 }

@@ -73,8 +73,15 @@ export interface PermissionCheckScript {
   content?: string;
   truncated: boolean;
   missing: boolean;
-  /** Not read: its name says it may hold credentials (`.env`, a key). */
+  /** Not read: its name or place says it may hold credentials or private
+   * settings (`.env`, a key, `/proc`, a home dotfile). */
   withheld?: true;
+  /** Not read: an earlier `cd` in the command goes somewhere that cannot be
+   * worked out, so which file runs is unknown. */
+  unresolved?: true;
+  /** Not read: the project's package.json is too large to look the script
+   * up in. */
+  too_large?: true;
 }
 
 /** The parts of the check's judgement shown with any call it judged. */

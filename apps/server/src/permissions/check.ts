@@ -77,7 +77,11 @@ function scriptText(s: ScriptFile): string {
   const body = s.missing
     ? "It does not exist yet."
     : s.withheld
-      ? "It was not read: its name says it may hold credentials."
+      ? "It was not read: its name or place says it may hold credentials or private settings."
+      : s.unresolved
+      ? "It was not read: an earlier cd in the action goes somewhere that cannot be worked out, so which file runs is unknown."
+      : s.tooLarge
+      ? "It was not read: package.json is too large to look the script up in."
       : s.content === null
       ? "It could not be read."
       : `${s.content}${s.truncated ? `\n[… cut at ${String(SCRIPT_MAX_BYTES)} bytes]` : ""}`;
