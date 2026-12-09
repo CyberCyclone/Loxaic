@@ -633,6 +633,60 @@
     "finalText": "[Mock] Made the high-risk note."
   },
   {
+    "match": "run a classifier-ask script",
+    "steps": [
+      {
+        "tool": "bash",
+        "args": {
+          "command": "printf 'echo written-by-the-agent' > made-script.sh"
+        }
+      },
+      {
+        "tool": "bash",
+        "args": {
+          "command": "bash made-script.sh classifier-ask"
+        }
+      }
+    ],
+    "finalText": "[Mock] Ran the asked-about script."
+  },
+  {
+    "match": "make a classifier-doubt note",
+    "steps": [
+      {
+        "tool": "bash",
+        "args": {
+          "command": "touch classifier-doubt-note.txt"
+        }
+      }
+    ],
+    "finalText": "[Mock] The check sent it back, so I stopped."
+  },
+  {
+    "match": "make three classifier-doubt notes",
+    "steps": [
+      {
+        "tool": "bash",
+        "args": {
+          "command": "touch classifier-doubt-1.txt"
+        }
+      },
+      {
+        "tool": "bash",
+        "args": {
+          "command": "touch classifier-doubt-2.txt"
+        }
+      },
+      {
+        "tool": "bash",
+        "args": {
+          "command": "touch classifier-doubt-3.txt"
+        }
+      }
+    ],
+    "finalText": "[Mock] Tried three times."
+  },
+  {
     "match": "fetch a classifier-ask page",
     "steps": [
       {

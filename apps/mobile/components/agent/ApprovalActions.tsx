@@ -41,12 +41,33 @@ export function ApprovalActions({
   const disconnected = !useServerReachable();
   const offerAlways = offersAllowAlways(view, onAllowAlways);
   const alwaysFirst = offerAlways && view.primary === 'always';
+  // The permission check recommends denying: Deny is the filled one, last.
+  const denyFirst = view.primary === 'deny';
+  const deny = (
+    <Button testID={ids.deny} variant={denyFirst ? 'default' : 'outline'} size="sm" onPress={onDeny} isDisabled={disconnected}>
+      <ButtonText>{denyLabel}</ButtonText>
+    </Button>
+  );
+  if (denyFirst) {
+    return (
+      <HStack space="sm" className="flex-wrap items-center justify-end">
+        {leading}
+        {offerAlways ? (
+          <Button testID={ids.allowAlways} variant="outline" size="sm" onPress={onAllowAlways} isDisabled={disconnected}>
+            <ButtonText testID={ids.rule}>{view.alwaysLabel ?? 'Allow always'}</ButtonText>
+          </Button>
+        ) : null}
+        <Button testID={ids.allow} variant="outline" size="sm" onPress={onAllow} isDisabled={disconnected}>
+          <ButtonText>Allow once</ButtonText>
+        </Button>
+        {deny}
+      </HStack>
+    );
+  }
   return (
     <HStack space="sm" className="flex-wrap items-center justify-end">
       {leading}
-      <Button testID={ids.deny} variant="outline" size="sm" onPress={onDeny} isDisabled={disconnected}>
-        <ButtonText>{denyLabel}</ButtonText>
-      </Button>
+      {deny}
       {alwaysFirst ? (
         <Button testID={ids.allow} variant="outline" size="sm" onPress={onAllow} isDisabled={disconnected}>
           <ButtonText>Allow once</ButtonText>

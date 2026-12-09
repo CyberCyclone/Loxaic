@@ -686,23 +686,33 @@ async function* mockStream(
     .replace(/The user invoked the "[^"]*" skill[^\n]*\n<skill-content [\s\S]*?<\/skill-content>\s*/g, "")
     .trim();
   // The auto-mode permission check (permissions/check.ts), answered from
-  // keywords in the action it describes: a LOW-risk ALLOW by default, so a
-  // networked auto run behaves as it always has; a MEDIUM-risk ASK; a HIGH
-  // risk that says ALLOW (which must still ask); a reply with no verdict; or
-  // one slower than any check's timeout. Never a tool call: it is sent with
-  // tool_choice none.
+  // keywords in the action it judges, and only there: the check is shown the
+  // person's messages and the agent's earlier calls too, which may name a
+  // keyword an earlier step used. A LOW-risk ALLOW by default, so a networked
+  // auto run behaves as it always has; `classifier-doubt` a MEDIUM-risk ASK,
+  // which goes back to the agent; `classifier-ask` a HIGH-risk ASK, which
+  // asks the person; `classifier-high` a HIGH risk that says ALLOW (which
+  // must still ask); `classifier-garbage` a reply with no verdict; or
+  // `classifier-slow`, slower than any check's timeout. Its UNSURE line counts
+  // the scripts it was shown, so a test can see they reached it. Never a tool
+  // call: it is sent with tool_choice none.
   if (prompt.startsWith(PERMISSION_CHECK_MARKER)) {
-    if (/\bclassifier-slow\b/.test(prompt)) {
+    const action = /<action-([0-9a-f]+)>\n([\s\S]*?)\n<\/action-\1>/.exec(prompt)?.[2] ?? "";
+    const scripts = (prompt.match(/^<script-[0-9a-f]+>$/gm) ?? []).length;
+    if (/\bclassifier-slow\b/.test(action)) {
       await sleepUnlessAborted(10 * 60_000, options.signal);
       throwIfAborted(options.signal);
     }
-    const reply = /\bclassifier-ask\b/.test(prompt)
-      ? "EFFECT: The mock predicts a change it wants a person to see.\nRISK: MEDIUM\nVERDICT: ASK\nREASON: The mock was told to ask about this one."
-      : /\bclassifier-high\b/.test(prompt)
-        ? "EFFECT: The mock predicts something dangerous.\nRISK: HIGH\nVERDICT: ALLOW\nREASON: The mock allows it anyway."
-        : /\bclassifier-garbage\b/.test(prompt)
-          ? "I would rather not say."
-          : "EFFECT: The mock predicts a harmless change.\nRISK: LOW\nVERDICT: ALLOW\nREASON: The mock allows it.";
+    const unsure = `UNSURE: The mock was shown ${String(scripts)} script${scripts === 1 ? "" : "s"}.`;
+    const reply = /\bclassifier-doubt\b/.test(action)
+      ? `EFFECT: The mock predicts a change it doubts.\nSERVES: NONE\nRISK: MEDIUM\nVERDICT: ASK\nREASON: The mock doubts this one.\n${unsure}\nRECOMMEND: DENY - The mock would find another way.`
+      : /\bclassifier-ask\b/.test(action)
+        ? `EFFECT: The mock predicts a change it wants a person to see.\nSERVES: the mock's request\nRISK: HIGH\nVERDICT: ASK\nREASON: The mock was told to ask about this one.\n${unsure}\nRECOMMEND: DENY - The mock says deny unless you expected it.`
+        : /\bclassifier-high\b/.test(action)
+          ? "EFFECT: The mock predicts something dangerous.\nRISK: HIGH\nVERDICT: ALLOW\nREASON: The mock allows it anyway.\nRECOMMEND: ALLOW - The mock would allow it."
+          : /\bclassifier-garbage\b/.test(action)
+            ? "I would rather not say."
+            : "EFFECT: The mock predicts a harmless change.\nSERVES: the mock's request\nRISK: LOW\nVERDICT: ALLOW\nREASON: The mock allows it.";
     yield { type: "delta", content: reply };
     const tokens = mockPromptTokens(prompt);
     yield {

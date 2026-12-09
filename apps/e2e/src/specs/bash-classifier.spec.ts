@@ -2,11 +2,16 @@
  * Auto mode's permission check (apps/server/src/permissions/check.ts): where
  * a sandbox has the network, a command that is not read-only and that no rule
  * covers is checked by the model before it runs, and so is a web fetch. The
- * check sees only the action, never the conversation, and says what it would
- * do and how risky it is. The mock answers a low-risk ALLOW unless the action
- * names `classifier-ask` (a medium-risk ASK), `classifier-high` (a high risk
- * with ALLOW, which must still ask) or `classifier-slow` (no answer in time),
- * so each case below picks the answer with its scenario's action.
+ * check sees the person's own messages, the agent's earlier calls and the
+ * scripts the command runs, never the agent's prose or a tool's output, and
+ * says what the call would do, how risky it is, which request it serves and
+ * what it recommends. Its verdict stays on the call's card whichever way it
+ * went. The mock answers a low-risk ALLOW unless the action names
+ * `classifier-doubt` (a medium-risk ASK, sent back to the agent),
+ * `classifier-ask` (a high-risk ASK, which asks the person), `classifier-high`
+ * (a high risk with ALLOW, which must still ask) or `classifier-slow` (no
+ * answer in time), so each case below picks the answer with its scenario's
+ * action.
  *
  * With the network off the sandbox contains the command, and auto mode runs
  * it without a check, as it always has.
@@ -32,6 +37,9 @@ const ASKED = 'make a classifier-ask note';
 const SLOW = 'make a classifier-slow note';
 const HIGH = 'make a classifier-high note';
 const FETCH_ASKED = 'fetch a classifier-ask page';
+const SCRIPT = 'run a classifier-ask script';
+const DOUBTED = 'make a classifier-doubt note';
+const DOUBTED_THRICE = 'make three classifier-doubt notes';
 
 describe('the auto-mode permission check', () => {
   const creds = uniqueCreds();
@@ -65,22 +73,76 @@ describe('the auto-mode permission check', () => {
     const [result] = await getToolResults(creds, conversationId);
     expect(result).toMatchObject({ ok: true, permission: { by: 'classifier' } });
     // By the badge's own id: on a phone the keyboard can leave it off screen.
-    await waitForFreshText(`chat.toolCall.permission.${result.call_id}`, 'Allowed by the permission check');
+    await waitForFreshText(`chat.toolCall.permission.${result.call_id}`, "Allowed by auto mode's check · The mock allows it.");
+    await waitForTextIn(`chat.toolCall.effect.${result.call_id}`, 'Effect: The mock predicts a harmless change.');
     await waitForTextIn(`chat.toolCall.risk.${result.call_id}`, 'Low risk');
     await shot('classifier-allowed');
   });
 
-  it('asks the person when the check says ASK, with its reason and the rule', async function () {
+  it('asks the person about a high-risk ASK with its reason, what it serves, its doubt and its advice, and keeps the answer on the card', async function () {
     this.timeout(3 * 60_000);
     const conversationId = await autoRun(ASKED);
     await waitForVisible('agent.permission.bar');
-    await waitForTextIn('agent.permission.checkNote', 'The mock was told to ask about this one.');
+    await waitForTextIn('agent.permission.checkNote', "High risk: auto mode always asks you. The check's reason: The mock was told to ask about this one.");
     await waitForTextIn('agent.permission.effectNote', 'If allowed: The mock predicts a change it wants a person to see.');
-    await waitForTextIn('agent.permission.risk', 'Medium risk');
+    await waitForTextIn('agent.permission.serves', "Serves your request: the mock's request");
+    await waitForTextIn('agent.permission.unsure', 'Not sure: The mock was shown 0 scripts.');
+    await waitForTextIn('agent.permission.recommend', 'Recommends: Deny — The mock says deny unless you expected it.');
+    await waitForTextIn('agent.permission.risk', 'High risk');
     await waitForTextIn('agent.permission.rule', 'touch *');
     await shot('classifier-asked');
     await tap('agent.permission.deny');
     await waitForRunDone(creds, conversationId);
+    const [result] = await getToolResults(creds, conversationId);
+    expect(result).toMatchObject({ ok: false, permission: { by: 'asked', answer: 'denied', risk: 'high' } });
+    await waitForFreshText(
+      `chat.toolCall.permission.${result.call_id}`,
+      "Auto mode's check asked you · The mock was told to ask about this one. · you denied it",
+    );
+    await shot('classifier-asked-card');
+  });
+
+  it('shows a script the agent wrote before running it, and where it came from', async function () {
+    this.timeout(3 * 60_000);
+    const conversationId = await autoRun(SCRIPT);
+    await waitForVisible('agent.permission.bar');
+    await waitForTextIn('agent.permission.scriptsNote', 'Runs made-script.sh, written by the agent.');
+    await waitForTextIn('agent.permission.unsure', 'The mock was shown 1 script.');
+    await tap('agent.permission.details');
+    await waitForTextIn('agent.permission.sheet.scripts', 'made-script.sh · run by bash');
+    await waitForTextIn('agent.permission.sheet.scripts', 'Written by the agent in this conversation (bash)');
+    await waitForTextIn('agent.permission.sheet.scripts', 'echo written-by-the-agent');
+    await shot('classifier-script');
+    await tap('agent.permission.sheet.deny');
+    await waitForRunDone(creds, conversationId);
+  });
+
+  it('sends a medium-risk ASK back to the agent, asking nobody, and says so on the card', async function () {
+    this.timeout(3 * 60_000);
+    const conversationId = await autoRun(DOUBTED);
+    await waitForRunDone(creds, conversationId);
+    expect(await isVisible('agent.permission.bar')).toBe(false);
+    const [result] = await getToolResults(creds, conversationId);
+    expect(result).toMatchObject({ ok: false, permission: { by: 'checked-refused', risk: 'medium' } });
+    await waitForFreshText(
+      `chat.toolCall.permission.${result.call_id}`,
+      "Blocked by auto mode's check, and sent back to the agent · The mock doubts this one.",
+    );
+    await waitForTextIn(`chat.toolCall.effect.${result.call_id}`, 'If allowed: The mock predicts a change it doubts.');
+    await shot('classifier-sent-back');
+  });
+
+  it('asks the person about the third call in a row it would send back', async function () {
+    this.timeout(3 * 60_000);
+    const conversationId = await autoRun(DOUBTED_THRICE);
+    await waitForVisible('agent.permission.bar');
+    await waitForTextIn('agent.permission.checkNote', "It had already sent 2 of the agent's calls back to it.");
+    await waitForTextIn('agent.permission.serves', 'The check found nothing you asked for that this serves.');
+    await shot('classifier-third-asks');
+    await tap('agent.permission.deny');
+    await waitForRunDone(creds, conversationId);
+    const results = await getToolResults(creds, conversationId);
+    expect(results.map((r) => r.permission?.by)).toEqual(['checked-refused', 'checked-refused', 'asked']);
   });
 
   it('asks the person about a high risk, even when the check said ALLOW', async function () {
@@ -99,7 +161,7 @@ describe('the auto-mode permission check', () => {
     const conversationId = await autoRun(FETCH_ASKED);
     await waitForVisible('agent.permission.bar');
     await waitForTextIn('agent.permission.bar', 'web_fetch');
-    await waitForTextIn('agent.permission.risk', 'Medium risk');
+    await waitForTextIn('agent.permission.risk', 'High risk');
     await shot('classifier-web-fetch-asked');
     await tap('agent.permission.deny');
     await waitForRunDone(creds, conversationId);
@@ -110,7 +172,7 @@ describe('the auto-mode permission check', () => {
     await patchInferenceSettings({ permissionCheckTimeoutMs: 5_000 });
     const conversationId = await autoRun(SLOW);
     await waitForVisible('agent.permission.bar', 60_000);
-    await waitForTextIn('agent.permission.checkNote', 'took too long');
+    await waitForTextIn('agent.permission.checkNote', 'took too long, so it is asking you, with no recommendation. It gave no answer within 5.0 s.');
     await tap('agent.permission.deny');
     await waitForRunDone(creds, conversationId);
     await patchInferenceSettings({ permissionCheckTimeoutMs: 90_000 });

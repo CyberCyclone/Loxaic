@@ -3076,6 +3076,8 @@ export type {
   SubAgentModelMode,
   FileRestoreReport,
   PermissionCheckNote,
+  PermissionCheckScript,
+  PermissionCheckRecommendation,
   ToolPermission,
 } from "@loxaic/types";
 import { DEVICE_CAP_LOCATION, deviceLocalTime, type DeviceAnswer } from "@loxaic/types";

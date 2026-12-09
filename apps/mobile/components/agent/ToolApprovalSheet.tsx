@@ -136,7 +136,7 @@ export function ToolApprovalSheet({
           </VStack>
         ) : null}
         <ToolCallDetails tool={tool} args={args} argTestID={(key) => `${testIDBase}.arg.${key}`} />
-        <ApprovalNotes view={view} offerAlways={offerAlways} deadline={deadline} testIDBase={testIDBase} />
+        <ApprovalNotes view={view} offerAlways={offerAlways} deadline={deadline} testIDBase={testIDBase} scripts="full" />
       </VStack>
     </ReviewSheet>
   );

@@ -45,15 +45,72 @@ export interface ApprovalContext {
  * absent as low. */
 export type PermissionCheckRisk = "low" | "medium" | "high";
 
-/** What the auto-mode permission check made of a command it sent to a person. */
-export interface PermissionCheckNote {
-  by: "classifier";
-  outcome: "ask" | "timeout" | "unparseable" | "error";
-  /** The check's own one-sentence reason, when it gave one. */
+/** What the check tells the person to do. Advice only: it never decided
+ * whether the call ran. */
+export interface PermissionCheckRecommendation {
+  action: "allow" | "deny";
+  /** One sentence: what to do and why. */
+  text?: string;
+}
+
+/** A script an action runs, as the check read it just before judging. */
+export interface PermissionCheckScript {
+  /** As the command names it; `package.json` for a project script. */
+  path: string;
+  /** What runs it: `node`, `bash`, `./`, `npm run`. */
+  via: string;
+  /** For `npm run x` and its kin: the script's name, whose line is `content`. */
+  package_script?: string;
+  /** "agent": one of the agent's tool calls in this conversation wrote it.
+   * "unknown": none of its recent calls did. */
+  written_by: "agent" | "unknown";
+  /** The tool that wrote it, when the agent did. */
+  written_with?: string;
+  /** An earlier part of the same command changes it before it runs. */
+  modified_before: boolean;
+  /** What is on disk now, cut at 8 KB; absent when missing, withheld or
+   * unreadable. */
+  content?: string;
+  truncated: boolean;
+  missing: boolean;
+  /** Not read: its name or place says it may hold credentials or private
+   * settings (`.env`, a key, `/proc`, a home dotfile). */
+  withheld?: true;
+  /** Not read: an earlier `cd` in the command goes somewhere that cannot be
+   * worked out, so which file runs is unknown. */
+  unresolved?: true;
+  /** Not read: the project's package.json is too large to look the script
+   * up in. */
+  too_large?: true;
+}
+
+/** The parts of the check's judgement shown with any call it judged. */
+export interface PermissionCheckJudgement {
+  /** The check's own one-sentence reason, when it gave one; for a timeout,
+   * an unreadable reply or an error, what went wrong. */
   reason?: string;
   /** What the check predicts the action will do, in one sentence. */
   effect?: string;
   risk?: PermissionCheckRisk;
+  /** Which of the person's requests it serves, in its words. */
+  serves?: string;
+  /** It said the action serves none of the person's requests. Absent is not
+   * the same: it may simply not have said. */
+  unrelated?: true;
+  /** For an ASK: the one thing it could not establish. */
+  unsure?: string;
+  recommend?: PermissionCheckRecommendation;
+}
+
+/** What the auto-mode permission check made of a command it sent to a person. */
+export interface PermissionCheckNote extends PermissionCheckJudgement {
+  by: "classifier";
+  outcome: "ask" | "timeout" | "unparseable" | "error";
+  /** The scripts the action runs, as the check was shown them. */
+  scripts?: PermissionCheckScript[];
+  /** How many of the agent's calls in a row the check had already sent back
+   * to it before asking the person about this one. */
+  refusals?: number;
 }
 
 /**
@@ -70,18 +127,24 @@ export type ToolNotice =
   | { kind: "sandbox_allocation"; reason: "too_big" | "count" | "memory" | "cpus" }
   | { kind: "sandbox_processes"; limit: number };
 
-/** Why a call ran (or did not) without anyone being asked: a `bash` command,
- * or a write or fetch the permission check allowed. Absent on a call a person
- * approved, and from a server that predates it. */
-export interface ToolPermission {
-  by: "readonly" | "rule" | "isolated" | "classifier" | "denied" | "refused";
+/**
+ * Why a call ran or did not: a `bash` command's rule or read-only set, or the
+ * auto-mode permission check's judgement, whichever way it went:
+ * - `classifier`: the check allowed it;
+ * - `checked-refused`: the check did not, and it went back to the agent;
+ * - `asked`: the check sent it to a person, who answered (`answer`).
+ * Absent on a call a person approved with no check involved, and from a
+ * server that predates it. A client shows a `by` it does not know as nothing.
+ */
+export interface ToolPermission extends PermissionCheckJudgement {
+  by: "readonly" | "rule" | "isolated" | "classifier" | "denied" | "refused" | "checked-refused" | "asked";
   /** The rule that allowed or denied it. */
   rule?: string;
-  /** The permission check's reason for allowing it. */
-  reason?: string;
-  /** The permission check's prediction of what it would do. */
-  effect?: string;
-  risk?: PermissionCheckRisk;
+  /** For `asked`: what the person did. `unanswered`: a routine's approval
+   * window ran out. */
+  answer?: "allowed" | "denied" | "unanswered";
+  /** For `asked`: why the check sent it to the person. */
+  outcome?: PermissionCheckNote["outcome"];
 }
 
 export interface Todo { id?: string; text: string; status: "pending" | "in_progress" | "completed" }
