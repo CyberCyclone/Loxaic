@@ -7,9 +7,20 @@ import { ensureDefaultFolder, rootsPath } from "./executor-store.js";
 import { nodeWanted, remoteRunModelsAllowed, reportedNodeState, startNode as defaultStartNode, withRunModels } from "./node.js";
 import { checkSession as defaultCheckSession, clearClientSession, readClientSession } from "./client-session.js";
 
-/** How often the session is shown to the host, which renews it. better-auth
- * renews once a day of use and expires after seven idle ones. */
-export const SESSION_CHECK_MS = 12 * 60 * 60 * 1000;
+/** How often the session is shown to the host. It renews the session
+ * (better-auth renews once a day of use and expires after seven idle ones),
+ * and it is how a sign-out on the host reaches this machine: the host does
+ * not close the executor's or node's sockets when it revokes a session, so
+ * without a check they stay connected until they next reconnect. */
+export const SESSION_CHECK_MS = 60 * 60 * 1000;
+
+/** `LOXAIC_CLIENT_SESSION_CHECK_MS`: how often a headless client checks its
+ * session with the host (default hourly). For the e2e lane, which signs a
+ * client out and cannot wait an hour to see it noticed; at least a second. */
+export function sessionCheckOverride(value) {
+  const ms = Number(value);
+  return Number.isFinite(ms) && ms >= 1000 ? { sessionCheckMs: ms } : {};
+}
 
 /** Exit code for "nothing to do until someone runs --join": a service unit
  * names it in RestartPreventExitStatus so systemd does not spin on it. */

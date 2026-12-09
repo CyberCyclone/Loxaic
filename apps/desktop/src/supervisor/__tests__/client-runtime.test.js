@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import os from "node:os";
 import path from "node:path";
 import { EventEmitter } from "node:events";
-import { clientRuntimeStep, desiredChildren, EXIT_NOT_SIGNED_IN, nodeReport, runClient } from "../client-runtime.js";
+import { clientRuntimeStep, desiredChildren, EXIT_NOT_SIGNED_IN, nodeReport, runClient, SESSION_CHECK_MS, sessionCheckOverride } from "../client-runtime.js";
 import { readSecrets, updateSecrets } from "../secrets.js";
 
 const HOST = "https://loxaic-nuke.example.ts.net";
@@ -315,5 +315,16 @@ describe("runClient", () => {
     calls.nodes[0].opts.onState({ state: "unauthorized", reason: "x" });
     expect(await running).toBe(2);
     expect(calls.executors[0].stopped).toBe(true);
+  });
+});
+
+describe("the session check interval", () => {
+  it("is hourly unless overridden with at least a second", () => {
+    expect(SESSION_CHECK_MS).toBe(60 * 60 * 1000);
+    expect(sessionCheckOverride(undefined)).toEqual({});
+    expect(sessionCheckOverride("")).toEqual({});
+    expect(sessionCheckOverride("abc")).toEqual({});
+    expect(sessionCheckOverride("999")).toEqual({});
+    expect(sessionCheckOverride("2000")).toEqual({ sessionCheckMs: 2000 });
   });
 });

@@ -123,9 +123,45 @@ A headless instance reads the same `config.json` the GUI writes, so a machine
 set up through the app can be moved to a systemd unit without reconfiguring
 it. On a box that has never seen the GUI, add `--as-host` (with optional
 `--host-name`, `--bind`, and `--advertise-url`) to configure and start it as
-a Host in one step. Headless **client** mode — joining someone else's host
-with no window — is not built yet; the flag exits with a message rather than
-silently starting a host instead.
+a Host in one step.
+
+#### Joining a host (headless client)
+
+A machine with no screen can also join a host instead of being one: a GPU box
+whose models you want in your Loxaic, listed under Settings › Devices like any
+desktop. Sign it in once from a terminal; the password is asked for and never
+echoed, and never accepted on the command line:
+
+```bash
+ssh -t box 'ELECTRON_RUN_AS_NODE=1 /opt/Loxaic/loxaic /opt/Loxaic/resources/app/src/headless.js --join https://your-host.example --run-models'
+```
+
+It asks for your email and password (and, if the install was a Host or Solo,
+to type `yes`: whoever used it loses access; its data stays on disk), then
+exits. Stop the install's service first if it is running one. Then run the
+same unit with no `--as-host` flags, and with exit code 2 excluded from
+restarts:
+
+```ini
+ExecStart=/opt/Loxaic/loxaic /opt/Loxaic/resources/app/src/headless.js --data-dir=/var/lib/loxaic
+RestartPreventExitStatus=2
+```
+
+Started that way it runs no server of its own. It connects out to the host,
+offering this machine's folders to agents and, with `--run-models`, its own
+llama.cpp models, which you manage from the host under Settings › Devices ›
+Manage models. A Host keeps its model library when it joins. You can turn
+"Run models" on and off from the host; on the machine, `--run-models` and
+`--no-run-models` move it.
+
+The session is kept in the data directory's `secrets.json` (mode 0600) and
+shown to the host every hour, which keeps it from expiring. If the host signs
+it out (a sign-out everywhere, a password change, a suspended account), the
+client stops with exit code 2 within the hour, or as soon as it reconnects;
+run `--join` again. `--sign-out` signs it out from the machine. `--password-stdin`
+(with `--email`) reads the password from stdin for scripted setups. A headless
+client reaches its host by URL (https, or a LAN address); joining through the
+app's embedded Tailscale is not supported here.
 
 For the AppImage, extract it first — `./Loxaic.AppImage --appimage-extract`
 — and point `ExecStart` at `squashfs-root/loxaic` and

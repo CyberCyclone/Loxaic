@@ -87,7 +87,11 @@ describe("client-session", () => {
 
   it("signIn refuses an account that must change its password, and signs that session out", async () => {
     behaviour.mustChangePassword = true;
-    await expect(signIn(hostUrl(), { email: "a@b.c", password: "right-pw" })).rejects.toThrow(/new password first/);
+    // With a status, so --join reads it as an answer and tries no other scheme.
+    await expect(signIn(hostUrl(), { email: "a@b.c", password: "right-pw" })).rejects.toMatchObject({
+      message: expect.stringMatching(/new password first/),
+      status: 403,
+    });
     expect(requests.at(-1)).toMatchObject({ url: "/api/auth/sign-out", auth: "Bearer tok-from-host" });
   });
 

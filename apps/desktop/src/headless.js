@@ -15,7 +15,7 @@ import { startTsnet } from "./supervisor/tsnet.js";
 import { readSecrets } from "./supervisor/secrets.js";
 import { buildConfig, loadConfig, saveConfig } from "./supervisor/config.js";
 import { resetPassword } from "./supervisor/reset-password.js";
-import { runClient } from "./supervisor/client-runtime.js";
+import { runClient, sessionCheckOverride } from "./supervisor/client-runtime.js";
 import { join, setRunModelsCommand, signOutCommand } from "./headless-client.js";
 import { appVariant } from "./variant.js";
 
@@ -190,6 +190,7 @@ async function main() {
         migrationsDir,
         productName: appVariant().productName,
         log: (line) => { console.log(line); },
+        ...sessionCheckOverride(process.env.LOXAIC_CLIENT_SESSION_CHECK_MS),
       }),
     );
   }
