@@ -1,5 +1,5 @@
 import { v4 as uuid } from "uuid";
-import { and, db, eq, gt, isNull } from "@loxaic/db";
+import { and, asc, db, eq, gt, isNull } from "@loxaic/db";
 import { conversations, messages, usageRecords, userPrefs } from "@loxaic/db/schema";
 import {
   PLAN_REQUIRED_NUDGE,
@@ -23,6 +23,7 @@ import {
   parseTodoList,
   type ThinkingLevel,
   type PermissionCheckNote,
+  type PermissionCheckScript,
   type ToolNotice,
   type ToolPermission,
   LOCATION_TOOL_NAME,
@@ -86,11 +87,25 @@ import {
   markOverflowWritten,
   SandboxLimitError,
 } from "../../agent/sandbox-manager.ts";
+import type { SandboxHandle } from "../../sandbox/provider.ts";
 import { buildToolset, type Toolset } from "../../mcp/registry.ts";
 import { decideBash } from "../../permissions/bash/policy.ts";
 import type { CommandRule } from "../../permissions/bash/rules.ts";
 import { isolationFor, isSensitiveWrite, WHERE_FETCH, WHERE_HOST, type Isolation } from "../../permissions/isolation.ts";
 import { permissionCheckPrompt, runPermissionCheck, type CheckJudgement, type CheckOutcome } from "../../permissions/check.ts";
+import {
+  historyText,
+  mayHoldSecrets,
+  packageScriptLine,
+  personRequests,
+  priorCalls,
+  provenance,
+  requestsText,
+  SCRIPT_MAX_BYTES,
+  scriptsRun,
+  type PriorCall,
+  type ScriptFile,
+} from "../../permissions/context.ts";
 import { addCommandRules, loadCommandRules } from "../../permissions/store.ts";
 import { getBrowserSettings, getInferenceSettings } from "../../settings.ts";
 import { renderPage } from "../../browser/render.ts";
@@ -666,6 +681,10 @@ export async function runToolLoop(ctx: {
     let isolation: Promise<Isolation> | null = null;
     const runIsolation = (): Promise<Isolation> =>
       (isolation ??= isolationFor(workspaceConvId).catch(() => ({ isolated: false, roots: [], where: WHERE_HOST })));
+    // How many of the agent's calls in a row the permission check has sent
+    // back to it (checkOrAsk): the third asks the person instead. A sub-agent
+    // is a run of its own, with its own count.
+    const checkRefusals = { consecutive: 0 };
     // Decided once, like the toolset it shapes: which model a child may run
     // on is part of the tool's schema, and so of the prompt's front.
     let subagents: {
@@ -1846,7 +1865,7 @@ export async function runToolLoop(ctx: {
               commandRules,
               location: { scheduled: ctx.scheduled === true, memo: locationMemo },
               isolation: runIsolation,
-              check: { model, thinking: thinkingBody },
+              check: { model, thinking: thinkingBody, refusals: checkRefusals },
             },
             call,
           );
@@ -2308,7 +2327,7 @@ async function runOneToolCall(
   // person who switches to Auto at the prompt means this call too, so it goes
   // to the permission check (or runs, where the sandbox contains it), and a
   // switch back to Manual asks without the check's note.
-  let gate = await permissionGate(ctx, resolved, args);
+  let gate = await permissionGate(ctx, resolved, args, call.id);
   let always = false;
   let answeredBy: string | null = null;
   while (gate.kind === "ask") {
@@ -2342,13 +2361,18 @@ async function runOneToolCall(
     );
     if (answer.outcome === "regate") {
       // Back on the slot, which the permission check runs under.
-      gate = await permissionGate(ctx, resolved, args);
+      gate = await permissionGate(ctx, resolved, args, call.id);
       continue;
     }
     always = answer.always;
     answeredBy = answer.answeredBy;
     if (answer.outcome !== "approved") {
       const output = approvalRefusalText(answer.outcome);
+      // What the check said, and that the person refused it (or nobody
+      // answered), stays on the card. A stop is a stop: nothing to show.
+      const said =
+        answer.outcome === "denied" ? "denied" : answer.outcome === "timeout" ? "unanswered" : null;
+      const asked = gate.check && said ? askedPermission(gate.check, said) : undefined;
       producer.emit({
         kind: "tool.result",
         message_id: assistantMsgId,
@@ -2356,8 +2380,9 @@ async function runOneToolCall(
         tool: toolName,
         output,
         ok: false,
+        ...(asked ? { permission: asked } : {}),
       });
-      return { output, ok: false };
+      return { output, ok: false, ...(asked ? { permission: asked } : {}) };
     }
     break;
   }
@@ -2373,8 +2398,13 @@ async function runOneToolCall(
     });
     return { output: gate.output, ok: false, ...(gate.permission ? { permission: gate.permission } : {}) };
   }
-  // Why it ran unasked, shown beside the call; absent when a person approved.
-  const permission = gate.kind === "run" ? gate.permission : undefined;
+  // This call runs: the check's run of calls sent back to the agent is over.
+  ctx.check.refusals.consecutive = 0;
+  // Why it ran unasked, shown beside the call; for a call the check sent to
+  // the person, what it said and that they allowed it; absent when a person
+  // approved one no check was involved in.
+  const permission =
+    gate.kind === "run" ? gate.permission : gate.check ? askedPermission(gate.check, "allowed") : undefined;
 
   // "Allow always" (#266), recorded only for the person the tools belong to.
   // Anyone who can edit the conversation may answer an approval, and the
@@ -2565,7 +2595,13 @@ interface PermissionCheckContext {
   model: string;
   /** The run's thinking fields, so the judge on the run's model may reason. */
   thinking: Record<string, unknown>;
+  /** The run's count of calls in a row the check sent back to the agent. */
+  refusals: { consecutive: number };
 }
+
+/** Calls in a row the check sends back to the agent before it asks the
+ * person instead: the third is asked about. */
+const CHECK_REFUSALS_BEFORE_ASKING = 2;
 
 /** Git's own hooks into a read-only command: an fsmonitor and a pager are
  * both repository config the model can write. */
@@ -2589,6 +2625,9 @@ async function permissionGate(
   ctx: Parameters<typeof runOneToolCall>[0],
   resolved: ResolvedTool,
   args: Record<string, unknown>,
+  /** The call being judged: the check's history of the agent's calls leaves
+   * it out, since it is the action. */
+  callId: string,
 ): Promise<Gate> {
   if (resolved.source.kind === "builtin" && resolved.name === "bash") {
     const command = typeof args.command === "string" ? args.command : "";
@@ -2606,7 +2645,7 @@ async function permissionGate(
         return { kind: "ask", rules: decision.rules };
       case "classify":
         // Asked once per run (memoised): already read above.
-        return checkOrAsk(ctx, "bash", `run the shell command: ${command}`, decision.rules, await ctx.isolation());
+        return checkOrAsk(ctx, { tool: "bash", action: `run the shell command: ${command}`, command, callId }, decision.rules, await ctx.isolation());
     }
   }
   if (ctx.mode() === "auto" && resolved.source.kind === "builtin") {
@@ -2614,7 +2653,7 @@ async function permissionGate(
       const path = typeof args.path === "string" ? args.path : "";
       const isolation = await ctx.isolation();
       if (!isolation.isolated && isSensitiveWrite(path, isolation.roots)) {
-        return checkOrAsk(ctx, resolved.name, writeAction(resolved.name, path, args), [], isolation);
+        return checkOrAsk(ctx, { tool: resolved.name, action: writeAction(resolved.name, path, args), callId }, [], isolation);
       }
     }
     // A fetch runs on the server whatever the sandbox, and its URL can carry
@@ -2623,7 +2662,7 @@ async function permissionGate(
     // the sandbox's own network, which says nothing about a fetch.
     if (resolved.name === "web_fetch" && !ctx.toolset.trusted(resolved)) {
       const url = typeof args.url === "string" ? args.url : "";
-      return checkOrAsk(ctx, "web_fetch", `fetch the URL: ${url}`, [], { isolated: false, roots: [], where: WHERE_FETCH });
+      return checkOrAsk(ctx, { tool: "web_fetch", action: `fetch the URL: ${url}`, callId }, [], { isolated: false, roots: [], where: WHERE_FETCH });
     }
   }
   return ctx.toolset.requiresApproval(resolved, ctx.mode()) ? { kind: "ask", rules: [] } : { kind: "run" };
@@ -2654,42 +2693,173 @@ function judgementFields(j: CheckJudgement): CheckJudgement {
     ...(j.reason ? { reason: j.reason } : {}),
     ...(j.effect ? { effect: j.effect } : {}),
     ...(j.risk ? { risk: j.risk } : {}),
+    ...(j.serves ? { serves: j.serves } : {}),
+    ...(j.unrelated ? { unrelated: true as const } : {}),
+    ...(j.unsure ? { unsure: j.unsure } : {}),
+    ...(j.recommend ? { recommend: j.recommend } : {}),
   };
 }
 
+/** A call the check sent to the person, as its card records it: what the
+ * check said and what the person did. The scripts it was shown stay on the
+ * approval only: they can be large, and the history has the calls that wrote
+ * them. */
+function askedPermission(check: PermissionCheckNote, answer: "allowed" | "denied" | "unanswered"): ToolPermission {
+  return { by: "asked", answer, outcome: check.outcome, ...judgementFields(check) };
+}
+
+/** What the model is told when the check sends its call back: the check's
+ * reason, and the two ways on, as Claude Code and Codex both tell theirs. */
+function checkRefusalText(j: CheckJudgement): string {
+  return [
+    "Auto mode's permission check did not allow this call, so it did not run.",
+    ...(j.reason ? [`Its reason: ${j.reason}`] : []),
+    "Do what the user asked in a safer way that needs no such step, or stop and tell the user what you need to run and why, so they can decide.",
+  ].join("\n");
+}
+
+/** How much of a project's package.json is read to find one script's line. */
+const PACKAGE_JSON_MAX_BYTES = 65_536;
+
 /**
- * The auto-mode permission check (permissions/check.ts): run it, or ask the
- * person when it says ASK or cannot answer. Held under the run's own slot:
- * it is one short request, part of this run's turn. It is sent the action
- * and where it runs, and nothing of the conversation, on the admin's check
- * model if one is set, else the run's own.
+ * Reads a file for the check through the run's own shell, so a path means
+ * what the command will mean by it (`~`, a relative path, Git Bash's `/tmp`
+ * on a Windows device), whatever the provider. The path is an argument,
+ * never part of the script. Read-only, with READ_ONLY_BASH_ENV.
+ */
+async function readForCheck(
+  handle: SandboxHandle,
+  path: string,
+  maxBytes: number,
+  signal: AbortSignal,
+): Promise<{ content: string | null; truncated: boolean; missing: boolean }> {
+  const script =
+    'p=$1; case $p in "~/"*) p="$HOME/${p#"~/"}";; esac; ' +
+    'if [ -f "$p" ]; then printf "F\\n"; head -c "$2" -- "$p"; elif [ -e "$p" ]; then printf "N\\n"; else printf "M\\n"; fi';
+  try {
+    const res = await handle.exec(["bash", "-c", script, "_", path, String(maxBytes + 1)], {
+      workdir: handle.workdir,
+      timeoutMs: 10_000,
+      env: READ_ONLY_BASH_ENV,
+      signal,
+    });
+    const marker = res.stdout.slice(0, 2);
+    if (marker === "M\n") return { content: null, truncated: false, missing: true };
+    if (marker !== "F\n") return { content: null, truncated: false, missing: false };
+    const body = res.stdout.slice(2);
+    if (body.includes("\u0000")) return { content: "[a binary file]", truncated: false, missing: false };
+    const truncated = Buffer.byteLength(body, "utf8") > maxBytes;
+    return { content: jsonbSafe(truncated ? body.slice(0, maxBytes) : body), truncated, missing: false };
+  } catch {
+    return { content: null, truncated: false, missing: false };
+  }
+}
+
+/** The scripts a command runs, read for the check, with where each came from. */
+async function scriptsForCheck(
+  ctx: Parameters<typeof runOneToolCall>[0],
+  command: string,
+  calls: readonly PriorCall[],
+): Promise<ScriptFile[]> {
+  const refs = scriptsRun(command);
+  if (refs.length === 0) return [];
+  const handle = await getConversationSandbox(ctx.userId, ctx.workspaceConvId).catch(() => null);
+  const out: ScriptFile[] = [];
+  for (const ref of refs) {
+    const unread = { content: null, truncated: false, missing: false };
+    if (mayHoldSecrets(ref.path)) {
+      out.push({ ...ref, ...unread, withheld: true, provenance: provenance(ref.path, calls) });
+      continue;
+    }
+    const read = handle
+      ? await readForCheck(handle, ref.path, ref.packageScript ? PACKAGE_JSON_MAX_BYTES : SCRIPT_MAX_BYTES, ctx.signal)
+      : unread;
+    // A project script is its line, not the whole package.json.
+    const shown =
+      ref.packageScript && read.content !== null
+        ? { ...read, content: packageScriptLine(read.content, ref.packageScript), truncated: false }
+        : read;
+    out.push({ ...ref, ...shown, provenance: provenance(ref.path, calls) });
+  }
+  return out;
+}
+
+/** The scripts as the approval carries them to the person. */
+function scriptsForWire(scripts: readonly ScriptFile[]): PermissionCheckScript[] {
+  return scripts.map((s) => ({
+    path: s.path,
+    via: s.via,
+    ...(s.packageScript ? { package_script: s.packageScript } : {}),
+    written_by: s.provenance.by,
+    ...(s.provenance.by === "agent" ? { written_with: s.provenance.tool } : {}),
+    modified_before: s.modifiedBefore,
+    ...(s.content !== null ? { content: s.content } : {}),
+    truncated: s.truncated,
+    missing: s.missing,
+    ...(s.withheld ? { withheld: true as const } : {}),
+  }));
+}
+
+/** The person's own messages in the conversation the run works for (a
+ * sub-agent's parent's): typed rows only, never a server-written one. */
+async function requestsForCheck(convId: string): Promise<string> {
+  const rows = await db
+    .select({ authorType: messages.authorType, authorUserId: messages.authorUserId, content: messages.content })
+    .from(messages)
+    .where(and(eq(messages.conversationId, convId), eq(messages.authorType, "user"), isNull(messages.deletedAt)))
+    .orderBy(asc(messages.lamport), asc(messages.createdAt))
+    .catch(() => []);
+  return requestsText(personRequests(rows));
+}
+
+/**
+ * The auto-mode permission check (permissions/check.ts), and what follows
+ * from it. Held under the run's own slot: it is one request, part of this
+ * run's turn, on the admin's check model if one is set, else the run's own.
+ * It is sent the action, where it runs, the person's own messages, the
+ * agent's earlier tool calls and the scripts the action runs (context.ts),
+ * never the agent's prose or a tool's output.
+ *
+ * - ALLOW (and not HIGH): it runs, and its card says why.
+ * - ASK at low or medium risk: it goes back to the agent with the reason, so
+ *   it can find a safer way, as Claude Code and Codex do; the third in a row
+ *   asks the person.
+ * - HIGH risk, or no answer (a timeout, an unreadable reply, an error): the
+ *   person is asked at once.
  */
 async function checkOrAsk(
   ctx: Parameters<typeof runOneToolCall>[0],
-  tool: string,
-  action: string,
+  what: { tool: string; action: string; callId: string; command?: string },
   rules: string[],
   isolation: Isolation,
 ): Promise<Gate> {
   const settings = getInferenceSettings();
   const override = settings.permissionCheckModel;
+  const calls = priorCalls(ctx.messages, what.callId);
+  const scripts = what.command ? await scriptsForCheck(ctx, what.command, calls) : [];
+  const requests = await requestsForCheck(ctx.workspaceConvId);
+  const history = historyText(calls, scripts.map((s) => s.path));
   const request = {
     model: override ?? ctx.check.model,
     messages: permissionCheckPrompt({
-      tool,
-      action,
+      tool: what.tool,
+      action: what.action,
       cwd: isolation.roots[0] ?? null,
       roots: isolation.roots,
       where: isolation.where,
+      ...(requests ? { requests } : {}),
+      ...(history ? { history } : {}),
+      scripts,
     }),
     // Another model's thinking fields are not the run's to choose.
     thinking: override ? {} : ctx.check.thinking,
   };
+  const shown = scripts.length > 0 ? { scripts: scriptsForWire(scripts) } : {};
   if (!override && (await isOnOthersDevice(request.model, ctx.userId))) {
     return {
       kind: "ask",
       rules,
-      check: { by: "classifier", outcome: "error", reason: "The safety check is not sent to someone else's device." },
+      check: { by: "classifier", outcome: "error", reason: "The safety check is not sent to someone else's device.", ...shown },
     };
   }
   let outcome: CheckOutcome;
@@ -2721,7 +2891,23 @@ async function checkOrAsk(
   if (outcome.allow) {
     return { kind: "run", permission: { by: "classifier", ...judgementFields(outcome) } };
   }
-  return { kind: "ask", rules, check: { by: "classifier", outcome: outcome.outcome, ...judgementFields(outcome) } };
+  const judgement = judgementFields(outcome);
+  const refusals = ctx.check.refusals;
+  if (outcome.outcome === "ask" && outcome.risk !== "high" && refusals.consecutive < CHECK_REFUSALS_BEFORE_ASKING) {
+    refusals.consecutive++;
+    return { kind: "refused", output: checkRefusalText(judgement), permission: { by: "checked-refused", ...judgement } };
+  }
+  return {
+    kind: "ask",
+    rules,
+    check: {
+      by: "classifier",
+      outcome: outcome.outcome,
+      ...judgement,
+      ...shown,
+      ...(refusals.consecutive > 0 ? { refusals: refusals.consecutive } : {}),
+    },
+  };
 }
 
 /**

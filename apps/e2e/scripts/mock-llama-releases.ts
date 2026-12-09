@@ -72,7 +72,8 @@ function buildArchive(dir: string, name: string, extraEnv = ''): Archive {
   // Random, so gzip cannot shrink it away.
   writeFileSync(path.join(inner, 'libpadding.so'), randomBytes(1024 * 1024));
   const out = path.join(dir, `${name}.tar.gz`);
-  execFileSync('tar', ['-czf', out, '-C', src, '.']);
+  // Relative to cwd: GNU tar (Git Bash on Windows) reads `C:` in a path as a remote host.
+  execFileSync('tar', ['-czf', `${name}.tar.gz`, '-C', path.basename(src), '.'], { cwd: dir });
   const bytes = readFileSync(out);
   return { bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
 }

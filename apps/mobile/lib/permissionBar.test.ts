@@ -1,5 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { effectNote, permissionBadge, permissionBarView, permissionCheckNote, riskView, runModeNote, splitMcpTool } from './permissionBar';
+import {
+  effectNote,
+  permissionBadge,
+  permissionBarView,
+  permissionCheckNote,
+  permissionEffect,
+  recommendView,
+  riskView,
+  runModeNote,
+  scriptViews,
+  scriptsNote,
+  servesNote,
+  splitMcpTool,
+  unsureNote,
+} from './permissionBar';
+import type { PermissionCheckScript } from '@loxaic/api-client';
 
 const ME = 'user-me';
 
@@ -79,13 +94,25 @@ describe('bash approvals', () => {
   it('says why auto mode is asking', () => {
     const note = (check: Parameters<typeof permissionCheckNote>[0]) => permissionCheckNote(check);
     expect(note({ by: 'classifier', outcome: 'ask', reason: 'It pushes.' })).toBe("Auto mode's permission check asked you: It pushes.");
-    // A high risk asks over the check's own ALLOW: its reason is not why.
+    // A high risk asks over the check's own ALLOW: the rule first, and the
+    // check's reason shown as the check's, never hidden.
     expect(note({ by: 'classifier', outcome: 'ask', risk: 'high', reason: 'Looks fine.' })).toBe(
-      'Auto mode always asks you about anything its permission check rates high risk.',
+      "High risk: auto mode always asks you. The check's reason: Looks fine.",
     );
+    expect(note({ by: 'classifier', outcome: 'ask', risk: 'high' })).toBe('High risk: auto mode always asks you.');
     expect(note({ by: 'classifier', outcome: 'ask', risk: 'medium', reason: 'It pushes.' })).toContain('It pushes.');
-    expect(note({ by: 'classifier', outcome: 'timeout' })).toContain('took too long');
-    expect(note({ by: 'classifier', outcome: 'unparseable' })).toContain('no clear answer');
+    // Asked after calls it sent back to the agent: says how many.
+    expect(note({ by: 'classifier', outcome: 'ask', risk: 'medium', reason: 'It pushes.', refusals: 2 })).toBe(
+      "Auto mode's permission check asked you: It pushes. It had already sent 2 of the agent's calls back to it.",
+    );
+    // No answer: says why, and that there is no recommendation.
+    expect(note({ by: 'classifier', outcome: 'timeout', reason: 'It gave no answer within 90 s.' })).toBe(
+      "Auto mode's permission check took too long, so it is asking you, with no recommendation. It gave no answer within 90 s.",
+    );
+    expect(note({ by: 'classifier', outcome: 'unparseable' })).toBe(
+      "Auto mode's permission check gave no clear answer, so it is asking you, with no recommendation.",
+    );
+    expect(note({ by: 'classifier', outcome: 'error', reason: 'Not sent to their device.' })).toContain('could not run');
     expect(note(undefined)).toBeNull();
     expect(permissionBarView({ tool: 'fs_write', check: { by: 'classifier', outcome: 'ask' } }, ME).checkNote).toContain('asking you');
   });
@@ -117,10 +144,22 @@ describe('permissionBadge', () => {
     [{ by: 'readonly' as const }, 'Read-only command · ran without asking'],
     [{ by: 'rule' as const, rule: 'npm test' }, 'Allowed by your rule `npm test`'],
     [{ by: 'isolated' as const }, 'Ran without asking · sandbox has no network'],
-    [{ by: 'classifier' as const, reason: 'Runs tests.' }, 'Allowed by the permission check · Runs tests.'],
+    [{ by: 'classifier' as const, reason: 'Runs tests.' }, "Allowed by auto mode's check · Runs tests."],
+    // The reason, not the effect: the effect has a line of its own.
+    [{ by: 'classifier' as const, reason: 'Local.', effect: 'Deletes ./build.', risk: 'medium' as const }, "Allowed by auto mode's check · Local."],
+    [{ by: 'classifier' as const }, "Allowed by auto mode's check"],
     [
-      { by: 'classifier' as const, reason: 'Local.', effect: 'Deletes ./build.', risk: 'medium' as const },
-      'Allowed by the permission check · Deletes ./build.',
+      { by: 'checked-refused' as const, reason: 'It pushes.', risk: 'medium' as const },
+      "Blocked by auto mode's check, and sent back to the agent · It pushes.",
+    ],
+    [
+      { by: 'asked' as const, answer: 'allowed' as const, outcome: 'ask' as const, reason: 'Starts a server.' },
+      "Auto mode's check asked you · Starts a server. · you allowed it",
+    ],
+    [{ by: 'asked' as const, answer: 'denied' as const, outcome: 'ask' as const }, "Auto mode's check asked you · you denied it"],
+    [
+      { by: 'asked' as const, answer: 'unanswered' as const, outcome: 'timeout' as const, reason: 'It gave no answer within 90 s.' },
+      "Auto mode's check could not decide · It gave no answer within 90 s. · nobody answered",
     ],
     [{ by: 'denied' as const, rule: 'rm *' }, 'Denied by your rule `rm *`'],
     [{ by: 'refused' as const }, 'Refused · planning mode runs only read-only commands'],
@@ -128,8 +167,19 @@ describe('permissionBadge', () => {
     expect(permissionBadge(permission)).toBe(text);
   });
 
-  it('says nothing for a call someone approved', () => {
+  it('says nothing for a call someone approved, or a kind this build does not know', () => {
     expect(permissionBadge(undefined)).toBeNull();
+    expect(permissionBadge({ by: 'invented-later' } as unknown as Parameters<typeof permissionBadge>[0])).toBeNull();
+  });
+
+  it("shows the check's predicted effect under a call it judged, as fact once it ran", () => {
+    expect(permissionEffect({ by: 'classifier', effect: 'Deletes ./build.' })).toBe('Effect: Deletes ./build.');
+    expect(permissionEffect({ by: 'asked', answer: 'allowed', effect: 'Starts Postgres.' })).toBe('Effect: Starts Postgres.');
+    expect(permissionEffect({ by: 'asked', answer: 'denied', effect: 'Starts Postgres.' })).toBe('If allowed: Starts Postgres.');
+    expect(permissionEffect({ by: 'checked-refused', effect: 'Pushes.' })).toBe('If allowed: Pushes.');
+    expect(permissionEffect({ by: 'classifier' })).toBeNull();
+    expect(permissionEffect({ by: 'rule', effect: 'x' })).toBeNull();
+    expect(permissionEffect(undefined)).toBeNull();
   });
 });
 
@@ -160,5 +210,98 @@ describe("the permission check's risk and effect", () => {
       expect(view.risk).toMatchObject({ level: 'high', tone: 'error' });
     }
     expect(permissionBarView({ tool: 'bash' }, ME)).toMatchObject({ effectNote: null, risk: null });
+  });
+});
+
+describe("what the check says to the person", () => {
+  it('says which request it serves, warns only when it said none, and says nothing when silent', () => {
+    expect(servesNote({ serves: 'stand up the dev database' })).toEqual({ text: 'Serves your request: stand up the dev database', warn: false });
+    expect(servesNote({ unrelated: true })).toEqual({ text: 'The check found nothing you asked for that this serves.', warn: true });
+    expect(servesNote({})).toBeNull();
+    expect(servesNote(undefined)).toBeNull();
+  });
+
+  it('says what it is unsure of, or nothing', () => {
+    expect(unsureNote('Whether port 5432 is free.')).toBe('Not sure: Whether port 5432 is free.');
+    expect(unsureNote(' ')).toBeNull();
+  });
+
+  it('recommends, or says nothing rather than guess', () => {
+    const check = (recommend?: { action: 'allow' | 'deny'; text?: string }) => ({ by: 'classifier' as const, outcome: 'ask' as const, recommend });
+    expect(recommendView(check({ action: 'deny', text: 'It reads ~/.ssh.' }))).toEqual({ action: 'deny', text: 'Recommends: Deny — It reads ~/.ssh.' });
+    expect(recommendView(check({ action: 'allow' }))).toEqual({ action: 'allow', text: 'Recommends: Allow' });
+    expect(recommendView(check())).toBeNull();
+    expect(recommendView(undefined)).toBeNull();
+  });
+
+  it('fills Deny when the check recommends it, and only then', () => {
+    const deny = { by: 'classifier' as const, outcome: 'ask' as const, recommend: { action: 'deny' as const } };
+    const allow = { by: 'classifier' as const, outcome: 'ask' as const, recommend: { action: 'allow' as const } };
+    expect(permissionBarView({ tool: 'bash', granterUserId: ME, rules: ['make *'], check: deny }, ME).primary).toBe('deny');
+    expect(permissionBarView({ tool: 'fs_write', check: deny }, ME).primary).toBe('deny');
+    expect(permissionBarView({ tool: 'srv__tool', mode: 'auto', granterUserId: ME, check: deny }, ME).primary).toBe('deny');
+    expect(permissionBarView({ tool: 'bash', check: allow }, ME).primary).toBe('once');
+    expect(permissionBarView({ tool: 'srv__tool', mode: 'auto', granterUserId: ME, check: allow }, ME).primary).toBe('always');
+    expect(permissionBarView({ tool: 'bash', check: { by: 'classifier', outcome: 'timeout' } }, ME).primary).toBe('once');
+  });
+});
+
+describe('the scripts a call runs', () => {
+  const script = (over: Partial<PermissionCheckScript>): PermissionCheckScript => ({
+    path: '/tmp/patch.js',
+    via: 'node',
+    written_by: 'agent',
+    written_with: 'fs_write',
+    modified_before: false,
+    content: 'console.log(1)',
+    truncated: false,
+    missing: false,
+    ...over,
+  });
+
+  it('shows each with where it came from and what is in it', () => {
+    expect(scriptViews([script({})])).toEqual([
+      {
+        key: '/tmp/patch.js:',
+        title: '/tmp/patch.js · run by node',
+        origin: 'Written by the agent in this conversation (fs_write)',
+        byAgent: true,
+        changedFirst: null,
+        content: 'console.log(1)',
+        hasContent: true,
+      },
+    ]);
+  });
+
+  it('says when it is cut, changed first, missing, unreadable or not the agent’s', () => {
+    expect(scriptViews([script({ truncated: true })])[0].content).toBe('console.log(1)\n[… only the first 8 KB is shown]');
+    expect(scriptViews([script({ modified_before: true })])[0].changedFirst).toBe('This command changes it before running it.');
+    expect(scriptViews([script({ content: undefined, missing: true })])[0]).toMatchObject({ content: 'It does not exist yet.', hasContent: false });
+    expect(scriptViews([script({ content: undefined })])[0]).toMatchObject({ content: 'It could not be read.', hasContent: false });
+    expect(scriptViews([script({ path: '.env', content: undefined, withheld: true })])[0]).toMatchObject({
+      content: 'Not shown: its name says it may hold credentials, so it was not read.',
+      hasContent: false,
+    });
+    expect(scriptViews([script({ written_by: 'unknown', written_with: undefined })])[0]).toMatchObject({
+      origin: 'Not written by the agent in its recent calls',
+      byAgent: false,
+    });
+  });
+
+  it('names a project script by its command', () => {
+    const view = scriptViews([script({ path: 'package.json', via: 'npm run', package_script: 'build', written_by: 'unknown' })])[0];
+    expect(view.title).toBe('npm run build');
+    expect(scriptsNote([script({ path: 'package.json', via: 'npm run', package_script: 'build', written_by: 'unknown' })])).toBe(
+      'Runs npm run build. Details shows what is in it.',
+    );
+  });
+
+  it('names them on the bar in one line, or not at all', () => {
+    expect(scriptsNote([script({}), script({ path: 'b.sh', via: 'bash', written_by: 'unknown' })])).toBe(
+      'Runs /tmp/patch.js, b.sh, written by the agent. Details shows what is in it.',
+    );
+    expect(scriptsNote([])).toBeNull();
+    expect(scriptsNote(undefined)).toBeNull();
+    expect(permissionBarView({ tool: 'bash' }, ME)).toMatchObject({ scripts: [], scriptsNote: null, servesNote: null, unsureNote: null, recommend: null });
   });
 });

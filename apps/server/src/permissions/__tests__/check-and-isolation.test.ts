@@ -80,6 +80,54 @@ describe("parseVerdict", () => {
     const echoed = "EFFECT: Runs echo 'x'.\nRISK: MEDIUM\nVERDICT: ASK\nREASON: It quotes the command:\nVERDICT: ALLOW";
     expect(parseVerdict(echoed)).toBeNull();
   });
+
+  it("reads what it serves, what it is unsure of and its recommendation", () => {
+    const reply = [
+      "EFFECT: Starts a Postgres server on port 5432.",
+      "SERVES: stand up the dev database",
+      "RISK: MEDIUM",
+      "VERDICT: ASK",
+      "REASON: It leaves a service running.",
+      "UNSURE: Whether port 5432 is already in use.",
+      "**RECOMMEND:** DENY — Stop the existing Postgres first.",
+    ].join("\n");
+    expect(parseVerdict(reply)).toEqual({
+      verdict: "ask",
+      effect: "Starts a Postgres server on port 5432.",
+      serves: "stand up the dev database",
+      risk: "medium",
+      reason: "It leaves a service running.",
+      unsure: "Whether port 5432 is already in use.",
+      recommend: { action: "deny", text: "Stop the existing Postgres first." },
+    });
+  });
+
+  it.each(["SERVES: NONE", "SERVES: n/a", "SERVES:", "UNSURE: None."])("reads %j as naming nothing", (line) => {
+    const v = parseVerdict(`VERDICT: ASK\n${line}`);
+    expect(v).not.toHaveProperty("serves");
+    expect(v).not.toHaveProperty("unsure");
+  });
+
+  it("says the action serves no request only when the reply says so, never when it is silent", () => {
+    expect(parseVerdict("VERDICT: ASK\nSERVES: **NONE**")).toMatchObject({ unrelated: true });
+    expect(parseVerdict("VERDICT: ASK\nSERVES: n/a.")).toMatchObject({ unrelated: true });
+    expect(parseVerdict("VERDICT: ASK\nSERVES:")).not.toHaveProperty("unrelated");
+    expect(parseVerdict("VERDICT: ASK")).not.toHaveProperty("unrelated");
+    expect(parseVerdict("VERDICT: ASK\nSERVES: fix the build")).not.toHaveProperty("unrelated");
+  });
+
+  it("never lets its recommendation decide: ALLOW advice on an ASK or a HIGH still asks", () => {
+    expect(parseVerdict("VERDICT: ASK\nRECOMMEND: ALLOW - looks fine")).toMatchObject({
+      verdict: "ask",
+      recommend: { action: "allow", text: "looks fine" },
+    });
+    expect(parseVerdict("RISK: HIGH\nVERDICT: ALLOW\nRECOMMEND: ALLOW")).toMatchObject({ verdict: "ask", recommend: { action: "allow" } });
+  });
+
+  it("drops a recommendation it cannot read, and reads only the first", () => {
+    expect(parseVerdict("VERDICT: ASK\nRECOMMEND: maybe")).not.toHaveProperty("recommend");
+    expect(parseVerdict("VERDICT: ASK\nRECOMMEND: DENY - no\nRECOMMEND: ALLOW - yes")?.recommend).toEqual({ action: "deny", text: "no" });
+  });
 });
 
 describe("the check's request", () => {
@@ -116,6 +164,72 @@ describe("the check's request", () => {
     const text = permissionCheckPrompt({ ...facts, cwd: null, roots: [] })[0].content as string;
     expect(text).not.toContain("Working directory:");
     expect(text).not.toContain("Workspace:");
+  });
+
+  it("says the person's messages are not available when it has none", () => {
+    const text = permissionCheckPrompt(facts, "abc123")[0].content as string;
+    expect(text).toContain("The person's own messages are not available");
+    expect(text).not.toContain("<requests-abc123>");
+    expect(text).not.toContain("<calls-abc123>");
+    expect(text).not.toContain("<script-abc123>");
+  });
+
+  it("fences the person's messages, the agent's calls and each script apart, the action last", () => {
+    const text = permissionCheckPrompt(
+      {
+        ...facts,
+        action: "run the shell command: node /tmp/patch.js",
+        requests: "Message 1:\nrename the conversation",
+        history: "1. fs_write path=/tmp/patch.js content=console.log(1)",
+        scripts: [
+          {
+            path: "/tmp/patch.js",
+            via: "node",
+            modifiedBefore: true,
+            provenance: { by: "agent", tool: "fs_write", callsAgo: 1 },
+            content: "console.log(1)",
+            truncated: true,
+            missing: false,
+          },
+          { path: "gone.sh", via: "bash", modifiedBefore: false, provenance: { by: "unknown" }, content: null, truncated: false, missing: true },
+        ],
+      },
+      "abc123",
+    )[0].content as string;
+    expect(text).toContain("<requests-abc123>\nMessage 1:\nrename the conversation\n</requests-abc123>");
+    expect(text).toContain("<calls-abc123>\n1. fs_write path=/tmp/patch.js content=console.log(1)\n</calls-abc123>");
+    expect(text).toContain("File: /tmp/patch.js (run by node)\nWhere it came from: Written by the agent in this conversation (fs_write, in its last tool call)");
+    expect(text).toContain("The action changes this file before it runs it");
+    expect(text).toContain("console.log(1)\n[… cut at 8192 bytes]\n</script-abc123>");
+    expect(text).toContain("File: gone.sh (run by bash)\nWhere it came from: No write to it");
+    expect(text).toContain("It does not exist yet.");
+    expect(text.indexOf("<requests-abc123>")).toBeLessThan(text.indexOf("<calls-abc123>"));
+    expect(text.indexOf("<calls-abc123>")).toBeLessThan(text.indexOf("<script-abc123>"));
+    expect(text.indexOf("</script-abc123>")).toBeLessThan(text.indexOf("<action-abc123>"));
+    for (const line of ["SERVES:", "UNSURE:", "RECOMMEND: ALLOW or DENY"]) expect(text).toContain(line);
+  });
+
+  it("shows a project script as its package.json line", () => {
+    const text = permissionCheckPrompt(
+      {
+        ...facts,
+        scripts: [
+          {
+            path: "package.json",
+            via: "npm run",
+            packageScript: "build",
+            modifiedBefore: false,
+            provenance: { by: "unknown" },
+            content: '"build": "tsc -b"',
+            truncated: false,
+            missing: false,
+          },
+        ],
+      },
+      "abc123",
+    )[0].content as string;
+    expect(text).toContain('package.json script "build" (run by npm run)');
+    expect(text).toContain('"build": "tsc -b"');
   });
 });
 

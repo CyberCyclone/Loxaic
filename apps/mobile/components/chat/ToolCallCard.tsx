@@ -24,7 +24,7 @@ import { Text } from '@/components/ui/text';
 import { Pressable } from '@/components/ui/pressable';
 import { Icon } from '@/components/ui/icon';
 import type { ToolCall } from '@/lib/types';
-import { permissionBadge, riskView } from '@/lib/permissionBar';
+import { permissionBadge, permissionEffect, riskView } from '@/lib/permissionBar';
 import { RiskBadge } from '@/components/agent/RiskBadge';
 import { useSession } from '@/lib/session';
 import { ImageViewer } from '@/components/viewer/ImageViewer';
@@ -174,6 +174,15 @@ export function ToolCallCard({ tool }: { tool: ToolCall }) {
             {permissionBadge(tool.permission)}
           </Text>
         </HStack>
+      ) : null}
+      {permissionEffect(tool.permission) ? (
+        <Text
+          testID={tool.callId ? `chat.toolCall.effect.${tool.callId}` : undefined}
+          size="2xs"
+          className="px-3 pb-2 text-muted-foreground"
+        >
+          {permissionEffect(tool.permission)}
+        </Text>
       ) : null}
       {/* A sandbox refused for a full allocation (#254), or at its process
           limit, is the person's to fix, not the model's: the way out shows

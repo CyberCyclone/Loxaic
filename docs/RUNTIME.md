@@ -262,10 +262,23 @@ In auto mode, a shell command that is not read-only and that none of the user's
 command rules covers runs without asking only in a sealed sandbox (a container
 with networking off). Anywhere else — a GitHub workspace, a networked sandbox,
 host mode, a folder on the user's own machine — the model is asked first whether
-it may run, and anything short of a clear yes asks the user. By default the check
-uses the run's own model and extends the prompt it just read, so it costs a few
-hundred tokens. An admin can choose another model and the time a check may take
-in **Settings → Agent Sandbox → Auto mode permission check**;
+it may run. The check is shown the user's own messages, the agent's earlier tool
+calls and the current contents of any script the command runs, but never the
+agent's own words or any tool's output, so text the agent read cannot argue it
+into running something. It answers with what the command will do, how risky it
+is, which of the user's requests it serves, what it could not establish and
+what it recommends.
+
+A clear yes runs the command. A no at low or medium risk goes back to the agent
+with the reason, so it can find another way; the third in a row asks the user.
+A high risk, or no clear answer in time, asks the user at once. Every call the
+check judged keeps its verdict and reason on its card, including what the user
+answered.
+
+The check is a separate prompt of its own, a few thousand tokens with the
+conversation's messages and calls in it. By default it runs on the run's own
+model. An admin can choose another model and the time a check may take in
+**Settings → Agent Sandbox → Auto mode permission check**;
 `PERMISSION_CHECK_TIMEOUT_MS` pins the time. Another model on a single-GPU
 llama.cpp host can unload the model the run is using.
 

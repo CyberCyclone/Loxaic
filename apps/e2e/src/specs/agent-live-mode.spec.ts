@@ -3,7 +3,8 @@
  *
  * Picking Auto while a Manual run waits at a prompt decides that call again,
  * as Auto would have: the permission check where the sandbox has the network
- * (the mock answers ALLOW unless the command names `classifier-ask`), or
+ * (the mock answers ALLOW unless the command names `classifier-ask`, a
+ * high-risk ASK that asks the person), or
  * straight to run where it has none. Planning, in or out, waits for the next
  * message, and the bar says the run is still in its own mode. After a fresh
  * start the selector shows what the thread is doing, never a fixed Manual.
@@ -75,7 +76,7 @@ describe('switching the agent mode while a run works', () => {
     await waitForAbsent('agent.permission.bar');
     const [result] = await getToolResults(creds, conversationId);
     expect(result).toMatchObject({ ok: true, permission: { by: 'classifier' } });
-    await waitForFreshText(`chat.toolCall.permission.${result.call_id}`, 'Allowed by the permission check');
+    await waitForFreshText(`chat.toolCall.permission.${result.call_id}`, "Allowed by auto mode's check");
     expect((await getConversation(creds, conversationId)).permissionMode).toBe('auto');
     await shot('live-mode-auto-checked');
   });

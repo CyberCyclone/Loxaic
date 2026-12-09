@@ -347,12 +347,24 @@ async function waitUntil(
   }
 }
 
+/**
+ * Runs a TypeScript file of apps/server under tsx. On Windows, .bin/tsx is a
+ * shell script node cannot spawn, so node loads tsx itself: one process, which
+ * the pid-file teardown can still stop.
+ */
+function tsxCommand(script: string): [string, string[]] {
+  if (process.platform === 'win32') return [process.execPath, ['--import', 'tsx', script]];
+  return [path.join(REPO_ROOT, 'apps/server/node_modules/.bin/tsx'), [script]];
+}
+
 function run(cmd: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, {
       cwd,
       stdio: 'inherit',
       env: { ...process.env, ...env },
+      // Windows can only start pnpm.cmd through a shell.
+      shell: process.platform === 'win32',
     });
     child.once('error', reject);
     child.once('exit', (code) => {
@@ -503,7 +515,7 @@ async function ensureServer(): Promise<void> {
     writeFileSync(MOCK_REGISTRY_FILE, JSON.stringify({ host: registry.host, marker: registry.marker, noSetsid: registry.noSetsid }), 'utf8');
   }
   const mcpPort = await freePort();
-  mockMcpHttp = spawn(path.join(REPO_ROOT, 'apps/server/node_modules/.bin/tsx'), ['test-fixtures/mock-mcp-http-server.ts'], {
+  mockMcpHttp = spawn(...tsxCommand('test-fixtures/mock-mcp-http-server.ts'), {
     cwd: path.join(REPO_ROOT, 'apps/server'),
     stdio: 'ignore',
     detached: false,
@@ -515,7 +527,7 @@ async function ensureServer(): Promise<void> {
   // tsx itself, not `npx tsx`: teardown stops the server by signalling this
   // pid, and inside a Loxaic sandbox (#320) npx exits on SIGTERM without
   // passing it on, which left the server holding the port for the next run.
-  const child = spawn(path.join(REPO_ROOT, 'apps/server/node_modules/.bin/tsx'), ['src/index.ts'], {
+  const child = spawn(...tsxCommand('src/index.ts'), {
     cwd: path.join(REPO_ROOT, 'apps/server'),
     stdio: 'ignore',
     detached: false,

@@ -573,7 +573,7 @@ export async function getMessageTexts(
 export async function getToolResults(
   creds: Pick<Credentials, 'email' | 'password'>,
   conversationId: string,
-): Promise<{ call_id: string; output: string; ok?: boolean; permission?: { by: string; rule?: string; reason?: string } }[]> {
+): Promise<{ call_id: string; output: string; ok?: boolean; permission?: { by: string; rule?: string; reason?: string; answer?: string; risk?: string } }[]> {
   const token = await apiToken(creds);
   const res = await fetch(`${BASE_URL}/v1/conversations/${conversationId}/messages`, {
     headers: { authorization: `Bearer ${token}` },
@@ -586,7 +586,7 @@ export async function getToolResults(
         call_id?: string;
         output?: string;
         ok?: boolean;
-        permission?: { by: string; rule?: string; reason?: string };
+        permission?: { by: string; rule?: string; reason?: string; answer?: string; risk?: string };
       }[];
     }[];
   };

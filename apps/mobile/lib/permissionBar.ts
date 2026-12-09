@@ -1,4 +1,4 @@
-import type { PermissionCheckNote, PermissionMode, ToolPermission } from '@loxaic/api-client';
+import type { PermissionCheckNote, PermissionCheckScript, PermissionMode, ToolPermission } from '@loxaic/api-client';
 
 type CheckRisk = NonNullable<PermissionCheckNote['risk']>;
 import { MODE_LABELS } from './modeSelector';
@@ -14,8 +14,9 @@ export interface PermissionBarView {
   mcp: { server: string; tool: string } | null;
   /** Whether "Allow always" is offered to this person at all. */
   canAllowAlways: boolean;
-  /** Which accepting button is the filled one. */
-  primary: 'once' | 'always';
+  /** Which answer is the filled one: Allow once, Allow always, or Deny when
+   * the permission check recommends it. */
+  primary: 'once' | 'always' | 'deny';
   /** Why an auto run is asking, and what "Allow always" changes. */
   note: string | null;
   /** What "Allow always" says it records: the command rules for `bash`
@@ -30,6 +31,16 @@ export interface PermissionBarView {
   effectNote: string | null;
   /** How risky the permission check judged it; null when it did not say. */
   risk: RiskView | null;
+  /** Which of the person's requests the check says this serves. */
+  servesNote: ServesView | null;
+  /** What the check could not establish. */
+  unsureNote: string | null;
+  /** What the check tells the person to do. */
+  recommend: RecommendView | null;
+  /** The scripts the call runs, as the check read them. */
+  scripts: ScriptView[];
+  /** One line naming them, for the bar; the sheet shows each in full. */
+  scriptsNote: string | null;
 }
 
 export interface RiskView {
@@ -57,6 +68,97 @@ export function effectNote(effect: string | undefined): string | null {
   return text ? `If allowed: ${text}` : null;
 }
 
+export interface ServesView {
+  text: string;
+  /** It serves nothing the person asked for: shown as a warning. */
+  warn: boolean;
+}
+
+/** Which request the check says the call serves. Only a check that said
+ * "none" in so many words warns; one that said nothing says nothing. */
+export function servesNote(check: { serves?: string; unrelated?: true } | undefined): ServesView | null {
+  const serves = check?.serves?.trim();
+  if (serves) return { text: `Serves your request: ${serves}`, warn: false };
+  if (check?.unrelated) return { text: "The check found nothing you asked for that this serves.", warn: true };
+  return null;
+}
+
+/** What the check could not establish, as the person reads it. */
+export function unsureNote(unsure: string | undefined): string | null {
+  const text = unsure?.trim();
+  return text ? `Not sure: ${text}` : null;
+}
+
+export interface RecommendView {
+  action: 'allow' | 'deny';
+  /** "Recommends: Deny — <why>". */
+  text: string;
+}
+
+/**
+ * What the check tells the person to do. A check that gave no answer (a
+ * timeout, an unreadable reply, an error) has no recommendation, and says
+ * so rather than guess: the person decides on the call alone.
+ */
+export function recommendView(check: PermissionCheckNote | undefined): RecommendView | null {
+  const rec = check?.recommend;
+  if (rec?.action !== 'allow' && rec?.action !== 'deny') return null;
+  const word = rec.action === 'allow' ? 'Allow' : 'Deny';
+  const why = rec.text?.trim();
+  return { action: rec.action, text: why ? `Recommends: ${word} — ${why}` : `Recommends: ${word}` };
+}
+
+export interface ScriptView {
+  /** Index-free key: path and project script together are unique per call. */
+  key: string;
+  /** "/tmp/patch.js · run by node", or "npm run build". */
+  title: string;
+  /** Where it came from, from the server's own record of the agent's calls. */
+  origin: string;
+  /** The agent wrote it: shown as a warning, since it is model-written. */
+  byAgent: boolean;
+  /** Said when the same command changes it before it runs. */
+  changedFirst: string | null;
+  /** What is on disk now, or why there is nothing to show. */
+  content: string;
+  /** The content is the file itself, not a sentence about it. */
+  hasContent: boolean;
+}
+
+/** The scripts a call runs, as the person is shown them. */
+export function scriptViews(scripts: readonly PermissionCheckScript[] | undefined): ScriptView[] {
+  return (scripts ?? []).map((s) => {
+    const byAgent = s.written_by === 'agent';
+    const content =
+      s.content !== undefined
+        ? `${s.content}${s.truncated ? '\n[… only the first 8 KB is shown]' : ''}`
+        : s.missing
+          ? 'It does not exist yet.'
+          : s.withheld
+            ? 'Not shown: its name says it may hold credentials, so it was not read.'
+            : 'It could not be read.';
+    return {
+      key: `${s.path}:${s.package_script ?? ''}`,
+      title: s.package_script ? `${s.via} ${s.package_script}` : `${s.path} · run by ${s.via}`,
+      origin: byAgent
+        ? `Written by the agent in this conversation${s.written_with ? ` (${s.written_with})` : ''}`
+        : 'Not written by the agent in its recent calls',
+      byAgent,
+      changedFirst: s.modified_before ? 'This command changes it before running it.' : null,
+      content,
+      hasContent: s.content !== undefined,
+    };
+  });
+}
+
+/** The bar's one line about the scripts: which, and that Details shows them. */
+export function scriptsNote(scripts: readonly PermissionCheckScript[] | undefined): string | null {
+  if (!scripts || scripts.length === 0) return null;
+  const names = scripts.map((s) => (s.package_script ? `${s.via} ${s.package_script}` : s.path)).join(', ');
+  const agent = scripts.some((s) => s.written_by === 'agent') ? ', written by the agent' : '';
+  return `Runs ${names}${agent}. Details shows what is in it.`;
+}
+
 /**
  * The line naming the asking run's mode, when the selector says another
  * (#311): a pick of Planning waits for the next message, and an older server
@@ -68,23 +170,33 @@ export function runModeNote(runMode: PermissionMode | undefined, selectorMode: P
   return `This run is in ${MODE_LABELS[runMode]} mode. ${MODE_LABELS[selectorMode]} applies from your next message.`;
 }
 
-/** The sentence for a permission check that asked instead of answering. */
+/**
+ * Why the permission check asked instead of answering, always with its
+ * reason. A high risk always asks, even over the check's own ALLOW, so that
+ * reason may argue for running it: it is labelled as the check's, after the
+ * rule that sent it here.
+ */
 export function permissionCheckNote(check: PermissionCheckNote | undefined): string | null {
   if (!check) return null;
+  const reason = check.reason?.trim();
+  const because = reason ? ` ${reason}` : '';
   switch (check.outcome) {
-    case 'ask':
-      // A high risk always asks, even over the check's own ALLOW, so its
-      // reason may argue for running it: say why it is asking instead.
-      if (check.risk === 'high') return "Auto mode always asks you about anything its permission check rates high risk.";
-      return check.reason
-        ? `Auto mode's permission check asked you: ${check.reason}`
-        : "Auto mode's permission check wasn't sure, so it is asking you.";
+    case 'ask': {
+      const bounced =
+        check.refusals !== undefined && check.refusals > 0
+          ? ` It had already sent ${String(check.refusals)} of the agent's calls back to it.`
+          : '';
+      if (check.risk === 'high') {
+        return `High risk: auto mode always asks you.${reason ? ` The check's reason: ${reason}` : ''}${bounced}`;
+      }
+      return (reason ? `Auto mode's permission check asked you: ${reason}` : "Auto mode's permission check wasn't sure, so it is asking you.") + bounced;
+    }
     case 'timeout':
-      return "Auto mode's permission check took too long, so it is asking you.";
+      return `Auto mode's permission check took too long, so it is asking you, with no recommendation.${because}`;
     case 'unparseable':
-      return "Auto mode's permission check gave no clear answer, so it is asking you.";
+      return `Auto mode's permission check gave no clear answer, so it is asking you, with no recommendation.${because}`;
     case 'error':
-      return "Auto mode's permission check could not run, so it is asking you.";
+      return `Auto mode's permission check could not run, so it is asking you, with no recommendation.${because}`;
   }
 }
 
@@ -107,7 +219,8 @@ export function permissionCheckNote(check: PermissionCheckNote | undefined): str
  *
  * The buttons mean the same thing in every mode. In an auto run asking about
  * an MCP tool, "Allow always" is the filled one, because the prompt exists
- * only until that tool has been allowed.
+ * only until that tool has been allowed. Where the permission check
+ * recommends denying, Deny is.
  */
 export function permissionBarView(
   approval: {
@@ -124,7 +237,17 @@ export function permissionBarView(
   const mcp = splitMcpTool(approval.tool);
   const checkNote = permissionCheckNote(approval.check);
   const modeNote = runModeNote(approval.mode, selectorMode);
-  const checked = { effectNote: effectNote(approval.check?.effect), risk: riskView(approval.check?.risk) };
+  const recommend = recommendView(approval.check);
+  const checked = {
+    effectNote: effectNote(approval.check?.effect),
+    risk: riskView(approval.check?.risk),
+    servesNote: servesNote(approval.check),
+    unsureNote: unsureNote(approval.check?.unsure),
+    recommend,
+    scripts: scriptViews(approval.check?.scripts),
+    scriptsNote: scriptsNote(approval.check?.scripts),
+  };
+  const denyFirst = recommend?.action === 'deny';
   const isGranter = approval.granterUserId != null && approval.granterUserId === viewerUserId;
   if (approval.tool === 'bash') {
     const rules = approval.rules ?? [];
@@ -132,7 +255,7 @@ export function permissionBarView(
     return {
       mcp: null,
       canAllowAlways,
-      primary: 'once',
+      primary: denyFirst ? 'deny' : 'once',
       note: null,
       alwaysLabel: canAllowAlways ? `Always allow ${rules.map((r) => `\`${r}\``).join(' and ')}` : null,
       checkNote,
@@ -144,7 +267,7 @@ export function permissionBarView(
     return {
       mcp,
       canAllowAlways: true,
-      primary: 'always',
+      primary: denyFirst ? 'deny' : 'always',
       note:
         `Auto mode asks before an MCP tool is first used. “Allow always” lets ${mcp.tool} ` +
         `from ${mcp.server} run without asking from now on, in every conversation and mode.`,
@@ -156,16 +279,29 @@ export function permissionBarView(
   }
   // A fetch or write the permission check sent here is this one call: the
   // server records no grant of the whole tool for it, so none is offered.
-  return { mcp, canAllowAlways: isGranter && !approval.check, primary: 'once', note: null, alwaysLabel: null, checkNote, modeNote, ...checked };
+  return {
+    mcp,
+    canAllowAlways: isGranter && !approval.check,
+    primary: denyFirst ? 'deny' : 'once',
+    note: null,
+    alwaysLabel: null,
+    checkNote,
+    modeNote,
+    ...checked,
+  };
 }
 
 /**
- * The line under a tool call that ran, or was refused, without anyone being
- * asked — so "it just ran" always says why. Null when a person approved it
- * (nothing to explain) or the server did not say.
+ * The line under a tool call saying why it ran, or did not: a rule, the
+ * read-only set, or the permission check's verdict and reason, whichever way
+ * it went and whoever had the last word. Null when a person approved a call
+ * no check was involved in (nothing to explain), the server did not say, or
+ * it said something this build does not know.
  */
 export function permissionBadge(permission: ToolPermission | undefined): string | null {
   if (!permission) return null;
+  const reason = permission.reason?.trim();
+  const said = reason ? ` · ${reason}` : '';
   switch (permission.by) {
     case 'readonly':
       return 'Read-only command · ran without asking';
@@ -173,15 +309,38 @@ export function permissionBadge(permission: ToolPermission | undefined): string 
       return permission.rule ? `Allowed by your rule \`${permission.rule}\`` : 'Allowed by your command rules';
     case 'isolated':
       return 'Ran without asking · sandbox has no network';
-    case 'classifier': {
-      // What it did says more than why it was allowed, when the check said.
-      const effect = permission.effect?.trim();
-      const said = effect !== undefined && effect !== '' ? effect : permission.reason;
-      return said ? `Allowed by the permission check · ${said}` : 'Allowed by the permission check';
+    case 'classifier':
+      return `Allowed by auto mode's check${said}`;
+    case 'checked-refused':
+      return `Blocked by auto mode's check, and sent back to the agent${said}`;
+    case 'asked': {
+      const answer =
+        permission.answer === 'allowed'
+          ? 'you allowed it'
+          : permission.answer === 'denied'
+            ? 'you denied it'
+            : permission.answer === 'unanswered'
+              ? 'nobody answered'
+              : null;
+      const lead =
+        permission.outcome === 'ask' || permission.outcome === undefined
+          ? "Auto mode's check asked you"
+          : "Auto mode's check could not decide";
+      return [lead + said, answer].filter((p): p is string => p !== null).join(' · ');
     }
     case 'denied':
       return permission.rule ? `Denied by your rule \`${permission.rule}\`` : 'Denied by your command rules';
     case 'refused':
       return 'Refused · planning mode runs only read-only commands';
+    default:
+      return null;
   }
+}
+
+/** The check's prediction under a call it judged, when it gave one. */
+export function permissionEffect(permission: ToolPermission | undefined): string | null {
+  if (permission?.by !== 'classifier' && permission?.by !== 'checked-refused' && permission?.by !== 'asked') return null;
+  const effect = permission.effect?.trim();
+  if (!effect) return null;
+  return permission.by === 'classifier' || permission.answer === 'allowed' ? `Effect: ${effect}` : `If allowed: ${effect}`;
 }
