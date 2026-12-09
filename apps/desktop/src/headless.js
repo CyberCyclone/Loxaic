@@ -10,11 +10,14 @@ import "./cwd-guard.js";
 import os from "node:os";
 import path from "node:path";
 import { startStack } from "./supervisor/index.js";
-import { defaultDataDir, tsnetProxyPath } from "./supervisor/paths.js";
+import { defaultDataDir, resolveRuntimePaths, tsnetProxyPath } from "./supervisor/paths.js";
 import { startTsnet } from "./supervisor/tsnet.js";
 import { readSecrets } from "./supervisor/secrets.js";
 import { buildConfig, loadConfig, saveConfig } from "./supervisor/config.js";
 import { resetPassword } from "./supervisor/reset-password.js";
+import { runClient } from "./supervisor/client-runtime.js";
+import { join, setRunModelsCommand, signOutCommand } from "./headless-client.js";
+import { appVariant } from "./variant.js";
 
 const HELP = `Usage: loxaic-headless [options]
 
@@ -46,9 +49,25 @@ Options:
                        a service unit: the password is printed to stdout.
   --help               Show this help and exit
 
+Joining a host (a client: this machine's models and folders, offered to it):
+  --join <host URL>    Sign in to that host and make this install its client,
+                       then exit. Asks for the email and password on the
+                       terminal (run it over \`ssh -t\`); the password is
+                       never taken from argv or env. Start the service
+                       afterwards, with no flags, to connect.
+  --email <address>    The email to sign in with, instead of being asked
+  --password-stdin     Read the password from the first line of stdin
+  --yes                Don't ask before a Host or Solo install becomes a client
+  --run-models, --no-run-models
+                       Offer this machine's models to the host, or stop.
+                       With --join, set it as it joins; alone, move the switch
+  --sign-out           Sign this install out of its host and exit
+
+A client that is not signed in, or that its host signs out, exits with code 2:
+name it in the unit's RestartPreventExitStatus so systemd does not retry it.
+
 Instance mode is read from <data-dir>/config.json — the same file the desktop
 app writes — so a machine set up through the GUI restarts headless unchanged.
-Headless *client* mode (joining someone else's host) is not supported yet.
 `;
 
 /**
@@ -102,16 +121,40 @@ async function main() {
 
   const dataDir = getFlag("data-dir", "loxaic-data-dir") ?? process.env.LOXAIC_DATA_DIR ?? defaultDataDir();
 
-  // Headless client mode ("like OpenCode") is a later feature — #73 defers it
-  // explicitly. Say so rather than silently starting a *host*, which is what
-  // ignoring the flag would do: the opposite of what was asked for, on a
-  // machine the user meant to keep stateless.
+  // `--client` was never a flag. Say what is, rather than silently starting a
+  // *host*, which is what ignoring it would do.
   if (hasFlag("client") || getFlag("client")) {
-    console.error(
-      "Headless client mode isn't supported yet — a headless instance always hosts.\n" +
-        "Use the desktop app to join a host, or run this instance with --as-host.",
-    );
+    console.error("To make this install a client of a host, run --join <host URL> once, then start it with no flags.");
     process.exit(2);
+  }
+
+  // One-shot client commands: each changes the stored config or session and
+  // exits; the service picks it up when it next starts.
+  if (hasFlag("join") || process.argv.some((a) => a.startsWith("--join="))) {
+    const hostUrl = getFlag("join");
+    if (!hostUrl || hostUrl.startsWith("--")) {
+      console.error("Usage: --join <host URL>");
+      process.exit(2);
+    }
+    if (process.argv.some((a) => a.startsWith("--password=") || a === "--password")) {
+      console.error("Never put a password on the command line. Run --join from a terminal, or use --password-stdin.");
+      process.exit(2);
+    }
+    const runModels = hasFlag("run-models") ? true : hasFlag("no-run-models") ? false : undefined;
+    process.exit(
+      await join({
+        dataDir,
+        hostUrl,
+        email: getFlag("email"),
+        passwordStdin: hasFlag("password-stdin"),
+        runModels,
+        yes: hasFlag("yes"),
+      }),
+    );
+  }
+  if (hasFlag("sign-out")) process.exit(await signOutCommand({ dataDir }));
+  if (hasFlag("run-models") || hasFlag("no-run-models")) {
+    process.exit(setRunModelsCommand({ dataDir, enabled: hasFlag("run-models") }));
   }
 
   // The instance config the GUI wrote (shared dataDir, so a machine set up
@@ -132,18 +175,29 @@ async function main() {
     );
     saveConfig(dataDir, instance);
   }
+  // A client runs no server of its own: the executor, and the device node
+  // when "Run models on this device" is on, connect out to its host.
   if (instance?.mode === "client") {
-    console.error(
-      `This install is configured as a client of ${String(instance.client.hostUrl)}.\n` +
-        "Headless client mode isn't supported yet — run --as-host to convert it, or use the desktop app.",
+    if (hasFlag("reset-password") || process.argv.some((a) => a.startsWith("--reset-password="))) {
+      console.error("A client has no database of its own to reset a password in; reset it on the host.");
+      process.exit(2);
+    }
+    const { serverDir, migrationsDir } = resolveRuntimePaths();
+    process.exit(
+      await runClient({
+        dataDir,
+        serverDir,
+        migrationsDir,
+        productName: appVariant().productName,
+        log: (line) => { console.log(line); },
+      }),
     );
-    process.exit(2);
   }
 
   // Before anything that would start a server: this is a one-shot command
   // against this install's own database, for an admin who has forgotten their
   // password (there is no email reset). A client install has no database,
-  // which the refusal above already covers.
+  // which the client branch above already says.
   if (hasFlag("reset-password") || process.argv.some((a) => a.startsWith("--reset-password="))) {
     const email = getFlag("reset-password");
     if (!email || email.startsWith("--")) {
