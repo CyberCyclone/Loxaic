@@ -1,0 +1,118 @@
+import { describe, expect, it } from 'vitest'
+import type { ExecutorStorage, StorageEntry } from '@loxaic/api-client'
+import { cleanupChoice, cleanupLabel, cleanupNote, removalLine, sizeLabel, storageMachine, storageRows, storageTotal } from './deviceStorage'
+
+const MB = 1024 ** 2
+
+function entry(over: Partial<StorageEntry> & { name: string }): StorageEntry {
+  return {
+    path: `/L/${over.name}`,
+    kind: 'folder',
+    git: true,
+    madeByLoxaic: true,
+    sizeBytes: MB,
+    mtimeMs: 0,
+    usedBy: [],
+    abandoned: true,
+    work: { work: 'none' },
+    worktrees: [],
+    ...over,
+  }
+}
+
+/** A clone Loxaic made with a worktree a chat uses and an abandoned one; an
+ * abandoned folder; one holding files not in git; the person's own clone with
+ * an abandoned worktree in it. */
+function storage(): ExecutorStorage {
+  const wt = (name: string, over: Partial<StorageEntry> = {}) => entry({ name, kind: 'worktree', path: `/L/c/.loxaic/worktrees/${name}`, ...over })
+  return {
+    root: '/L',
+    entries: [
+      entry({
+        name: '2026-12-01-clone001',
+        usedBy: [{ conversationId: 'c1', title: 'Fix parser' }],
+        abandoned: false,
+        worktrees: [wt('2026-12-02-wt000001', { usedBy: [{ conversationId: 'c1', title: 'Fix parser' }], abandoned: false }), wt('2026-12-02-wt000002')],
+      }),
+      entry({ name: '2026-12-03-plain001', sizeBytes: 2 * MB }),
+      entry({ name: '2026-12-03-notes001', git: false, work: { work: 'notGit' } }),
+      entry({ name: 'my-clone', madeByLoxaic: false, sizeBytes: null, worktrees: [wt('2026-12-04-wt000003', { sizeBytes: 3 * MB })] }),
+    ],
+  }
+}
+
+describe('storageRows', () => {
+  it('lists each folder then its worktrees, saying who uses it, what is abandoned, and what holds work', () => {
+    const rows = storageRows(storage())
+    expect(rows.map((r) => [r.name, r.kind])).toEqual([
+      ['2026-12-01-clone001', 'folder'],
+      ['2026-12-02-wt000001', 'worktree'],
+      ['2026-12-02-wt000002', 'worktree'],
+      ['2026-12-03-plain001', 'folder'],
+      ['2026-12-03-notes001', 'folder'],
+      ['my-clone', 'folder'],
+      ['2026-12-04-wt000003', 'worktree'],
+    ])
+    expect(rows[0].lines).toEqual(['Used by “Fix parser”.'])
+    expect(rows[2]).toMatchObject({ abandoned: true, removeAnyway: false, lines: ['Abandoned: no chat on this server uses it.'] })
+    expect(rows[4]).toMatchObject({ removeAnyway: true, lines: ['Abandoned: no chat on this server uses it.', 'Has files that are not in git, so a clean-up keeps it.'] })
+    // The person's own folder is never abandoned, never removable here.
+    expect(rows[5]).toMatchObject({ abandoned: false, removeAnyway: false, size: '?', lines: ['Yours: Loxaic did not make it, so it is never cleaned up.'] })
+  })
+
+  it('names at most two chats, and says why a folder could not be checked', () => {
+    const many = entry({ name: 'x', usedBy: ['a', 'b', 'c', 'd'].map((t) => ({ conversationId: t, title: t })), abandoned: false, work: { work: 'unknown', detail: 'its git config sets core.fsmonitor' } })
+    expect(storageRows({ root: '/L', entries: [many] })[0].lines).toEqual([
+      'Used by “a”, “b” and 2 more.',
+      "Couldn't be checked for work, so a clean-up keeps it (its git config sets core.fsmonitor).",
+    ])
+  })
+})
+
+describe('sizes', () => {
+  it('says "?" for a size that could not be counted, and totals what could', () => {
+    expect(sizeLabel(null)).toBe('?')
+    expect(storageTotal(storage())).toEqual({ bytes: 9 * MB, partial: true })
+  })
+})
+
+describe('cleanupChoice', () => {
+  it('abandoned: what Loxaic made that no chat uses, minus what holds work', () => {
+    expect(cleanupChoice(storage(), 'abandoned')).toEqual({ count: 3, bytes: 6 * MB, partial: false, kept: 1, chats: 0 })
+  })
+
+  it('all: everything Loxaic made, a folder with its worktrees, and the chats whose folder goes', () => {
+    // clone001 (+2 worktrees), plain001, wt000003; notes001 kept.
+    expect(cleanupChoice(storage(), 'all')).toEqual({ count: 3, bytes: 8 * MB, partial: false, kept: 1, chats: 1 })
+  })
+
+  it('labels each button with what it removes, and the question with what it never does', () => {
+    const abandoned = cleanupChoice(storage(), 'abandoned')
+    const all = cleanupChoice(storage(), 'all')
+    expect(cleanupLabel('abandoned', abandoned)).toBe('Remove abandoned (3 folders, 6 MB)')
+    expect(cleanupLabel('all', { ...all, count: 1, partial: true })).toBe('Remove everything Loxaic made (1 folder, at least 8 MB)')
+    expect(cleanupNote(abandoned, all)).toMatch(/never removed.*stays\. Removing everything takes the folders of 1 chat still using them/)
+    const none = { count: 0, bytes: 0, partial: false, kept: 0, chats: 0 }
+    expect(cleanupNote(none, none)).toMatch(/nothing to remove right now/)
+  })
+})
+
+describe('removalLine', () => {
+  it('says what went and, by name, what stayed and why', () => {
+    const rows = storageRows(storage())
+    expect(removalLine({ removed: ['/L/2026-12-03-plain001'], kept: [] }, rows)).toBe('Removed 1 folder.')
+    expect(
+      removalLine({ removed: [], kept: [{ path: '/L/2026-12-03-notes001', reason: 'It has files that are not in git, so they are nowhere else.' }] }, rows),
+    ).toBe('Nothing was removed. Kept 2026-12-03-notes001 (It has files that are not in git, so they are nowhere else).')
+  })
+})
+
+describe('storageMachine', () => {
+  it('opens a desktop with a Loxaic folder that can list it, and says why not otherwise', () => {
+    const caps = { direct: true, container: false }
+    expect(storageMachine({ defaultRoot: '/L', capabilities: { ...caps, storage: true } })).toEqual({ opens: true, line: '/L' })
+    expect(storageMachine({ defaultRoot: '/L', capabilities: caps }).opens).toBe(false)
+    expect(storageMachine({ defaultRoot: '/L', capabilities: caps }).line).toMatch(/^Update Loxaic there/)
+    expect(storageMachine({ defaultRoot: null, capabilities: { ...caps, storage: true } })).toEqual({ opens: false, line: 'It has no Loxaic folder.' })
+  })
+})

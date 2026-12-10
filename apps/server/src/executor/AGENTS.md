@@ -38,6 +38,7 @@ The local executor: `main.ts` is a second tsup entry (`dist/executor.js`) that t
 - Never test a model's regex on this thread: `grepFiles` runs it in the eval'd `GREP_WORKER`, terminated at `GREP_DEADLINE_MS` or on abort. Every file answer stays capped in matches, bytes and line length.
 
 - `create` with `makeDir` makes one folder (`NEW_FOLDER_RE`, one segment) directly inside an approved one, then re-checks it; nothing else makes a directory.
+- `removeFolder` is the executor's only delete, and decides for itself: a real (not linked) folder named `LOXAIC_FOLDER_RE` directly inside an approved root, or `<child of a root>/.loxaic/worktrees/<LOXAIC_FOLDER_RE>`, never a root; `rm` without following links. `listFolders` follows the `listRepos` rules below and bounds its size walk by time and entries (`null`, never a guess).
 - `listRepos` reads only the immediate children of an approved folder, never through a symlink, capped at `MAX_LISTED_REPOS`; the server only ever asks it of `defaultRoot`. It reads `.git/HEAD` and `.git/config` as files and never runs git there: a clone's own config (`core.fsmonitor`, filters) would run a container-isolated agent's commands on the host. Strip credentials from any origin it returns. A new optional capability is copied in `validateHello` (`ws/executor.ts`) or the server never sees it.
 
 ## Terminals (terminal.ts)

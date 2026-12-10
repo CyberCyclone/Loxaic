@@ -291,3 +291,65 @@ describe("GET /v1/executors/:id/repos", () => {
     expect((await app.inject({ method: "GET", url: "/v1/executors/nowhere/repos" })).statusCode).toBe(404);
   });
 });
+
+describe("a machine's Storage routes", () => {
+  /** A desktop whose Loxaic folder holds one folder no chat uses; answers every call. */
+  async function desktop(capabilities: Record<string, unknown>) {
+    const ws = await connectedExecutor({
+      roots: ["/Users/casey/Loxaic"],
+      defaultRoot: "/Users/casey/Loxaic",
+      capabilities: { direct: true, container: false, ...capabilities },
+    });
+    const asked: string[] = [];
+    ws.on("message", (data) => {
+      const msg = JSON.parse((data as Buffer).toString()) as ServerToExecutor;
+      if (msg.type !== "call") return;
+      asked.push(msg.method);
+      ws.send(JSON.stringify({ type: "result", id: msg.id, ok: false, error: "not in this test" }));
+    });
+    return asked;
+  }
+
+  it("says to update a desktop too old to list its folder, and asks it nothing", async () => {
+    const asked = await desktop({});
+    const res = await app.inject({ method: "GET", url: "/v1/executors/laptop-1/storage" });
+    expect(res.statusCode).toBe(409);
+    const body = res.json<{ code: string; error: string }>();
+    expect(body.code).toBe("DESKTOP_TOO_OLD");
+    expect(body.error).toMatch(/Update Loxaic on Laptop/);
+    expect(asked).toEqual([]);
+  });
+
+  it("refuses a clean-up of an unknown kind before asking the machine anything", async () => {
+    const asked = await desktop({ storage: true });
+    const res = await app.inject({ method: "POST", url: "/v1/executors/laptop-1/storage/cleanup", payload: { mode: "everything" } });
+    expect(res.statusCode).toBe(400);
+    const remove = await app.inject({ method: "POST", url: "/v1/executors/laptop-1/storage/remove", payload: {} });
+    expect(remove.statusCode).toBe(400);
+    expect(asked).toEqual([]);
+  });
+
+  it("passes on the machine's own refusal as a 502", async () => {
+    await desktop({ storage: true });
+    const res = await app.inject({ method: "GET", url: "/v1/executors/laptop-1/storage" });
+    expect(res.statusCode).toBe(502);
+    expect(res.json()).toEqual({ error: "not in this test" });
+  });
+
+  it("is not found for a machine that is not the caller's, or not connected", async () => {
+    const ws = await open("other");
+    const welcome = nextMessage(ws);
+    ws.send(JSON.stringify(hello({ executorId: "their-laptop", defaultRoot: "/Users/casey/code", capabilities: { direct: true, container: false, storage: true } })));
+    expect(await welcome).toEqual({ type: "welcome" });
+    for (const [method, url] of [
+      ["GET", "/v1/executors/their-laptop/storage"],
+      ["POST", "/v1/executors/their-laptop/storage/cleanup"],
+      ["POST", "/v1/executors/their-laptop/storage/remove"],
+      ["GET", "/v1/executors/nowhere/storage"],
+    ] as const) {
+      const res = await app.inject({ method, url, ...(method === "POST" ? { payload: { mode: "all", path: "/x" } } : {}) });
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toEqual({ error: "That machine is not connected" });
+    }
+  });
+});

@@ -40,6 +40,9 @@ export interface ExecutorCapabilities {
   makeDir?: boolean;
   /** Answers `listRepos`: the git clones directly inside a folder. */
   repos?: boolean;
+  /** Answers `listFolders` and `removeFolder`: what is in the Loxaic folder,
+   * and removing what Loxaic made there (folders.ts). */
+  storage?: boolean;
 }
 
 /**
@@ -48,7 +51,7 @@ export interface ExecutorCapabilities {
  * with rg's regex dialect, .gitignore and linear-time matching.
  */
 export function helloCapabilities(opts: { platform: string; container: boolean; shell: boolean }): ExecutorCapabilities {
-  return { direct: true, container: opts.container, shell: opts.shell, files: opts.platform === "win32", makeDir: true, repos: true };
+  return { direct: true, container: opts.container, shell: opts.shell, files: opts.platform === "win32", makeDir: true, repos: true, storage: true };
 }
 
 /** First message on the socket, executor → server. Anything else first is a
@@ -233,6 +236,8 @@ export type ExecutorMethod =
   | "grep"
   | "glob"
   | "listRepos"
+  | "listFolders"
+  | "removeFolder"
   | "isRunning"
   | "exists"
   | "start"
@@ -327,6 +332,45 @@ export interface LocalRepo {
   origin: string | null;
   /** The checked-out branch, or null (detached, or unreadable). */
   branch: string | null;
+}
+
+/**
+ * The name of every folder Loxaic makes in a machine's Loxaic folder, and of
+ * every worktree it makes inside a clone there (agent/workspace.ts
+ * `newFolderName`): the day, then eight random letters or digits. What the
+ * executor's `removeFolder` will remove, and nothing else.
+ */
+export const LOXAIC_FOLDER_RE = /^\d{4}-\d{2}-\d{2}-[a-z0-9]{8}$/;
+
+/** Where Loxaic keeps a clone's worktrees, relative to the clone. */
+export const WORKTREES_SUBDIR = ".loxaic/worktrees";
+
+/** One folder `listFolders` found, or a worktree Loxaic made inside one. */
+export interface LocalFolder {
+  name: string;
+  /** On the wire form (`C:/…` from Windows). */
+  path: string;
+  /** Has a `.git` (a clone, or a worktree of one). */
+  git: boolean;
+  /** Last modified, ms since the epoch. */
+  mtimeMs: number;
+  /** Bytes on disk, not following links; null when it was too big to count
+   * in time. A clone's excludes its worktrees, which are counted apiece. */
+  sizeBytes: number | null;
+  /** Folders named like Loxaic's in `<folder>/.loxaic/worktrees`. */
+  worktrees: LocalFolder[];
+}
+
+/** `listFolders`' answer. `root` is the folder's real path, which the paths
+ * in `folders` start with: it can differ from the path the server asked
+ * about (a link on the way, `/var` → `/private/var`). */
+export interface LocalFolderList {
+  root: string;
+  folders: LocalFolder[];
+}
+
+export interface RemoveFolderParams {
+  path: string;
 }
 
 /** How long the server waits for a `result` before giving up on a call.

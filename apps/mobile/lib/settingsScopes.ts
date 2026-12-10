@@ -34,6 +34,7 @@ export const PAGE_SCOPE: Record<SettingsPage, SettingsScope> = {
   sandbox: 'host',
   containerImages: 'host',
   allDevices: 'host',
+  deviceStorage: 'account',
 };
 
 export const PAGE_TITLE: Record<SettingsPage, string> = {
@@ -54,6 +55,7 @@ export const PAGE_TITLE: Record<SettingsPage, string> = {
   sandbox: 'Server sandbox',
   containerImages: 'Container Images',
   allDevices: 'Everyone’s devices',
+  deviceStorage: 'Storage',
 };
 
 /**

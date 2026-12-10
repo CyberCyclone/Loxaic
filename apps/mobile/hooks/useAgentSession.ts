@@ -1212,14 +1212,14 @@ export function useAgentSession(
   );
 
   const handleDelete = useCallback(
-    async (id: string) => {
+    async (id: string, opts?: { removeFolder?: boolean }) => {
       // Same as chat's: the server first, or the row comes back on the next
       // load. An agent conversation also has a workspace, which the server
       // destroys as part of the delete — so a failure here must not leave the
       // sidebar claiming the run is gone while its container is still running.
       if (isServerConvId(id)) {
         try {
-          await deleteConversation(id);
+          await deleteConversation(id, opts);
         } catch (err) {
           showToast(`Could not delete: ${err instanceof Error ? err.message : String(err)}`);
           return;

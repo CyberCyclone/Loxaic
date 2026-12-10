@@ -19,6 +19,8 @@
 import { db, and, eq, inArray, isNotNull, lt, sql } from "@loxaic/db";
 import { checkpointFiles, conversations, messages, routineRuns, sandboxes, usageRecords } from "@loxaic/db/schema";
 import { destroyConversationSandboxes } from "../agent/sandbox-manager.ts";
+import { removeConversationFolder } from "../agent/workspace-storage.ts";
+import type { Workspace } from "@loxaic/types";
 import { closeConversationBrowser } from "../browser/manager.ts";
 import { getConversationSettings } from "../settings.ts";
 import { getRunByConversation, waitForRunEnd } from "../streams/registry.ts";
@@ -28,6 +30,7 @@ import { eraseRunReviews } from "../streams/runs/run-reviews.ts";
 /** Just enough of a logger to not depend on fastify's type here. */
 export interface DeleteLogger {
   warn(obj: unknown, msg?: string): void;
+  info?(obj: unknown, msg?: string): void;
 }
 
 /**
@@ -79,9 +82,12 @@ export type DeleteOutcome = "erased" | "retained";
  *
  * Callers authorize first — this function is the *how*, never the *whether*.
  */
-export async function deleteConversation(id: string, log: DeleteLogger): Promise<DeleteOutcome> {
+export async function deleteConversation(id: string, log: DeleteLogger, opts?: { removeFolder?: boolean }): Promise<DeleteOutcome> {
+  // Read while the row is still there: the folder goes only after the run has
+  // ended, by which time an erased row says nothing.
+  const folderOf = opts?.removeFolder ? await workspaceOf(id) : undefined;
   if (!getConversationSettings().keepDeleted) {
-    await purgeConversation(id, log);
+    await purgeConversation(id, log, folderOf);
     return "erased";
   }
 
@@ -103,8 +109,13 @@ export async function deleteConversation(id: string, log: DeleteLogger): Promise
   // sandbox is not retained by anything: nothing can reach the conversation to
   // resume it, and the admin audit view reads rows, not containers. So the
   // live resources go either way — only the record is kept.
-  detachedCleanup(id, log, { childIds });
+  detachedCleanup(id, log, { childIds, folderOf });
   return "retained";
+}
+
+async function workspaceOf(id: string): Promise<Workspace | null> {
+  const rows = await db.select({ workspace: conversations.workspace }).from(conversations).where(eq(conversations.id, id));
+  return rows.length > 0 ? ((rows[0].workspace as Workspace | null) ?? null) : null;
 }
 
 /**
@@ -137,7 +148,7 @@ function abortRuns(id: string, childIds: readonly string[]): void {
  * (the owner's delete, an admin's "Delete now", the sweep) and because it runs
  * its own second pass below.
  */
-export async function purgeConversation(id: string, log: DeleteLogger): Promise<void> {
+export async function purgeConversation(id: string, log: DeleteLogger, folderOf?: Workspace | null): Promise<void> {
   // The row goes *first*, and in the same transaction as the messages.
   //
   // Every authorization path in the server ends at `resolveAccess`, which
@@ -155,7 +166,7 @@ export async function purgeConversation(id: string, log: DeleteLogger): Promise<
   // below collects; doing this first would just widen the window above.
   abortRuns(id, childIds);
 
-  detachedCleanup(id, log, { purge: true, childIds });
+  detachedCleanup(id, log, { purge: true, childIds, folderOf });
 }
 
 /**
@@ -169,7 +180,9 @@ export async function purgeConversation(id: string, log: DeleteLogger): Promise<
 function detachedCleanup(
   id: string,
   log: DeleteLogger,
-  opts?: { purge?: boolean; childIds?: readonly string[] },
+  /** `folderOf`: the deleted chat's workspace, when its owner said to remove
+   * the folder Loxaic made for it as well. */
+  opts?: { purge?: boolean; childIds?: readonly string[]; folderOf?: Workspace | null },
 ): void {
   void (async () => {
     // Wait for the aborted run to actually finish before cleaning up: it is
@@ -229,6 +242,15 @@ function detachedCleanup(
     await destroyConversationSandboxes(id).catch((err: unknown) => {
       log.warn({ err, conversationId: id }, "failed to destroy sandboxes for a deleted conversation");
     });
+    // After the sandbox, which may hold the folder open (a container mounted
+    // on it), and judged again now (agent/workspace-storage.ts).
+    if (opts?.folderOf) {
+      const removal = await removeConversationFolder(id, opts.folderOf).catch((err: unknown) => {
+        log.warn({ err, conversationId: id }, "failed to remove a deleted conversation's folder");
+        return null;
+      });
+      for (const kept of removal?.kept ?? []) log.info?.({ conversationId: id, path: kept.path }, `kept a deleted conversation's folder: ${kept.reason}`);
+    }
     // A host model's saved KV caches (llama/slot-store.ts) hold the whole
     // prompt as tokens: they go now, not at the next hourly sweep. Beside the
     // rest, not ahead of it: nothing below waits on them.

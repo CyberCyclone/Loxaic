@@ -77,6 +77,7 @@ const PAGE_ROW: Record<SettingsPage, { icon: LucideIcon; subtitle: string; nav?:
   sandbox: { icon: Boxes, subtitle: 'Where agents run on this server, and what they may reach' },
   containerImages: { icon: Layers, subtitle: 'Images everyone can run agents in' },
   allDevices: { icon: Users, subtitle: 'Switch off, or stop sharing, anyone’s device' },
+  deviceStorage: { icon: HardDrive, subtitle: 'What is in a desktop’s Loxaic folder' },
 };
 
 const SCOPE_SUBTITLE: Record<SettingsScope, (input: { email: string | null; isAdmin: boolean }) => string> = {

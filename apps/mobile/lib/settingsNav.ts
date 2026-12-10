@@ -25,6 +25,7 @@ export const SETTINGS_PAGES = [
   'sandbox',
   'containerImages',
   'allDevices',
+  'deviceStorage',
 ] as const;
 
 export type SettingsPage = (typeof SETTINGS_PAGES)[number];

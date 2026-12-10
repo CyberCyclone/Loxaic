@@ -1761,8 +1761,33 @@ export async function getConversations(): Promise<Conversation[]> {
  * gone. Whether the server erases it or keeps it for an audit window is the
  * deployment's policy — `getConfig().deletedChatRetentionDays` says which.
  */
-export async function deleteConversation(id: string): Promise<{ ok: true }> {
-  return (await authedFetch(`/v1/conversations/${id}`, { method: "DELETE" })).json() as Promise<{ ok: true }>;
+export async function deleteConversation(id: string, opts?: { removeFolder?: boolean }): Promise<{ ok: true }> {
+  const query = opts?.removeFolder ? "?folder=remove" : "";
+  return (await authedFetch(`/v1/conversations/${id}${query}`, { method: "DELETE" })).json() as Promise<{ ok: true }>;
+}
+
+/** What a folder holds that is nowhere else; anything but `none` keeps it
+ * out of a clean-up. `unknown`'s `detail` says why it could not be checked. */
+export interface FolderWorkAnswer {
+  work: "none" | "uncommitted" | "unpushed" | "notGit" | "unknown";
+  detail?: string;
+}
+
+/** The folder Loxaic made for a chat on its owner's machine, and whether
+ * deleting the chat can take it too. */
+export type ConversationFolder = { path: string; kind: "folder" | "worktree"; machine: string } & (
+  | { state: "removable" }
+  | { state: "offline" }
+  | { state: "tooOld" }
+  | { state: "shared"; chats: number }
+  | { state: "work"; work: FolderWorkAnswer }
+);
+
+/** For the delete dialog: null when the chat has no folder Loxaic made (a
+ * folder the person picked is theirs, and is never asked about). Owner-only. */
+export async function getConversationFolder(id: string): Promise<ConversationFolder | null> {
+  const body = (await (await authedFetch(`/v1/conversations/${encodeURIComponent(id)}/folder`)).json()) as { folder: ConversationFolder | null };
+  return body.folder;
 }
 
 /** What a rewind does: the conversation and the files the agent edited, the
@@ -2571,7 +2596,7 @@ export interface ExecutorView {
   platform: string;
   /** `shell`: false on a Windows machine without Git for Windows, which
    * cannot run commands directly. Absent from an older executor (read as true). */
-  capabilities: { direct: boolean; container: boolean; shell?: boolean; makeDir?: boolean; repos?: boolean };
+  capabilities: { direct: boolean; container: boolean; shell?: boolean; makeDir?: boolean; repos?: boolean; storage?: boolean };
   roots: string[];
   /** The machine's own Loxaic folder: where work started from another device
    * goes, and where a new folder can be made. Null when it has none. */
@@ -2591,6 +2616,63 @@ export interface DeviceRepo {
 /** The clones in that machine's Loxaic folder; empty when it has none, or cannot say. */
 export async function getExecutorRepos(executorId: string): Promise<DeviceRepo[]> {
   return (await authedFetch(`/v1/executors/${encodeURIComponent(executorId)}/repos`)).json() as Promise<DeviceRepo[]>;
+}
+
+/** One folder in a machine's Loxaic folder, or a worktree Loxaic made in one. */
+export interface StorageEntry {
+  name: string;
+  path: string;
+  kind: "folder" | "worktree";
+  git: boolean;
+  /** Only these are ever removed: the person's own folders are listed, never cleaned up. */
+  madeByLoxaic: boolean;
+  /** Null when it was too big to count in time. */
+  sizeBytes: number | null;
+  mtimeMs: number;
+  usedBy: { conversationId: string; title: string }[];
+  /** No chat on this server uses it. */
+  abandoned: boolean;
+  work: FolderWorkAnswer;
+  worktrees: StorageEntry[];
+}
+
+export interface ExecutorStorage {
+  root: string;
+  entries: StorageEntry[];
+}
+
+export interface StorageRemoval {
+  removed: string[];
+  kept: { path: string; reason: string }[];
+}
+
+/** What is in that machine's Loxaic folder. Throws an ApiError with code
+ * `DESKTOP_TOO_OLD` (409) for a desktop that cannot say. */
+export async function getExecutorStorage(executorId: string): Promise<ExecutorStorage> {
+  return (await authedFetch(`/v1/executors/${encodeURIComponent(executorId)}/storage`)).json() as Promise<ExecutorStorage>;
+}
+
+/** Removes what Loxaic made there and no chat uses (`abandoned`), or all it
+ * made (`all`); anything holding work found nowhere else stays either way. */
+export async function cleanUpExecutorStorage(executorId: string, mode: "abandoned" | "all"): Promise<StorageRemoval> {
+  return (
+    await authedFetch(`/v1/executors/${encodeURIComponent(executorId)}/storage/cleanup`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode }),
+    })
+  ).json() as Promise<StorageRemoval>;
+}
+
+/** "Remove anyway": one folder Loxaic made, with whatever work is in it. */
+export async function removeExecutorFolder(executorId: string, path: string): Promise<StorageRemoval> {
+  return (
+    await authedFetch(`/v1/executors/${encodeURIComponent(executorId)}/storage/remove`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path }),
+    })
+  ).json() as Promise<StorageRemoval>;
 }
 
 export async function getExecutors(): Promise<ExecutorView[]> {

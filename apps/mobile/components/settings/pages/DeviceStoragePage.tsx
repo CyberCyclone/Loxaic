@@ -1,0 +1,248 @@
+import { useCallback, useEffect, useState } from 'react';
+import { ScrollView } from 'react-native';
+import {
+  cleanUpExecutorStorage,
+  getExecutorStorage,
+  removeExecutorFolder,
+  type ExecutorStorage,
+  type StorageRemoval,
+} from '@loxaic/api-client';
+import { HStack } from '@/components/ui/hstack';
+import { VStack } from '@/components/ui/vstack';
+import { Text } from '@/components/ui/text';
+import { Heading } from '@/components/ui/heading';
+import { Button, ButtonText } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
+import { Modal, ModalBackdrop, ModalBody, ModalContent, ModalFooter, ModalHeader } from '@/components/ui/modal';
+import { SettingsPageHeader } from '@/components/settings/SettingsPageHeader';
+import { useSettingsPanel } from '@/components/settings/SettingsPanelContext';
+import { WarningConfirmModal } from '@/components/sandbox/WarningConfirmModal';
+import { DisconnectedNote } from '@/components/shell/DisconnectedNote';
+import { describeRequestError, useServerReachable } from '@/lib/connection';
+import { TRUNCATE_TEXT } from '@/lib/truncate';
+import {
+  cleanupChoice,
+  cleanupLabel,
+  cleanupNote,
+  removalLine,
+  sizeLabel,
+  storageRows,
+  storageTotal,
+  type CleanupMode,
+  type StorageRow,
+} from '@/lib/deviceStorage';
+
+/**
+ * Storage on one of your desktops: every folder in its Loxaic folder, the
+ * worktrees Loxaic made in each, which chats still use them, and which are
+ * abandoned; a clean-up of what Loxaic made, abandoned only or all of it; and
+ * "Remove anyway" for a folder a clean-up keeps for its work. Opened from
+ * Devices with the machine's id. Every decision is the server's, from a fresh
+ * listing (agent/workspace-storage.ts), and the machine's own check.
+ */
+export function DeviceStoragePage() {
+  const { params } = useSettingsPanel();
+  const executorId = (params.executor as string | undefined) ?? '';
+  const machine = (params.name as string | undefined) ?? 'this desktop';
+  const reachable = useServerReachable();
+  const [storage, setStorage] = useState<ExecutorStorage | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<string | null>(null);
+  const [askingCleanup, setAskingCleanup] = useState(false);
+  const [removing, setRemoving] = useState<StorageRow | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      setStorage(await getExecutorStorage(executorId));
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(describeRequestError(err, `Couldn't ask ${machine} what is in its Loxaic folder.`));
+    } finally {
+      setLoading(false);
+    }
+  }, [executorId, machine]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const act = async (run: () => Promise<StorageRemoval>) => {
+    const rowsBefore = storage ? storageRows(storage) : [];
+    setBusy(true);
+    try {
+      setResult(removalLine(await run(), rowsBefore));
+    } catch (err) {
+      setResult(describeRequestError(err, `Couldn't remove anything on ${machine}.`));
+    } finally {
+      setBusy(false);
+    }
+    await load();
+  };
+
+  const cleanUp = (mode: CleanupMode) => {
+    setAskingCleanup(false);
+    void act(() => cleanUpExecutorStorage(executorId, mode));
+  };
+
+  const rows = storage ? storageRows(storage) : [];
+  const abandoned = storage ? cleanupChoice(storage, 'abandoned') : null;
+  const all = storage ? cleanupChoice(storage, 'all') : null;
+
+  const body = () => {
+    if (!storage) {
+      if (loading) {
+        return (
+          <VStack space="sm" className="items-center p-6">
+            <Spinner />
+            <Text testID="storage.loading" size="sm" className="text-center text-muted-foreground">
+              Asking {machine} what is in its Loxaic folder. Counting sizes can take a few seconds.
+            </Text>
+          </VStack>
+        );
+      }
+      return (
+        <VStack space="sm" className="p-4">
+          <Text testID="storage.loadError" size="sm" className="text-muted-foreground">
+            {loadError ?? `Couldn't ask ${machine} what is in its Loxaic folder.`}
+          </Text>
+          <Button testID="storage.retry" size="sm" variant="outline" className="self-start" isDisabled={!reachable} onPress={() => { void load(); }}>
+            <ButtonText>Try again</ButtonText>
+          </Button>
+        </VStack>
+      );
+    }
+    const total = storageTotal(storage);
+    return (
+      <VStack space="md" className="p-4">
+        <VStack space="xs">
+          <Text testID="storage.root" size="sm" className="text-foreground" numberOfLines={1} style={TRUNCATE_TEXT}>
+            {storage.root}
+          </Text>
+          <Text testID="storage.total" size="sm" className="text-muted-foreground">
+            {rows.length === 0 ? 'Nothing in it yet.' : `${total.partial ? 'At least ' : ''}${sizeLabel(total.bytes)} in ${String(storage.entries.length)} ${storage.entries.length === 1 ? 'folder' : 'folders'}.`}
+          </Text>
+        </VStack>
+        <HStack space="sm" className="items-center">
+          <Button testID="storage.cleanup" size="sm" isDisabled={!reachable || busy || loading} onPress={() => { setResult(null); setAskingCleanup(true); }}>
+            <ButtonText>Clean up…</ButtonText>
+          </Button>
+          {(busy || loading) && <Spinner testID="storage.busy" size="small" />}
+        </HStack>
+        {result !== null && (
+          <Text testID="storage.result" size="sm" className="text-foreground">
+            {result}
+          </Text>
+        )}
+        <VStack space="sm">
+          {rows.map((r) => {
+            const id = encodeURIComponent(r.path);
+            return (
+              <VStack
+                key={r.path}
+                testID={`storage.entry.${id}`}
+                space="xs"
+                className={`rounded-lg border border-border bg-card p-3 ${r.kind === 'worktree' ? 'ml-6' : ''}`}
+              >
+                <HStack space="sm" className="items-center">
+                  <Text size="sm" className="min-w-0 flex-1 font-medium text-foreground" numberOfLines={1} style={TRUNCATE_TEXT}>
+                    {r.kind === 'worktree' ? `Worktree ${r.name}` : r.name}
+                  </Text>
+                  <Text testID={`storage.entry.${id}.size`} size="sm" className="shrink-0 text-muted-foreground">
+                    {r.size}
+                  </Text>
+                </HStack>
+                <Text testID={`storage.entry.${id}.status`} size="sm" className="text-muted-foreground">
+                  {r.lines.join('\n')}
+                </Text>
+                {r.removeAnyway && (
+                  <Button
+                    testID={`storage.entry.${id}.remove`}
+                    size="sm"
+                    variant="outline"
+                    className="self-start"
+                    isDisabled={!reachable || busy}
+                    onPress={() => { setResult(null); setRemoving(r); }}
+                  >
+                    <ButtonText>Remove anyway…</ButtonText>
+                  </Button>
+                )}
+              </VStack>
+            );
+          })}
+        </VStack>
+      </VStack>
+    );
+  };
+
+  return (
+    <VStack className="h-full flex-1">
+      <SettingsPageHeader page="deviceStorage" title={`Storage on ${machine}`} />
+      <ScrollView testID="storage.scroll" className="flex-1">
+        {body()}
+      </ScrollView>
+
+      <Modal isOpen={askingCleanup} onClose={() => { setAskingCleanup(false); }} size="sm">
+        <ModalBackdrop />
+        <ModalContent testID="storage.cleanupConfirm.dialog" className="max-h-[85%]">
+          <ModalHeader>
+            <Heading size="sm">Clean up {machine}’s Loxaic folder?</Heading>
+          </ModalHeader>
+          <ModalBody scrollEnabled>
+            <VStack space="sm">
+              {abandoned && all && (
+                <Text testID="storage.cleanupConfirm.note" size="sm" className="text-foreground">
+                  {cleanupNote(abandoned, all)}
+                </Text>
+              )}
+              <DisconnectedNote testID="storage.cleanupConfirm.disconnected" what="do this" />
+            </VStack>
+          </ModalBody>
+          <ModalFooter>
+            <VStack space="sm" className="w-full">
+              {abandoned && (
+                <Button
+                  testID="storage.cleanupConfirm.abandoned"
+                  size="sm"
+                  variant="destructive"
+                  isDisabled={!reachable || abandoned.count === 0}
+                  onPress={() => { cleanUp('abandoned'); }}
+                >
+                  <ButtonText>{cleanupLabel('abandoned', abandoned)}</ButtonText>
+                </Button>
+              )}
+              {all && (
+                <Button
+                  testID="storage.cleanupConfirm.all"
+                  size="sm"
+                  variant="outline"
+                  isDisabled={!reachable || all.count === 0}
+                  onPress={() => { cleanUp('all'); }}
+                >
+                  <ButtonText className="text-destructive">{cleanupLabel('all', all)}</ButtonText>
+                </Button>
+              )}
+              <Button testID="storage.cleanupConfirm.cancel" size="sm" variant="outline" onPress={() => { setAskingCleanup(false); }}>
+                <ButtonText>Cancel</ButtonText>
+              </Button>
+            </VStack>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
+
+      <WarningConfirmModal
+        open={removing !== null}
+        title={`Remove ${removing?.name ?? ''}?`}
+        message={`${removing?.lines.at(-1) ?? ''} Removing it anyway deletes it from ${machine}, with that work. This cannot be undone.`}
+        confirmLabel="Remove anyway"
+        testIDPrefix="storage.removeConfirm"
+        onCancel={() => { setRemoving(null); }}
+        onConfirm={() => {
+          const r = removing;
+          setRemoving(null);
+          if (r) void act(() => removeExecutorFolder(executorId, r.path));
+        }}
+      />
+    </VStack>
+  );
+}

@@ -31,6 +31,14 @@ vi.mock("../../auth/middleware", () => ({
   },
 }));
 
+/** The folder removal itself is the machine's (sandbox/executor-provider
+ * tests and the e2e spec); here, only whether the route asks for it. */
+const removeConversationFolder = vi.fn((..._args: unknown[]) => Promise.resolve(null));
+vi.mock("../../agent/workspace-storage.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agent/workspace-storage.ts")>()),
+  removeConversationFolder: (...args: unknown[]) => removeConversationFolder(...args),
+}));
+
 const { conversationRoutes } = await import("../conversations.ts");
 const { adminConversationRoutes } = await import("../shares.ts");
 const { registerRun, unregisterRun } = await import("../../streams/registry.ts");
@@ -60,12 +68,13 @@ function retentionOn(days = 30) {
   process.env.DELETED_CHAT_RETENTION_DAYS = String(days);
 }
 
-async function makeConversation(opts?: { title?: string; deletedAt?: Date; hold?: boolean }) {
+async function makeConversation(opts?: { title?: string; deletedAt?: Date; hold?: boolean; workspace?: unknown }) {
   const [conv] = await db
     .insert(conversations)
     .values({
       ownerId: owner,
       title: opts?.title ?? "delete route test",
+      ...(opts?.workspace ? { workspace: opts.workspace, kind: "agent" as const } : {}),
       ...(opts?.deletedAt ? { deletedAt: opts.deletedAt } : {}),
       ...(opts?.hold ? { deletedHold: true } : {}),
     })
@@ -282,6 +291,59 @@ describe("DELETE /v1/conversations/:id — who may", () => {
     const missing = await app.inject({ method: "DELETE", url: `/v1/conversations/${uuid()}` });
     answers.push(missing.body);
     expect(new Set(answers).size).toBe(1);
+  });
+});
+
+describe("the folder Loxaic made for a chat on the owner's machine", () => {
+  const newFolder = {
+    kind: "local",
+    executorId: "laptop-not-connected",
+    executorName: "Casey's laptop",
+    path: "/Users/casey/Loxaic/2026-12-10-abcd1234",
+    isolation: "direct",
+    newFolder: true,
+  };
+
+  beforeEach(() => {
+    removeConversationFolder.mockClear();
+  });
+
+  it("is asked to go only when the owner says so, with the workspace read before the row goes, retained or erased", async () => {
+    as(owner);
+    for (const retain of [false, true]) {
+      if (retain) retentionOn();
+      else retentionOff();
+      const kept = await makeConversation({ workspace: newFolder });
+      await app.inject({ method: "DELETE", url: `/v1/conversations/${kept}` });
+      const removed = await makeConversation({ workspace: newFolder });
+      await app.inject({ method: "DELETE", url: `/v1/conversations/${removed}?folder=remove` });
+      await settle();
+      expect(removeConversationFolder.mock.calls).toEqual([[removed, newFolder]]);
+      removeConversationFolder.mockClear();
+    }
+  });
+
+  it("is never asked to go by anyone but the owner", async () => {
+    const convId = await makeConversation({ workspace: newFolder });
+    await db.insert(conversationShares).values({ conversationId: convId, userId: editor, role: "editor", createdBy: owner });
+    as(editor);
+    await app.inject({ method: "DELETE", url: `/v1/conversations/${convId}?folder=remove` });
+    await settle();
+    expect(removeConversationFolder).not.toHaveBeenCalled();
+  });
+
+  it("is described to the owner for the delete dialog, and to nobody else", async () => {
+    const convId = await makeConversation({ workspace: newFolder });
+    const plain = await makeConversation({ workspace: { ...newFolder, newFolder: undefined } });
+    await db.insert(conversationShares).values({ conversationId: convId, userId: editor, role: "editor", createdBy: owner });
+    as(owner);
+    expect((await app.inject({ method: "GET", url: `/v1/conversations/${convId}/folder` })).json()).toEqual({
+      folder: { path: newFolder.path, kind: "folder", machine: "Casey's laptop", state: "offline" },
+    });
+    // A folder the person picked is theirs: nothing to ask.
+    expect((await app.inject({ method: "GET", url: `/v1/conversations/${plain}/folder` })).json()).toEqual({ folder: null });
+    as(editor);
+    expect((await app.inject({ method: "GET", url: `/v1/conversations/${convId}/folder` })).statusCode).toBe(404);
   });
 });
 
