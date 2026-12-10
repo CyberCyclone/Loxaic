@@ -127,6 +127,9 @@ describe('madeFolder', () => {
   it('is a new folder or a worktree Loxaic made, never a folder the person picked or a clone used as it is', () => {
     expect(madeFolder({ kind: 'local', newFolder: true })).toBe(true)
     expect(madeFolder({ kind: 'local', github: { worktreeOf: '/x/clone' } })).toBe(true)
+    // A run started on this device holds the choice it was started with.
+    expect(madeFolder({ kind: 'local', github: { worktree: true } })).toBe(true)
+    expect(madeFolder({ kind: 'local', github: { reused: true } })).toBe(false)
     expect(madeFolder({ kind: 'local' })).toBe(false)
     expect(madeFolder({ kind: 'local', github: {} })).toBe(false)
     expect(madeFolder({ kind: 'github', newFolder: true })).toBe(false)

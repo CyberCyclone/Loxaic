@@ -36,7 +36,7 @@ function storage(): ExecutorStorage {
       }),
       entry({ name: '2026-12-03-plain001', sizeBytes: 2 * MB }),
       entry({ name: '2026-12-03-notes001', git: false, work: { work: 'notGit' } }),
-      entry({ name: 'my-clone', madeByLoxaic: false, sizeBytes: null, worktrees: [wt('2026-12-04-wt000003', { sizeBytes: 3 * MB })] }),
+      entry({ name: 'my-clone', madeByLoxaic: false, sizeBytes: null, work: { work: 'uncommitted' }, worktrees: [wt('2026-12-04-wt000003', { sizeBytes: 3 * MB })] }),
     ],
   }
 }

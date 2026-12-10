@@ -80,6 +80,14 @@ export function DeviceStoragePage() {
     await load();
   };
 
+  // Asked again first: the question's counts are what the machine holds now,
+  // which is what the server will act on.
+  const askCleanup = async () => {
+    setResult(null);
+    await load();
+    setAskingCleanup(true);
+  };
+
   const cleanUp = (mode: CleanupMode) => {
     setAskingCleanup(false);
     void act(() => cleanUpExecutorStorage(executorId, mode));
@@ -124,7 +132,7 @@ export function DeviceStoragePage() {
           </Text>
         </VStack>
         <HStack space="sm" className="items-center">
-          <Button testID="storage.cleanup" size="sm" isDisabled={!reachable || busy || loading} onPress={() => { setResult(null); setAskingCleanup(true); }}>
+          <Button testID="storage.cleanup" size="sm" isDisabled={!reachable || busy || loading} onPress={() => { void askCleanup(); }}>
             <ButtonText>Clean up…</ButtonText>
           </Button>
           {(busy || loading) && <Spinner testID="storage.busy" size="small" />}

@@ -45,7 +45,8 @@ function row(e: StorageEntry): StorageRow {
   if (!e.madeByLoxaic) lines.push('Yours: Loxaic did not make it, so it is never cleaned up.')
   if (e.usedBy.length > 0) lines.push(`Used by ${quoteList(e.usedBy.map((u) => u.title))}.`)
   else if (e.madeByLoxaic) lines.push('Abandoned: no chat on this server uses it.')
-  if (e.work.work !== 'none') {
+  // The person's own folders are never cleaned up, so what they hold is not said.
+  if (e.madeByLoxaic && e.work.work !== 'none') {
     lines.push(e.work.work === 'unknown' && e.work.detail ? `${WORK_LINE.unknown.slice(0, -1)} (${e.work.detail}).` : WORK_LINE[e.work.work])
   }
   return {

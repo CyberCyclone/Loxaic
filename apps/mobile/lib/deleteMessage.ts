@@ -72,11 +72,16 @@ interface LocalWorkspaceShape {
 /**
  * Whether a run's folder is one Loxaic made for it (a new folder, or a
  * worktree in a clone), which deleting it asks about. A folder the person
- * picked, or a clone used as it is, is theirs and is never offered.
+ * picked, or a clone used as it is, is theirs and is never offered. Read from
+ * the stored workspace (`worktreeOf`) or, for a run started on this device,
+ * the choice it was started with (`worktree`); the server judges it again.
  */
 export function madeFolder(workspace: LocalWorkspaceShape | null | undefined): boolean {
-  const github = workspace?.github as { worktreeOf?: unknown } | null | undefined
-  return workspace?.kind === 'local' && (workspace.newFolder === true || typeof github?.worktreeOf === 'string')
+  const github = workspace?.github as { worktreeOf?: unknown; worktree?: unknown } | null | undefined
+  return (
+    workspace?.kind === 'local' &&
+    (workspace.newFolder === true || typeof github?.worktreeOf === 'string' || github?.worktree === true)
+  )
 }
 
 /** What the server says of a run's folder (`getConversationFolder`), with

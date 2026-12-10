@@ -206,6 +206,7 @@ describe('the folders Loxaic makes on one of your desktops', () => {
     await waitForFreshText(`${entry(paths.kept)}.status`, 'Has changes that are not committed, so a clean-up keeps it.');
     await waitForFreshText(`${entry(path.join(loxaic, LEFT_BEHIND))}.status`, 'Abandoned: no chat on this server uses it.');
     await waitForFreshText(`${entry(path.join(loxaic, 'my-project'))}.status`, 'Yours: Loxaic did not make it, so it is never cleaned up.');
+    expect(await byTestId(`${entry(path.join(loxaic, 'my-project'))}.status`).getText()).not.toContain('clean-up keeps it');
     expect(await isVisible(`${entry(path.join(loxaic, 'my-project'))}.remove`)).toBe(false);
     await shot('storage-list');
   });
@@ -214,9 +215,10 @@ describe('the folders Loxaic makes on one of your desktops', () => {
     this.timeout(2 * 60_000);
     await tapRow('storage.cleanup');
     await waitForVisible('storage.cleanupConfirm.dialog');
-    await waitForTextIn('storage.cleanupConfirm.abandoned', 'Remove abandoned (1 folder');
-    await waitForTextIn('storage.cleanupConfirm.all', 'Remove everything Loxaic made (2 folders');
-    await waitForTextIn('storage.cleanupConfirm.note', 'Removing everything takes the folders of 1 chat');
+    await waitForFreshText('storage.cleanupConfirm.abandoned', 'Remove abandoned (1 folder');
+    // The clone holds the first run's uncommitted notes.txt, so even
+    // everything leaves it: only the empty folder goes either way.
+    await waitForFreshText('storage.cleanupConfirm.all', 'Remove everything Loxaic made (1 folder');
     await shot('storage-cleanup-ask');
     await tap('storage.cleanupConfirm.abandoned');
     await waitForAbsent('storage.cleanupConfirm.dialog');
@@ -244,6 +246,7 @@ describe('the folders Loxaic makes on one of your desktops', () => {
     await browser.waitUntil(async () => byTestId('storage.cleanup').isEnabled(), { timeout: 60_000 });
     await tapRow('storage.cleanup');
     await waitForVisible('storage.cleanupConfirm.dialog');
+    await waitForFreshText('storage.cleanupConfirm.note', 'Removing everything takes the folders of 1 chat still using them');
     await tap('storage.cleanupConfirm.all');
     await waitForTextIn('storage.result', 'Removed 1 folder.', 60_000);
     expect(existsSync(clone)).toBe(false);
