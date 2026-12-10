@@ -27,6 +27,7 @@ import {
   isSelected,
   isVisible,
   platform,
+  scrollTo,
   scrollToMiddle,
   tap,
   typeInto,
@@ -54,9 +55,17 @@ const BUGFIX_APP = 1;
 const MANY_BRANCHES = 8;
 
 /** Taps a row of the chooser, scrolling it on screen first: on a phone most
- * of the dialog is below its fold, where nothing counts as displayed. */
+ * of the dialog is below its fold, where nothing counts as displayed. A row
+ * low enough for the dialog's footer to cover it is brought to the middle;
+ * the rest are left where they are, since each drag costs the Android
+ * emulator seconds. */
 async function tapRow(id: string): Promise<void> {
-  await scrollToMiddle(id);
+  await scrollTo(id);
+  if (platform() === 'android' || platform() === 'ios') {
+    const { height } = await browser.getWindowSize();
+    const { y } = await byTestId(id).getLocation();
+    if (y / height > 0.7) await scrollToMiddle(id);
+  }
   await tap(id);
 }
 
@@ -282,6 +291,7 @@ describe('a GitHub repository on one of your desktops, started from another devi
     await scrollToMiddle('agent.workspace.repoPicker.note');
     await waitForFreshText('agent.workspace.repoPicker.note', 'Showing 6 of 8. Type to narrow.');
     expect(await isVisible(`agent.workspace.repo.${String(MANY_BRANCHES)}`)).toBe(false);
+    await shot('agent-device-repo-repo-picker');
     await searchIn('agent.workspace.repoSearch', 'many');
     await tapRow(`agent.workspace.repo.${String(MANY_BRANCHES)}`);
     await waitForFreshText('agent.workspace.repoPicker.value', 'e2e/many-branches');
@@ -300,6 +310,7 @@ describe('a GitHub repository on one of your desktops, started from another devi
     await tapRow('agent.workspace.base.feature/027');
     await waitForFreshText('agent.workspace.basePicker.value', 'feature/027');
     await waitForAbsent('agent.workspace.baseSearch');
+    await shot('agent-device-repo-pickers-chosen');
     await tap('agent.workspace.confirm');
     await waitForTextIn('agent.workspace.button', 'new folder in', 10_000);
   });
