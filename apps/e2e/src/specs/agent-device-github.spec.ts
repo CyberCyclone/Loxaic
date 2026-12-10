@@ -10,7 +10,7 @@
  * again") are all real; what is asserted is read from the desktop's disk.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -305,6 +305,14 @@ describe('a GitHub repository on one of your desktops, started from another devi
     await waitForFreshText('agent.workspace.basePicker.note', 'Showing 6 of 31. Type to narrow.');
     expect(await isSelected('agent.workspace.base.main')).toBe(true);
     await shot('agent-device-repo-branch-picker');
+    // A search belongs to one opening: closed by its row, it starts empty.
+    await searchIn('agent.workspace.baseSearch', 'zzz');
+    await waitForFreshText('agent.workspace.basePicker.note', 'No matches.');
+    await tapRow('agent.workspace.basePicker');
+    await waitForAbsent('agent.workspace.baseSearch');
+    await tapRow('agent.workspace.basePicker');
+    await scrollToMiddle('agent.workspace.basePicker.note');
+    await waitForFreshText('agent.workspace.basePicker.note', 'Showing 6 of 31. Type to narrow.');
     await searchIn('agent.workspace.baseSearch', '027');
     await waitForAbsent('agent.workspace.basePicker.note');
     await tapRow('agent.workspace.base.feature/027');
@@ -313,6 +321,36 @@ describe('a GitHub repository on one of your desktops, started from another devi
     await shot('agent-device-repo-pickers-chosen');
     await tap('agent.workspace.confirm');
     await waitForTextIn('agent.workspace.button', 'new folder in', 10_000);
+  });
+
+  it('says when it could not ask the machine which repositories it has, and asks again', async function () {
+    this.timeout(3 * 60_000);
+    const { clone } = theClone();
+    await startNewAgentRun();
+    await tap('agent.workspace.button');
+    await waitForVisible('agent.workspace.dialog');
+    await tapRow('agent.workspace.local');
+    await tapRow(`agent.workspace.executor.${desktop.id}`);
+    // The machine cannot read its own Loxaic folder: its answer is a failure,
+    // never "nothing there".
+    chmodSync(loxaic, 0o000);
+    try {
+      await tapRow('agent.workspace.deviceRepo');
+      await scrollToMiddle('agent.workspace.repoCheckFailed');
+      await waitForFreshText('agent.workspace.repoCheckFailed', "Couldn't ask E2E Workstation which repositories it already has");
+      await shot('agent-device-repo-check-failed');
+    } finally {
+      chmodSync(loxaic, 0o755);
+    }
+    await tapRow('agent.workspace.repoCheckRetry');
+    await waitForAbsent('agent.workspace.repoCheckFailed');
+    await tapRow(`agent.workspace.repo.${String(BUGFIX_APP)}`);
+    // Asked again, the copy there is found: a worktree of it, preselected.
+    const worktreeRow = `agent.workspace.repoWorktree.${encodeURIComponent(toWirePath(clone))}`;
+    await scrollToMiddle(worktreeRow);
+    expect(await isSelected(worktreeRow)).toBe(true);
+    await tap('agent.workspace.confirm');
+    await waitForTextIn('agent.workspace.button', 'new worktree of', 10_000);
   });
 });
 

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, ChevronDown, ChevronUp } from 'lucide-react-native';
 import { HStack } from '@/components/ui/hstack';
 import { VStack } from '@/components/ui/vstack';
@@ -6,6 +6,7 @@ import { Text } from '@/components/ui/text';
 import { Input, InputField } from '@/components/ui/input';
 import { Pressable } from '@/components/ui/pressable';
 import { Icon } from '@/components/ui/icon';
+import { Spinner } from '@/components/ui/spinner';
 import { pickList, type PickerItem } from '@/lib/pickList';
 import { TRUNCATE_TEXT } from '@/lib/truncate';
 
@@ -27,6 +28,7 @@ export function SearchPicker({
   placeholder,
   searchPlaceholder,
   open,
+  loading = false,
   onOpenChange,
   onSelect,
 }: {
@@ -40,10 +42,17 @@ export function SearchPicker({
   placeholder: string;
   searchPlaceholder: string;
   open: boolean;
+  /** The list is still on its way: said, rather than "No matches." */
+  loading?: boolean;
   onOpenChange: (open: boolean) => void;
   onSelect: (key: string) => void;
 }) {
   const [query, setQuery] = useState('');
+  // A search belongs to one opening: closed any way (a pick, its row, a new
+  // repository under the branch picker), it starts empty next time.
+  useEffect(() => {
+    if (!open) setQuery('');
+  }, [open]);
   const selected = items.find((i) => i.key === selectedKey) ?? null;
   const title = selected?.title ?? selectedTitle ?? null;
   const list = pickList(items, query, { text: (i) => i.title, pinned: (i) => i.pinned === true });
@@ -83,14 +92,21 @@ export function SearchPicker({
               autoCorrect={false}
             />
           </Input>
-          {list.shown.map((item) => (
+          {loading && (
+            <HStack space="sm" className="items-center py-1">
+              <Spinner size="small" />
+              <Text testID={`${testID}.loading`} size="xs" className="text-muted-foreground">
+                Loading…
+              </Text>
+            </HStack>
+          )}
+          {!loading && list.shown.map((item) => (
             <Pressable
               key={item.key}
               testID={item.testID}
               aria-selected={item.key === selectedKey}
               onPress={() => {
                 onSelect(item.key);
-                setQuery('');
                 onOpenChange(false);
               }}
               className={`min-w-0 flex-row items-center justify-between rounded-md border px-3 py-2 ${
@@ -110,7 +126,7 @@ export function SearchPicker({
               {item.key === selectedKey && <Icon as={Check} size="sm" className="shrink-0 text-primary" />}
             </Pressable>
           ))}
-          {list.note !== null && (
+          {!loading && list.note !== null && (
             <HStack>
               <Text testID={`${testID}.note`} size="xs" className="text-muted-foreground">
                 {list.note}

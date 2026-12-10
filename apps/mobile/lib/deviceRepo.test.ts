@@ -6,6 +6,7 @@ import {
   copiesOf,
   deviceRepoWorkspace,
   initialTarget,
+  machineRepoView,
   makesBranch,
   repoPickerItems,
   type ChooserState,
@@ -165,7 +166,7 @@ describe('repoPickerItems', () => {
     expect(items[1]).toMatchObject({ key: '2', testID: 'agent.workspace.repo.2' });
   });
 
-  it('pins nothing on the server, or before the machine answers', () => {
+  it('pins nothing when no clone is there', () => {
     expect(repoPickerItems(repos, []).some((i) => i.pinned)).toBe(false);
   });
 });
@@ -179,5 +180,58 @@ describe('branchPickerItems', () => {
       'feature/b',
     ]);
     expect(items[2]).toMatchObject({ testID: 'agent.workspace.base.main', title: 'main' });
+  });
+
+  it('adds the default branch when GitHub\'s list stopped before it', () => {
+    const items = branchPickerItems(['feature/a', 'feature/b'], 'main');
+    expect(items.map((i) => [i.key, i.pinned])).toEqual([
+      ['main', true],
+      ['feature/a', false],
+      ['feature/b', false],
+    ]);
+    expect(branchPickerItems(['main'], 'main')).toHaveLength(1);
+  });
+});
+
+describe('machineRepoView', () => {
+  const there = [copy('C:/L/real', 'octo/real'), copy('C:/L/x', 'octo/x')];
+
+  it('on the server: the list at once, nothing pinned, nothing to ask', () => {
+    expect(machineRepoView({ onMachine: false, answer: there, repo: 'octo/real' })).toEqual({
+      listReady: true,
+      onMachine: [],
+      copies: null,
+      target: null,
+      failed: false,
+    });
+  });
+
+  it('holds the list back until the machine answers, so no row moves under a finger', () => {
+    expect(machineRepoView({ onMachine: true, answer: 'asking', repo: null })).toMatchObject({ listReady: false, copies: null, target: null });
+  });
+
+  it('pins what is there, and preselects a worktree of a copy of the chosen repository', () => {
+    expect(machineRepoView({ onMachine: true, answer: there, repo: null })).toEqual({
+      listReady: true,
+      onMachine: there,
+      copies: null,
+      target: null,
+      failed: false,
+    });
+    expect(machineRepoView({ onMachine: true, answer: there, repo: 'Octo/Real' })).toMatchObject({
+      copies: [there[0]],
+      target: { worktree: 'C:/L/real' },
+    });
+    expect(machineRepoView({ onMachine: true, answer: there, repo: 'octo/new' })).toMatchObject({ copies: [], target: 'new' });
+  });
+
+  it('keeps "could not ask" apart from "none there": said, and a new clone still possible', () => {
+    expect(machineRepoView({ onMachine: true, answer: 'failed', repo: 'octo/real' })).toEqual({
+      listReady: true,
+      onMachine: [],
+      copies: [],
+      target: 'new',
+      failed: true,
+    });
   });
 });
