@@ -37,6 +37,9 @@ import {
 import { isDrivePath, toWirePath } from "../executor/paths.ts";
 import { CONTAINER_ROOT, CONTAINER_WORKDIR } from "./container-engine.ts";
 import { GIT_NO_PROMPT, gitSafeArgs } from "./git.ts";
+import { unsafeGitConfig } from "./git-config-guard.ts";
+import { repoOfOrigin, sameRepo } from "../executor/origin.ts";
+import { withoutCredentials } from "../executor/repos.ts";
 import type { CreateSandboxConfig, SandboxFiles, SandboxHandle, SandboxProvider, TerminalSession } from "./provider.ts";
 
 export function encodeExecutorRef(executorId: string, ref: string): string {
@@ -185,8 +188,8 @@ function makeHandle(executorId: string, ref: string): SandboxHandle {
       await call("start", {});
     },
 
-    // Neither ever touches the user's *folder* — it is theirs and predates
-    // us. For a direct workspace there is nothing else to act on, so
+    // Neither touches the user's *folder* — it is theirs and predates us —
+    // except that destroy removes a clean worktree Loxaic made itself. For a direct workspace there is nothing else to act on, so
     // forgetting the row is the whole operation; a container-isolated one has
     // a container to pause and, for destroy, to remove. Either way an offline
     // machine has nothing reachable, and skipping is right: the container is
@@ -198,6 +201,13 @@ function makeHandle(executorId: string, ref: string): SandboxHandle {
 
     async destroy() {
       if (!isOnline(executorId)) return;
+      // The one folder this does act on: a worktree Loxaic made in the
+      // person's clone, and only while it holds no work (removeWorktree).
+      if (!isContainerRef(ref) && ref.includes(WORKTREES_DIR)) {
+        await removeWorktree(executorId, ref).catch((err: unknown) => {
+          console.warn(`could not remove the worktree ${ref}: ${(err as Error).message}`);
+        });
+      }
       await call("destroy", {}).catch(() => undefined);
     },
   };
@@ -260,12 +270,42 @@ async function startBranch(handle: SandboxHandle, clone: { repo: string; branch:
   }
 }
 
+/** Where Loxaic keeps a clone's worktrees, inside the clone itself
+ * (agent/workspace.ts `worktreePath`). */
+const WORKTREES_DIR = "/.loxaic/worktrees/";
+
+/** The single-branch fetch's deadline: a fetch, not a clone, and the run
+ * holds its inference slot while it waits. */
+const WORKTREE_FETCH_TIMEOUT_MS = 2 * 60_000;
+
+/** The branch config key that records which worktree Loxaic made a branch
+ * for: only that worktree may take the branch again. */
+const MARKER = "loxaicworktree";
+
+/**
+ * Git on the person's machine, in the clone `handle` is on, run by Loxaic
+ * itself: hooks and fsmonitor off, and nothing that could wait on a person who
+ * is not there (a terminal prompt, an ssh passphrase or host key, a
+ * credential manager's window).
+ */
+function cloneGit(handle: SandboxHandle) {
+  return (args: string[], timeoutMs = 30_000) =>
+    handle.exec(["git", ...gitSafeArgs(), ...args], {
+      workdir: handle.workdir,
+      timeoutMs,
+      env: { ...GIT_NO_PROMPT, GIT_SSH_COMMAND: "ssh -o BatchMode=yes", GCM_INTERACTIVE: "never" },
+    });
+}
+
 /**
  * Makes `worktree` a git worktree of the clone `cloneHandle` is on, on a new
- * branch from the remote's base branch, through that machine's own git login.
- * Skipped when it already is one (a sandbox recreated after a reap). Every git
- * command here runs with hooks and fsmonitor off: `worktree add` would run the
- * clone's own `post-checkout`.
+ * branch from GitHub's base branch, through that machine's own git login.
+ * Skipped when it already is one (a sandbox recreated after a reap).
+ *
+ * The clone's own config is checked first (`unsafeGitConfig`): an agent that
+ * worked in that folder, a container-isolated one included, may have written
+ * a filter or a command there that git would run on the host. Its `origin`
+ * must still be the repository: it is what is fetched.
  */
 async function worktreeOnMachine(
   cloneHandle: SandboxHandle,
@@ -273,20 +313,42 @@ async function worktreeOnMachine(
   worktree: string,
   machine: string,
 ): Promise<void> {
-  const git = (args: string[], timeoutMs = 30_000) =>
-    cloneHandle.exec(["git", ...gitSafeArgs(), ...args], { workdir: cloneHandle.workdir, timeoutMs, env: GIT_NO_PROMPT });
+  const git = cloneGit(cloneHandle);
+  // Keeps the worktrees out of the clone's own `git status`, without touching
+  // anything else of a `.loxaic` the repository may track. Written every
+  // time, so a write that failed once is made good.
+  await cloneHandle.writeFile(`${WORKTREES_DIR.slice(1)}.gitignore`, "*\n");
   // Its own work tree's top (an empty prefix) with a commit: already made.
   const already = await git(["-C", worktree, "rev-parse", "--show-prefix"]);
   if (already.exitCode === 0 && already.stdout.trim() === "" && (await git(["-C", worktree, "rev-parse", "--verify", "-q", "HEAD"])).exitCode === 0) {
     return;
   }
-  // A worktree folder the person deleted is still registered, and blocks
-  // making one at that path again.
-  await git(["worktree", "prune"]);
+
+  const config = await git(["config", "--local", "--includes", "--null", "--list"]);
+  const unsafe = unsafeGitConfig(config.stdout);
+  if (config.exitCode !== 0 || unsafe.length > 0) {
+    throw new Error(
+      config.exitCode !== 0
+        ? `Could not read the git config of ${clone.repo} on ${machine}: ${lastLines(config)}`
+        : `The clone of ${clone.repo} on ${machine} sets ${unsafe.join(", ")} in its own git config (${cloneHandle.workdir}/.git/config), ` +
+            "which git would act on when Loxaic makes a worktree there. Remove them there, or start a new conversation that clones into a new folder.",
+    );
+  }
+  // The raw setting, as the machine's listing read it: `git remote get-url`
+  // would apply the person's own url rewrites.
+  const origin = (await git(["config", "--local", "--get", "remote.origin.url"])).stdout.trim();
+  const originRepo = origin === "" ? null : repoOfOrigin(origin);
+  if (!originRepo || !sameRepo(originRepo, clone.repo)) {
+    throw new Error(
+      `The clone of ${clone.repo} on ${machine} no longer has it as its origin (${withoutCredentials(origin) || "none"}). ` +
+        "Start a new conversation that clones into a new folder.",
+    );
+  }
+
   const base = `refs/remotes/origin/${clone.baseBranch}`;
   // An explicit refspec: a clone made with --single-branch of another branch
   // would not otherwise update this one.
-  const fetched = await git(["fetch", "origin", `+refs/heads/${clone.baseBranch}:${base}`], CLONE_TIMEOUT_MS);
+  const fetched = await git(["fetch", "origin", `+refs/heads/${clone.baseBranch}:${base}`], WORKTREE_FETCH_TIMEOUT_MS);
   // Not fetched (offline, signed out): the copy of the base branch already
   // there will do, as long as there is one.
   if (fetched.exitCode !== 0 && (await git(["rev-parse", "--verify", "-q", base])).exitCode !== 0) {
@@ -296,22 +358,60 @@ async function worktreeOnMachine(
         `Sign in to GitHub on ${machine} (\`gh auth login\`, or Git Credential Manager), then try again.`,
     );
   }
-  // The branch is already there when its worktree's folder was deleted: the
-  // agent's commits on it are kept, and it is checked out again. Otherwise a
-  // new one, with --no-track: a bare `git push` must never land on the base.
+
+  // A branch of that name is taken again only by the worktree Loxaic made it
+  // for (its folder deleted by hand): the agent's commits on it are kept.
+  // Anyone else's is never checked out under the agent.
   const hasBranch = (await git(["rev-parse", "--verify", "-q", `refs/heads/${clone.branch}`])).exitCode === 0;
-  const added = await git(
-    hasBranch ? ["worktree", "add", worktree, clone.branch] : ["worktree", "add", "--no-track", "-b", clone.branch, worktree, base],
-  );
+  if (hasBranch) {
+    const owner = (await git(["config", "--local", "--get", `branch.${clone.branch}.${MARKER}`])).stdout.trim();
+    if (owner !== worktree) {
+      throw new Error(
+        `The clone of ${clone.repo} on ${machine} already has a branch named ${clone.branch}, which this conversation did not make. ` +
+          "Start a new conversation with another branch name.",
+      );
+    }
+  }
+  // --no-track: a bare `git push` must never land on the base branch.
+  const add = () =>
+    git(hasBranch ? ["worktree", "add", worktree, clone.branch] : ["worktree", "add", "--no-track", "-b", clone.branch, worktree, base]);
+  let added = await add();
+  // This conversation's worktree folder was deleted by hand: git still has it
+  // registered. Only that one registration is cleared, never the person's own.
+  if (added.exitCode !== 0 && added.stderr.includes("missing but already registered worktree")) {
+    await git(["worktree", "remove", "--force", worktree]);
+    added = await add();
+  }
   if (added.exitCode !== 0) {
     const why = lastLines(added);
     throw new Error(`Could not make a worktree of ${clone.repo} on ${machine}${why ? `: ${why}` : ""}`);
   }
-  // Keeps the worktrees out of the clone's own `git status`; theirs if they
-  // already wrote one.
-  const ignore = ".loxaic/.gitignore";
-  const present = await cloneHandle.readFile(ignore).then(() => true, () => false);
-  if (!present) await cloneHandle.writeFile(ignore, "*\n");
+  if (!hasBranch) await git(["config", "--local", `branch.${clone.branch}.${MARKER}`, worktree]);
+}
+
+/**
+ * When a sandbox on a worktree Loxaic made is destroyed (its conversation
+ * deleted, or abandoned long enough to be reaped): the worktree goes if it is
+ * clean (git refuses one with changes without --force, never passed here),
+ * and then its branch, if a remote branch already holds all of it.
+ */
+async function removeWorktree(executorId: string, worktree: string): Promise<void> {
+  const at = worktree.lastIndexOf(WORKTREES_DIR);
+  if (at <= 0 || worktree.slice(at + WORKTREES_DIR.length).includes("/")) return;
+  const { ref } = await callExecutor<CreateResult>(executorId, "create", { path: worktree.slice(0, at), isolation: "direct" });
+  const git = cloneGit(makeHandle(executorId, ref));
+  const branch = (await git(["-C", worktree, "symbolic-ref", "--short", "-q", "HEAD"])).stdout.trim();
+  // Only a worktree on a branch Loxaic made for exactly this folder.
+  if (branch === "" || (await git(["config", "--local", "--get", `branch.${branch}.${MARKER}`])).stdout.trim() !== worktree) return;
+  const removed = await git(["worktree", "remove", worktree]);
+  if (removed.exitCode !== 0) {
+    console.warn(`kept the worktree ${worktree}: ${lastLines(removed)}`);
+    return;
+  }
+  // The branch goes only if a remote branch already holds every commit on it
+  // (nothing made, or all of it pushed): work that is nowhere else stays.
+  const onRemote = await git(["branch", "-r", "--contains", `refs/heads/${branch}`]);
+  if (onRemote.exitCode === 0 && onRemote.stdout.trim() !== "") await git(["branch", "-D", branch]);
 }
 
 function lastLines(r: { stdout: string; stderr: string }): string {

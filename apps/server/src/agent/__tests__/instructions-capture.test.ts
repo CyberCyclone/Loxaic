@@ -23,6 +23,7 @@ import {
   MAX_INSTRUCTIONS_SOURCE_BYTES,
   retryDelayMs,
   summarizeInstructions,
+  workspaceExec,
 } from "../instructions.ts";
 import { agentSystemPrompt } from "../../streams/runs/agentRun.ts";
 import type { SandboxHandle } from "../../sandbox/provider.ts";
@@ -444,17 +445,27 @@ describe("other workspaces", () => {
         expect(calls).toEqual([]);
       });
 
+      const worktree = (): Workspace =>
+        ({
+          ...local(),
+          path: path.join(root, ".loxaic/worktrees/2026-12-10-wt000001"),
+          github: { repo: "octo/real", cloneUrl: "https://github.com/octo/real.git", baseBranch: "trunk", branch: "loxaic/x", worktreeOf: root },
+        }) as Workspace;
+
+      it("asks the machine nothing about a worktree before its first sandbox has made it", async () => {
+        // What the skill scan and the instruction checks read through.
+        const calls: string[] = [];
+        connectMachine([root], calls);
+        const id = await conversation(worktree());
+        expect(await workspaceExec(worktree() as Exclude<Workspace, { kind: "scratch" }>, id)).toBeNull();
+        expect(calls).toEqual([]);
+      });
+
       it("reads a worktree about to be made of a clone there from GitHub, at its base branch", async () => {
         // The clone's own copy, on whatever branch it is on, is not what the
         // worktree will hold.
         writeFileSync(path.join(root, "AGENTS.md"), "clone's own copy\n");
         files["octo/real"] = { "AGENTS.md": "base branch rules\n" };
-        const worktree = (): Workspace =>
-          ({
-            ...local(),
-            path: path.join(root, ".loxaic/worktrees/2026-12-10-wt000001"),
-            github: { repo: "octo/real", cloneUrl: "https://github.com/octo/real.git", baseBranch: "trunk", branch: "loxaic/x", worktreeOf: root },
-          }) as Workspace;
         const calls: string[] = [];
         connectMachine([root], calls);
         const id = await conversation(worktree());
