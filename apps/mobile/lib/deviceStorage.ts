@@ -14,9 +14,16 @@ export interface StorageRow {
   path: string;
   name: string;
   kind: 'folder' | 'worktree';
+  /** What it is, for a person: its repository, or a worktree's branch; the
+   * folder's own name only when there is nothing better. */
+  title: string;
+  /** Beneath the title: the folder's name and, for a clone, its branch. */
+  detail: string;
   /** "2.1 GB", or "?" when it was too big to count in time. */
   size: string;
-  /** What is said under the name, in order. */
+  /** Every chat working in it (a clone's worktrees' chats included), by name. */
+  chats: { conversationId: string; title: string }[];
+  /** What else is said about it, in order. */
   lines: string[];
   /** Kept out of a clean-up for its work: "Remove anyway" is offered. */
   removeAnyway: boolean;
@@ -35,16 +42,33 @@ const WORK_LINE: Record<StorageEntry['work']['work'], string> = {
   unknown: "Couldn't be checked for work, so a clean-up keeps it.",
 }
 
-function quoteList(titles: string[]): string {
-  const quoted = titles.map((t) => `“${t}”`)
-  return quoted.length <= 2 ? quoted.join(' and ') : `${quoted.slice(0, 2).join(', ')} and ${String(quoted.length - 2)} more`
+/** An origin that is not on GitHub, shown as host and path. */
+function originLabel(origin: string): string {
+  return origin
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+    .replace(/^[^@/]+@/, '')
+    .replace(/:(?!\d)/, '/')
+    .replace(/\.git$/, '')
+}
+
+function titleOf(e: StorageEntry): string {
+  if (e.kind === 'worktree') return e.branch ? `Worktree on ${e.branch}` : `Worktree ${e.name}`
+  if (e.repo) return e.repo
+  if (e.origin) return originLabel(e.origin)
+  return e.name
+}
+
+function detailOf(e: StorageEntry): string {
+  if (e.kind === 'worktree') return e.name
+  if (!e.git) return e.madeByLoxaic ? `${e.name} · not a git clone` : e.name
+  const named = e.repo !== null || e.origin !== null ? e.name : `${e.name} · no remote`
+  return e.branch ? `${named} · on ${e.branch}` : named
 }
 
 function row(e: StorageEntry): StorageRow {
   const lines: string[] = []
   if (!e.madeByLoxaic) lines.push('Yours: Loxaic did not make it, so it is never cleaned up.')
-  if (e.usedBy.length > 0) lines.push(`Used by ${quoteList(e.usedBy.map((u) => u.title))}.`)
-  else if (e.madeByLoxaic) lines.push('Abandoned: no chat on this server uses it.')
+  else if (e.usedBy.length === 0) lines.push('Abandoned: no chat on this server uses it.')
   // The person's own folders are never cleaned up, so what they hold is not said.
   if (e.madeByLoxaic && e.work.work !== 'none') {
     lines.push(e.work.work === 'unknown' && e.work.detail ? `${WORK_LINE.unknown.slice(0, -1)} (${e.work.detail}).` : WORK_LINE[e.work.work])
@@ -53,7 +77,10 @@ function row(e: StorageEntry): StorageRow {
     path: e.path,
     name: e.name,
     kind: e.kind,
+    title: titleOf(e),
+    detail: detailOf(e),
     size: sizeLabel(e.sizeBytes),
+    chats: e.usedBy,
     lines,
     removeAnyway: e.madeByLoxaic && e.work.work !== 'none',
     abandoned: e.madeByLoxaic && e.abandoned,
@@ -141,10 +168,14 @@ export function cleanupNote(abandoned: CleanupChoice, all: CleanupChoice): strin
 
 /** What came of a clean-up or a "Remove anyway". */
 export function removalLine(result: StorageRemoval, rows: StorageRow[]): string {
-  const name = (p: string) => rows.find((r) => r.path === p)?.name ?? p
+  const name = (p: string) => {
+    const r = rows.find((x) => x.path === p)
+    return r ? (r.title === r.name ? r.name : `${r.title} (${r.name})`) : p
+  }
   const removed = result.removed.length === 0 ? 'Nothing was removed.' : `Removed ${folders(result.removed.length)}.`
   if (result.kept.length === 0) return removed
-  return `${removed} Kept ${result.kept.map((k) => `${name(k.path)} (${k.reason.replace(/\.$/, '')})`).join('; ')}.`
+  const why = (reason: string) => reason.replace(/\.$/, '').replace(/^[A-Z](?=[a-z ])/, (c) => c.toLowerCase())
+  return `${removed} Kept ${result.kept.map((k) => `${name(k.path)}: ${why(k.reason)}`).join('; ')}.`
 }
 
 /** One of your connected desktops in Devices' Storage section: whether its

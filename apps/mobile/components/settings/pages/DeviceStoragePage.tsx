@@ -13,6 +13,8 @@ import { Text } from '@/components/ui/text';
 import { Heading } from '@/components/ui/heading';
 import { Button, ButtonText } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
+import { Icon } from '@/components/ui/icon';
+import { MessageSquare } from 'lucide-react-native';
 import { Modal, ModalBackdrop, ModalBody, ModalContent, ModalFooter, ModalHeader } from '@/components/ui/modal';
 import { SettingsPageHeader } from '@/components/settings/SettingsPageHeader';
 import { useSettingsPanel } from '@/components/settings/SettingsPanelContext';
@@ -127,7 +129,7 @@ export function DeviceStoragePage() {
           <Text testID="storage.root" size="sm" className="text-foreground" numberOfLines={1} style={TRUNCATE_TEXT}>
             {storage.root}
           </Text>
-          <Text testID="storage.total" size="sm" className="text-muted-foreground">
+          <Text testID="storage.total" size="xs" className="text-muted-foreground">
             {rows.length === 0 ? 'Nothing in it yet.' : `${total.partial ? 'At least ' : ''}${sizeLabel(total.bytes)} in ${String(storage.entries.length)} ${storage.entries.length === 1 ? 'folder' : 'folders'}.`}
           </Text>
         </VStack>
@@ -153,16 +155,42 @@ export function DeviceStoragePage() {
                 className={`rounded-lg border border-border bg-card p-3 ${r.kind === 'worktree' ? 'ml-6' : ''}`}
               >
                 <HStack space="sm" className="items-center">
-                  <Text size="sm" className="min-w-0 flex-1 font-medium text-foreground" numberOfLines={1} style={TRUNCATE_TEXT}>
-                    {r.kind === 'worktree' ? `Worktree ${r.name}` : r.name}
+                  <Text testID={`storage.entry.${id}.title`} size="sm" className="min-w-0 flex-1 font-medium text-foreground" numberOfLines={1} style={TRUNCATE_TEXT}>
+                    {r.title}
                   </Text>
-                  <Text testID={`storage.entry.${id}.size`} size="sm" className="shrink-0 text-muted-foreground">
+                  <Text testID={`storage.entry.${id}.size`} size="xs" className="shrink-0 text-muted-foreground">
                     {r.size}
                   </Text>
                 </HStack>
-                <Text testID={`storage.entry.${id}.status`} size="sm" className="text-muted-foreground">
-                  {r.lines.join('\n')}
+                <Text testID={`storage.entry.${id}.detail`} size="xs" className="text-muted-foreground" numberOfLines={1} style={TRUNCATE_TEXT}>
+                  {r.detail}
                 </Text>
+                {r.chats.length > 0 && (
+                  <VStack space="xs" className="mt-1">
+                    <Text size="xs" className="text-muted-foreground">
+                      {r.chats.length === 1 ? 'Used by this chat:' : `Used by these ${String(r.chats.length)} chats:`}
+                    </Text>
+                    {r.chats.map((c) => (
+                      <HStack key={c.conversationId} space="xs" className="items-center">
+                        <Icon as={MessageSquare} size="2xs" className="text-muted-foreground" />
+                        <Text
+                          testID={`storage.entry.${id}.chat.${c.conversationId}`}
+                          size="xs"
+                          className="min-w-0 flex-1 text-foreground"
+                          numberOfLines={1}
+                          style={TRUNCATE_TEXT}
+                        >
+                          {c.title}
+                        </Text>
+                      </HStack>
+                    ))}
+                  </VStack>
+                )}
+                {r.lines.length > 0 && (
+                  <Text testID={`storage.entry.${id}.status`} size="xs" className="text-muted-foreground">
+                    {r.lines.join('\n')}
+                  </Text>
+                )}
                 {r.removeAnyway && (
                   <Button
                     testID={`storage.entry.${id}.remove`}

@@ -9,6 +9,9 @@ function entry(over: Partial<StorageEntry> & { name: string }): StorageEntry {
     path: `/L/${over.name}`,
     kind: 'folder',
     git: true,
+    repo: null,
+    origin: null,
+    branch: null,
     madeByLoxaic: true,
     sizeBytes: MB,
     mtimeMs: 0,
@@ -30,9 +33,14 @@ function storage(): ExecutorStorage {
     entries: [
       entry({
         name: '2026-12-01-clone001',
+        repo: 'octo/app',
+        branch: 'main',
         usedBy: [{ conversationId: 'c1', title: 'Fix parser' }],
         abandoned: false,
-        worktrees: [wt('2026-12-02-wt000001', { usedBy: [{ conversationId: 'c1', title: 'Fix parser' }], abandoned: false }), wt('2026-12-02-wt000002')],
+        worktrees: [
+          wt('2026-12-02-wt000001', { repo: 'octo/app', branch: 'loxaic/fix-parser', usedBy: [{ conversationId: 'c1', title: 'Fix parser' }], abandoned: false }),
+          wt('2026-12-02-wt000002', { repo: 'octo/app', branch: null }),
+        ],
       }),
       entry({ name: '2026-12-03-plain001', sizeBytes: 2 * MB }),
       entry({ name: '2026-12-03-notes001', git: false, work: { work: 'notGit' } }),
@@ -53,19 +61,36 @@ describe('storageRows', () => {
       ['my-clone', 'folder'],
       ['2026-12-04-wt000003', 'worktree'],
     ])
-    expect(rows[0].lines).toEqual(['Used by “Fix parser”.'])
+    expect(rows[0]).toMatchObject({ chats: [{ conversationId: 'c1', title: 'Fix parser' }], lines: [] })
     expect(rows[2]).toMatchObject({ abandoned: true, removeAnyway: false, lines: ['Abandoned: no chat on this server uses it.'] })
     expect(rows[4]).toMatchObject({ removeAnyway: true, lines: ['Abandoned: no chat on this server uses it.', 'Has files that are not in git, so a clean-up keeps it.'] })
     // The person's own folder is never abandoned, never removable here.
     expect(rows[5]).toMatchObject({ abandoned: false, removeAnyway: false, size: '?', lines: ['Yours: Loxaic did not make it, so it is never cleaned up.'] })
   })
 
-  it('names at most two chats, and says why a folder could not be checked', () => {
-    const many = entry({ name: 'x', usedBy: ['a', 'b', 'c', 'd'].map((t) => ({ conversationId: t, title: t })), abandoned: false, work: { work: 'unknown', detail: 'its git config sets core.fsmonitor' } })
-    expect(storageRows({ root: '/L', entries: [many] })[0].lines).toEqual([
-      'Used by “a”, “b” and 2 more.',
-      "Couldn't be checked for work, so a clean-up keeps it (its git config sets core.fsmonitor).",
+  it('names every chat using a folder, and says why a folder could not be checked', () => {
+    const chats = ['a', 'b', 'c', 'd'].map((t) => ({ conversationId: t, title: t }))
+    const many = entry({ name: 'x', usedBy: chats, abandoned: false, work: { work: 'unknown', detail: 'its git config sets core.fsmonitor' } })
+    const [r] = storageRows({ root: '/L', entries: [many] })
+    expect(r.chats).toEqual(chats)
+    expect(r.lines).toEqual(["Couldn't be checked for work, so a clean-up keeps it (its git config sets core.fsmonitor)."])
+  })
+
+  it('names a folder by its repository and branch, a worktree by its branch, and falls back to the folder name', () => {
+    const rows = storageRows(storage())
+    expect(rows.map((r) => [r.title, r.detail])).toEqual([
+      ['octo/app', '2026-12-01-clone001 · on main'],
+      ['Worktree on loxaic/fix-parser', '2026-12-02-wt000001'],
+      ['Worktree 2026-12-02-wt000002', '2026-12-02-wt000002'],
+      ['2026-12-03-plain001', '2026-12-03-plain001 · no remote'],
+      ['2026-12-03-notes001', '2026-12-03-notes001 · not a git clone'],
+      ['my-clone', 'my-clone · no remote'],
+      ['Worktree 2026-12-04-wt000003', '2026-12-04-wt000003'],
     ])
+    const elsewhere = (origin: string) => storageRows({ root: '/L', entries: [entry({ name: 'e', origin, branch: 'dev' })] })[0]
+    expect(elsewhere('https://gitlab.example/team/thing.git')).toMatchObject({ title: 'gitlab.example/team/thing', detail: 'e · on dev' })
+    expect(elsewhere('git@gitlab.example:team/thing.git').title).toBe('gitlab.example/team/thing')
+    expect(elsewhere('ssh://git@gitlab.example:2222/team/thing.git').title).toBe('gitlab.example:2222/team/thing')
   })
 })
 
@@ -103,7 +128,10 @@ describe('removalLine', () => {
     expect(removalLine({ removed: ['/L/2026-12-03-plain001'], kept: [] }, rows)).toBe('Removed 1 folder.')
     expect(
       removalLine({ removed: [], kept: [{ path: '/L/2026-12-03-notes001', reason: 'It has files that are not in git, so they are nowhere else.' }] }, rows),
-    ).toBe('Nothing was removed. Kept 2026-12-03-notes001 (It has files that are not in git, so they are nowhere else).')
+    ).toBe('Nothing was removed. Kept 2026-12-03-notes001: it has files that are not in git, so they are nowhere else.')
+    expect(
+      removalLine({ removed: [], kept: [{ path: '/L/2026-12-01-clone001', reason: 'A chat is running in it.' }] }, rows),
+    ).toBe('Nothing was removed. Kept octo/app (2026-12-01-clone001): a chat is running in it.')
   })
 })
 

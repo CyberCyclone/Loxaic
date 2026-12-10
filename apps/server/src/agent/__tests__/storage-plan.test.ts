@@ -11,8 +11,8 @@ const PLAIN = "2026-12-02-plain002";
 const WT1 = "2026-12-03-wtree001";
 const WT2 = "2026-12-04-wtree002";
 
-function f(name: string, parent = REAL, worktrees: LocalFolder[] = []): LocalFolder {
-  return { name, path: `${parent}/${name}`, git: true, mtimeMs: 1, sizeBytes: 10, worktrees };
+function f(name: string, parent = REAL, worktrees: LocalFolder[] = [], origin: string | null = null, branch: string | null = null): LocalFolder {
+  return { name, path: `${parent}/${name}`, git: true, origin, branch, mtimeMs: 1, sizeBytes: 10, worktrees };
 }
 
 const listing = (): LocalFolder[] => [
@@ -60,6 +60,24 @@ describe("classifyStorage", () => {
   it("does not take a folder whose name only starts with another's as inside it", () => {
     const [clone] = classifyStorage([f(CLONE)], [{ conversationId: "c", title: "t", path: `${REAL}/${CLONE}-x` }], roots);
     expect(clone.abandoned).toBe(true);
+  });
+});
+
+describe("what a folder holds", () => {
+  it("names the GitHub repository of a clone and its worktrees, and keeps any other origin as written", () => {
+    const [clone, other, plain] = classifyStorage(
+      [
+        f(CLONE, REAL, [f(WT1, `${REAL}/${CLONE}/.loxaic/worktrees`, [], "git@github.com:octo/app.git", "loxaic/fix")], "https://github.com/octo/app.git", "main"),
+        f("elsewhere", REAL, [], "https://gitlab.example/team/thing.git", "dev"),
+        { ...f(PLAIN), git: false },
+      ],
+      [],
+      roots,
+    );
+    expect(clone).toMatchObject({ repo: "octo/app", branch: "main" });
+    expect(clone.worktrees[0]).toMatchObject({ repo: "octo/app", branch: "loxaic/fix" });
+    expect(other).toMatchObject({ repo: null, origin: "https://gitlab.example/team/thing.git", branch: "dev" });
+    expect(plain).toMatchObject({ repo: null, origin: null, branch: null });
   });
 });
 

@@ -2624,6 +2624,12 @@ export interface StorageEntry {
   path: string;
   kind: "folder" | "worktree";
   git: boolean;
+  /** The GitHub repository it is a clone (or worktree) of, `owner/name`; null if none. */
+  repo: string | null;
+  /** Its origin as written, for one not on GitHub; null without one. */
+  origin: string | null;
+  /** The branch checked out there; null when detached or not git. */
+  branch: string | null;
   /** Only these are ever removed: the person's own folders are listed, never cleaned up. */
   madeByLoxaic: boolean;
   /** Null when it was too big to count in time. */

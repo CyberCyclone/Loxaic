@@ -17,6 +17,7 @@
 import { lstat, readdir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { LOXAIC_FOLDER_RE, WORKTREES_SUBDIR, type LocalFolder, type LocalFolderList } from "./protocol.ts";
+import { gitInfo } from "./repos.ts";
 
 /** Bound on the folders looked at, so a folder of thousands costs a known amount. */
 export const MAX_LISTED_FOLDERS = 500;
@@ -65,21 +66,16 @@ export async function sizeOf(dir: string, budget: Budget, skip?: string, maxEntr
   return total;
 }
 
-async function isGit(dir: string): Promise<boolean> {
-  try {
-    const st = await lstat(path.join(dir, ".git"));
-    return st.isDirectory() || st.isFile();
-  } catch {
-    return false;
-  }
-}
-
 async function describe(dir: string, name: string, wire: (p: string) => string, budget: Budget, skip?: string): Promise<LocalFolder> {
   const st = await lstat(dir);
+  // Read as files, never by running git (repos.ts).
+  const info = await gitInfo(dir);
   return {
     name,
     path: wire(dir),
-    git: await isGit(dir),
+    git: info !== null,
+    origin: info?.origin ?? null,
+    branch: info?.branch ?? null,
     mtimeMs: st.mtimeMs,
     sizeBytes: await sizeOf(dir, budget, skip),
     worktrees: [],

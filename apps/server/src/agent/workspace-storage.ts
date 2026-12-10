@@ -235,7 +235,7 @@ export async function removeConversationFolder(conversationId: string, workspace
     result.kept.push({ path: made.path, reason: "Another chat works in it." });
     return result;
   }
-  const entry: StorageEntry = { ...made, name: "", git: true, madeByLoxaic: true, sizeBytes: null, mtimeMs: 0, usedBy: [], abandoned: true, worktrees: [] };
+  const entry: StorageEntry = { ...made, name: "", git: true, repo: null, origin: null, branch: null, madeByLoxaic: true, sizeBytes: null, mtimeMs: 0, usedBy: [], abandoned: true, worktrees: [] };
   await removeEntry(made.executorId, entry, false, result);
   return result;
 }

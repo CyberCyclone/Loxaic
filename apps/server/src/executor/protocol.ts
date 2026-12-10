@@ -352,6 +352,10 @@ export interface LocalFolder {
   path: string;
   /** Has a `.git` (a clone, or a worktree of one). */
   git: boolean;
+  /** Its `remote.origin.url`, credentials removed; null without one or not git. */
+  origin: string | null;
+  /** The branch checked out there; null when detached, unreadable or not git. */
+  branch: string | null;
   /** Last modified, ms since the epoch. */
   mtimeMs: number;
   /** Bytes on disk, not following links; null when it was too big to count

@@ -8,6 +8,7 @@
  * can share one machine, and none of them knows the others' chats.
  */
 import { LOXAIC_FOLDER_RE, type LocalFolder } from "../executor/protocol.ts";
+import { repoOfOrigin } from "../executor/origin.ts";
 
 /** What a folder holds that is nowhere else, as far as Loxaic can tell.
  * Anything but `none` keeps it out of a clean-up. */
@@ -31,6 +32,13 @@ export interface StorageEntry {
   path: string;
   kind: "folder" | "worktree";
   git: boolean;
+  /** The GitHub repository its origin names (`owner/name`); null when it has
+   * none, or one that is not on GitHub. */
+  repo: string | null;
+  /** Its origin as written, for one that is not on GitHub; credentials removed. */
+  origin: string | null;
+  /** The branch checked out there, or null. */
+  branch: string | null;
   /** Named the way Loxaic names what it makes: the only kind a clean-up or
    * the executor will remove. */
   madeByLoxaic: boolean;
@@ -72,6 +80,9 @@ export function classifyStorage(folders: readonly LocalFolder[], chats: readonly
       path: f.path,
       kind,
       git: f.git,
+      repo: f.origin ? repoOfOrigin(f.origin) : null,
+      origin: f.origin,
+      branch: f.branch,
       madeByLoxaic: LOXAIC_FOLDER_RE.test(f.name),
       sizeBytes: f.sizeBytes,
       mtimeMs: f.mtimeMs,

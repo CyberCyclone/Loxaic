@@ -64,6 +64,25 @@ describe("listFolders", () => {
     expect(mine).toMatchObject({ git: false, sizeBytes: 5, worktrees: [] });
   });
 
+  it("reads each clone's and worktree's origin and branch from its git files, without credentials", async () => {
+    mkdirSync(path.join(root, A, ".git"), { recursive: true });
+    writeFileSync(path.join(root, A, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(path.join(root, A, ".git", "config"), '[remote "origin"]\n\turl = https://me:tok@github.com/octo/app.git\n');
+    // A worktree: a `.git` file naming its git dir, whose config is the clone's.
+    const wtGit = path.join(root, A, ".git", "worktrees", WT);
+    mkdirSync(wtGit, { recursive: true });
+    writeFileSync(path.join(wtGit, "HEAD"), "ref: refs/heads/loxaic/fix\n");
+    writeFileSync(path.join(wtGit, "commondir"), "../..\n");
+    folder(path.join(root, A, ".loxaic", "worktrees", WT));
+    writeFileSync(path.join(root, A, ".loxaic", "worktrees", WT, ".git"), `gitdir: ${wtGit}\n`);
+    folder(path.join(root, "plain"));
+
+    const [clone, plain] = await list();
+    expect(clone).toMatchObject({ git: true, origin: "https://github.com/octo/app.git", branch: "main" });
+    expect(clone.worktrees[0]).toMatchObject({ git: true, origin: "https://github.com/octo/app.git", branch: "loxaic/fix" });
+    expect(plain).toMatchObject({ git: false, origin: null, branch: null });
+  });
+
   it("never follows a link out of the folder, in a size or as a worktrees folder", async () => {
     folder(outside, 1000);
     folder(path.join(root, A), 3);
