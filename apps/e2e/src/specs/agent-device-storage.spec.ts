@@ -139,16 +139,27 @@ describe('the folders Loxaic makes on one of your desktops', () => {
     await signOut();
   });
 
-  it('sets up: a clone, then two runs on worktrees of it', async function () {
+  // Set up one run per case: three in one ran past the test deadline on Android.
+  it('sets up: a run that clones the repository into a new folder', async function () {
     this.timeout(3 * 60_000);
     await goToSurface('agent');
     runs.clone = await runOnRepo(creds, desktop);
     clone = path.join(loxaic, readdirSync(loxaic).find((f) => f !== 'my-project' && f !== LEFT_BEHIND) ?? '');
+    expect(existsSync(path.join(clone, 'src', 'math.js'))).toBe(true);
+  });
+
+  it('sets up: a run on a worktree of that clone', async function () {
+    this.timeout(3 * 60_000);
     runs.kept = await runOnRepo(creds, desktop);
+    expect(made()).toHaveLength(1);
     paths.kept = path.join(worktrees(), made()[0]);
+  });
+
+  it('sets up: another run on a second worktree', async function () {
+    this.timeout(3 * 60_000);
     runs.removed = await runOnRepo(creds, desktop);
-    paths.removed = path.join(worktrees(), worktreeOf([path.basename(paths.kept)]));
     expect(made()).toHaveLength(2);
+    paths.removed = path.join(worktrees(), worktreeOf([path.basename(paths.kept)]));
   });
 
   it('keeps a worktree with changes in it, saying why, and offers no removal', async function () {
