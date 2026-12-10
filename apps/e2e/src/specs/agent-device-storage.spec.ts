@@ -218,10 +218,10 @@ describe('the folders Loxaic makes on one of your desktops', () => {
     this.timeout(2 * 60_000);
     await tapRow('storage.cleanup');
     await waitForVisible('storage.cleanupConfirm.dialog');
-    await waitForFreshText('storage.cleanupConfirm.abandoned', 'Remove abandoned (1 folder');
+    await waitForFreshText('storage.cleanupConfirm.abandoned.label', 'Remove abandoned (1 folder');
     // The clone holds the first run's uncommitted notes.txt, so even
     // everything leaves it: only the empty folder goes either way.
-    await waitForFreshText('storage.cleanupConfirm.all', 'Remove everything Loxaic made (1 folder');
+    await waitForFreshText('storage.cleanupConfirm.all.label', 'Remove everything Loxaic made (1 folder');
     await shot('storage-cleanup-ask');
     await tap('storage.cleanupConfirm.abandoned');
     await waitForAbsent('storage.cleanupConfirm.dialog');

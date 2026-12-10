@@ -216,7 +216,7 @@ export function DeviceStoragePage() {
                   isDisabled={!reachable || abandoned.count === 0}
                   onPress={() => { cleanUp('abandoned'); }}
                 >
-                  <ButtonText className="text-destructive-foreground">{cleanupLabel('abandoned', abandoned)}</ButtonText>
+                  <ButtonText testID="storage.cleanupConfirm.abandoned.label" className="text-destructive-foreground">{cleanupLabel('abandoned', abandoned)}</ButtonText>
                 </Button>
               )}
               {all && (
@@ -227,7 +227,7 @@ export function DeviceStoragePage() {
                   isDisabled={!reachable || all.count === 0}
                   onPress={() => { cleanUp('all'); }}
                 >
-                  <ButtonText className="text-destructive">{cleanupLabel('all', all)}</ButtonText>
+                  <ButtonText testID="storage.cleanupConfirm.all.label" className="text-destructive">{cleanupLabel('all', all)}</ButtonText>
                 </Button>
               )}
               <Button testID="storage.cleanupConfirm.cancel" size="sm" variant="outline" onPress={() => { setAskingCleanup(false); }}>
