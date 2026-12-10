@@ -26,6 +26,7 @@ import {
   fieldValue,
   isSelected,
   isVisible,
+  platform,
   scrollToMiddle,
   tap,
   typeInto,
@@ -102,9 +103,14 @@ describe('a GitHub repository on one of your desktops, started from another devi
       gitConfig: { [`url.${pathToFileURL(path.join(GIT_SERVER_DIR, 'e2e')).href}/.insteadOf`]: 'https://github.com/e2e/' },
     });
     await signIn(creds);
+    // The chooser's spinners and the run's live timers never let UiAutomator2
+    // see the screen idle, so every lookup waited out its idle timeout and
+    // the worktree case ran past the test's deadline.
+    if (platform() === 'android') await browser.updateSettings({ waitForIdleTimeout: 0 });
   });
 
   after(async () => {
+    if (platform() === 'android') await browser.updateSettings({ waitForIdleTimeout: 10_000 });
     await desktop.stop();
     rmSync(base, { recursive: true, force: true });
     // The next suite signs in as someone else, from the login screen.
