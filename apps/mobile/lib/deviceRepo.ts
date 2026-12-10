@@ -1,4 +1,5 @@
-import type { DeviceRepo } from '@loxaic/api-client';
+import type { DeviceRepo, GithubRepo } from '@loxaic/api-client';
+import type { PickerItem } from './pickList';
 import type { WorkspaceChoice } from './types';
 
 /** Where a GitHub repository on one of the person's machines goes: a new
@@ -19,6 +20,36 @@ export function copiesOf(list: DeviceRepo[], repo: string): DeviceRepo[] {
 export function initialTarget(copies: DeviceRepo[]): RepoTarget {
   const first = copies.at(0);
   return first ? { worktree: first.path } : 'new';
+}
+
+/** The machine's answer to "which clones are in your Loxaic folder?". */
+export type MachineAnswer = 'asking' | 'failed' | DeviceRepo[];
+
+export interface MachineRepoView {
+  /** The repository list can be shown. On a machine, not until it has
+   * answered: the clones there are listed first, and rows that moved when the
+   * answer came would move under a finger about to tap one. */
+  listReady: boolean;
+  /** The clones to list first. */
+  onMachine: DeviceRepo[];
+  /** The chosen repository's copies there; null until that is known. */
+  copies: DeviceRepo[] | null;
+  /** What is preselected for the chosen repository; null until known. */
+  target: RepoTarget | null;
+  /** The machine could not be asked. Said so, with a way to ask again:
+   * never taken as "none there", though a new clone stays possible. */
+  failed: boolean;
+}
+
+/** What the chooser makes of the machine's answer, for a repository on one
+ * of the person's machines (`onMachine`) or on the server. */
+export function machineRepoView(args: { onMachine: boolean; answer: MachineAnswer; repo: string | null }): MachineRepoView {
+  const { onMachine, answer, repo } = args;
+  if (!onMachine) return { listReady: true, onMachine: [], copies: null, target: null, failed: false };
+  if (answer === 'asking') return { listReady: false, onMachine: [], copies: null, target: null, failed: false };
+  if (answer === 'failed') return { listReady: true, onMachine: [], copies: repo ? [] : null, target: repo ? 'new' : null, failed: true };
+  const copies = repo ? copiesOf(answer, repo) : null;
+  return { listReady: true, onMachine: answer, copies, target: copies ? initialTarget(copies) : null, failed: false };
 }
 
 /** Whether the target takes the base branch and the new branch's name. */
@@ -100,4 +131,27 @@ function branchReason(s: ChooserState): string | null {
   if (s.baseBranch === '') return 'Choose a branch to start from.';
   if (s.branch.trim() === '') return 'Name the new branch to work on.';
   return null;
+}
+
+/** The repository picker's rows: those with a clone on the chosen machine
+ * first and saying so, the rest in GitHub's order (most recently pushed). */
+export function repoPickerItems(repos: GithubRepo[], onMachine: DeviceRepo[]): PickerItem[] {
+  const here = new Set(onMachine.flatMap((c) => (c.repo ? [c.repo.toLowerCase()] : [])));
+  return repos.map((r) => {
+    const pinned = here.has(r.full_name.toLowerCase());
+    return {
+      key: String(r.id),
+      title: r.full_name,
+      detail: `${pinned ? 'On this machine · ' : ''}${r.private ? 'private' : 'public'} · default ${r.default_branch}`,
+      testID: `agent.workspace.repo.${String(r.id)}`,
+      pinned,
+    };
+  });
+}
+
+/** The base-branch picker's rows: the repository's default first, and there
+ * even when GitHub's list stopped before it (the server reads ten pages). */
+export function branchPickerItems(branches: string[], defaultBranch: string | null): PickerItem[] {
+  const names = defaultBranch !== null && !branches.includes(defaultBranch) ? [defaultBranch, ...branches] : branches;
+  return names.map((b) => ({ key: b, title: b, testID: `agent.workspace.base.${b}`, pinned: b === defaultBranch }));
 }

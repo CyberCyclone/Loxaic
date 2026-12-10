@@ -10,7 +10,7 @@
  * again") are all real; what is asserted is read from the desktop's disk.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -27,6 +27,7 @@ import {
   isSelected,
   isVisible,
   platform,
+  scrollTo,
   scrollToMiddle,
   tap,
   typeInto,
@@ -50,12 +51,32 @@ import {
 
 /** e2e/bugfix-app in the mock GitHub's repository list. */
 const BUGFIX_APP = 1;
+/** e2e/many-branches: 31 branches, its default listed last by GitHub. */
+const MANY_BRANCHES = 8;
 
 /** Taps a row of the chooser, scrolling it on screen first: on a phone most
- * of the dialog is below its fold, where nothing counts as displayed. */
+ * of the dialog is below its fold, where nothing counts as displayed. A row
+ * low enough for the dialog's footer to cover it is brought to the middle;
+ * the rest are left where they are, since each drag costs the Android
+ * emulator seconds. */
 async function tapRow(id: string): Promise<void> {
-  await scrollToMiddle(id);
+  await scrollTo(id);
+  if (platform() === 'android' || platform() === 'ios') {
+    const { height } = await browser.getWindowSize();
+    const { y } = await byTestId(id).getLocation();
+    // The footer starts at about 85% of a phone's height; a row above 80% is
+    // clear of it, and the dialog may be unable to scroll it any higher.
+    if (y / height > 0.8) await scrollToMiddle(id);
+  }
   await tap(id);
+}
+
+/** Types into a picker's search field, then puts the keyboard away so the
+ * rows under it can be tapped on a phone. */
+async function searchIn(id: string, text: string): Promise<void> {
+  await scrollToMiddle(id);
+  await typeInto(id, text);
+  await closeKeyboard();
 }
 
 /** Opens the chooser on the desktop's "A GitHub repository" and picks bugfix-app. */
@@ -258,6 +279,96 @@ describe('a GitHub repository on one of your desktops, started from another devi
     expect(folders).toHaveLength(2);
     const second = folders.find((f) => f !== first) ?? '';
     expect(existsSync(path.join(loxaic, second, 'src', 'math.js'))).toBe(true);
+  });
+
+  it('finds a repository and a branch among many by searching', async function () {
+    this.timeout(3 * 60_000);
+    await startNewAgentRun();
+    await tap('agent.workspace.button');
+    await waitForVisible('agent.workspace.dialog');
+    await tapRow('agent.workspace.local');
+    await tapRow(`agent.workspace.executor.${desktop.id}`);
+    await tapRow('agent.workspace.deviceRepo');
+    // A few repositories at a time, saying how many there are.
+    await scrollToMiddle('agent.workspace.repoPicker.note');
+    await waitForFreshText('agent.workspace.repoPicker.note', 'Showing 6 of 8. Type to narrow.');
+    expect(await isVisible(`agent.workspace.repo.${String(MANY_BRANCHES)}`)).toBe(false);
+    await shot('agent-device-repo-repo-picker');
+    await searchIn('agent.workspace.repoSearch', 'many');
+    await tapRow(`agent.workspace.repo.${String(MANY_BRANCHES)}`);
+    await waitForFreshText('agent.workspace.repoPicker.value', 'e2e/many-branches');
+
+    // Not on this machine: a new clone, from the default branch, which is
+    // listed first though GitHub lists it last.
+    await scrollToMiddle('agent.workspace.basePicker');
+    await waitForFreshText('agent.workspace.basePicker.value', 'main');
+    await tap('agent.workspace.basePicker');
+    await scrollToMiddle('agent.workspace.basePicker.note');
+    await waitForFreshText('agent.workspace.basePicker.note', 'Showing 6 of 31. Type to narrow.');
+    expect(await isSelected('agent.workspace.base.main')).toBe(true);
+    await shot('agent-device-repo-branch-picker');
+    await searchIn('agent.workspace.baseSearch', '027');
+    await waitForAbsent('agent.workspace.basePicker.note');
+    await tapRow('agent.workspace.base.feature/027');
+    await waitForFreshText('agent.workspace.basePicker.value', 'feature/027');
+    await waitForAbsent('agent.workspace.baseSearch');
+    await shot('agent-device-repo-pickers-chosen');
+    await tap('agent.workspace.confirm');
+    await waitForTextIn('agent.workspace.button', 'new folder in', 10_000);
+  });
+
+  it("starts a picker's search afresh each time it opens", async function () {
+    this.timeout(3 * 60_000);
+    await startNewAgentRun();
+    await tap('agent.workspace.button');
+    await waitForVisible('agent.workspace.dialog');
+    await tapRow('agent.workspace.local');
+    await tapRow(`agent.workspace.executor.${desktop.id}`);
+    await tapRow('agent.workspace.deviceRepo');
+    await searchIn('agent.workspace.repoSearch', 'many');
+    await tapRow(`agent.workspace.repo.${String(MANY_BRANCHES)}`);
+    await tapRow('agent.workspace.basePicker');
+    await searchIn('agent.workspace.baseSearch', 'zzz');
+    await waitForFreshText('agent.workspace.basePicker.note', 'No matches.');
+    // Closed by its own row, not by a pick: the search still goes.
+    await tapRow('agent.workspace.basePicker');
+    await waitForAbsent('agent.workspace.baseSearch');
+    await tapRow('agent.workspace.basePicker');
+    await scrollToMiddle('agent.workspace.basePicker.note');
+    await waitForFreshText('agent.workspace.basePicker.note', 'Showing 6 of 31. Type to narrow.');
+    await tapRow('agent.workspace.base.main');
+    await tap('agent.workspace.confirm');
+    await waitForTextIn('agent.workspace.button', 'new folder in', 10_000);
+  });
+
+  it('says when it could not ask the machine which repositories it has, and asks again', async function () {
+    this.timeout(3 * 60_000);
+    const { clone } = theClone();
+    await startNewAgentRun();
+    await tap('agent.workspace.button');
+    await waitForVisible('agent.workspace.dialog');
+    await tapRow('agent.workspace.local');
+    await tapRow(`agent.workspace.executor.${desktop.id}`);
+    // The machine cannot read its own Loxaic folder: its answer is a failure,
+    // never "nothing there".
+    chmodSync(loxaic, 0o000);
+    try {
+      await tapRow('agent.workspace.deviceRepo');
+      await scrollToMiddle('agent.workspace.repoCheckFailed');
+      await waitForFreshText('agent.workspace.repoCheckFailed', "Couldn't ask E2E Workstation which repositories it already has");
+      await shot('agent-device-repo-check-failed');
+    } finally {
+      chmodSync(loxaic, 0o755);
+    }
+    await tapRow('agent.workspace.repoCheckRetry');
+    await waitForAbsent('agent.workspace.repoCheckFailed');
+    await tapRow(`agent.workspace.repo.${String(BUGFIX_APP)}`);
+    // Asked again, the copy there is found: a worktree of it, preselected.
+    const worktreeRow = `agent.workspace.repoWorktree.${encodeURIComponent(toWirePath(clone))}`;
+    await scrollToMiddle(worktreeRow);
+    expect(await isSelected(worktreeRow)).toBe(true);
+    await tap('agent.workspace.confirm');
+    await waitForTextIn('agent.workspace.button', 'new worktree of', 10_000);
   });
 });
 
