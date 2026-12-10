@@ -423,7 +423,9 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
             <Icon as={CloseIcon} />
           </ModalCloseButton>
         </ModalHeader>
-        <ModalBody scrollEnabled>
+        {/* A drag puts the keyboard away: on a phone it covers the footer, and the
+            repository list sits under a search field. */}
+        <ModalBody scrollEnabled keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled">
           <VStack space="lg">
             <VStack space="xs">
               <Text size="xs" className="text-muted-foreground">

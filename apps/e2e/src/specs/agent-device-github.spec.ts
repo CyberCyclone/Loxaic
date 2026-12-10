@@ -20,7 +20,20 @@ import { toWirePath } from '../../../server/src/executor/paths.ts';
 import { apiToken, provisionUser, uniqueCreds } from '../helpers/auth.ts';
 import { startDesktopExecutor, type DesktopExecutor } from '../helpers/desktopExecutor.ts';
 import { shot } from '../helpers/screenshot.ts';
-import { byTestId, isSelected, isVisible, scrollTo, tap, typeInto, waitForAbsent, waitForFreshText, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
+import {
+  byTestId,
+  closeKeyboard,
+  fieldValue,
+  isSelected,
+  isVisible,
+  scrollToMiddle,
+  tap,
+  typeInto,
+  waitForAbsent,
+  waitForFreshText,
+  waitForTextIn,
+  waitForVisible,
+} from '../helpers/selectors.ts';
 import {
   connectGithub,
   goToSurface,
@@ -37,16 +50,21 @@ import {
 /** e2e/bugfix-app in the mock GitHub's repository list. */
 const BUGFIX_APP = 1;
 
+/** Taps a row of the chooser, scrolling it on screen first: on a phone most
+ * of the dialog is below its fold, where nothing counts as displayed. */
+async function tapRow(id: string): Promise<void> {
+  await scrollToMiddle(id);
+  await tap(id);
+}
+
 /** Opens the chooser on the desktop's "A GitHub repository" and picks bugfix-app. */
 async function chooseRepoOn(desktop: DesktopExecutor): Promise<void> {
   await tap('agent.workspace.button');
   await waitForVisible('agent.workspace.dialog');
-  await tap('agent.workspace.local');
-  await tap(`agent.workspace.executor.${desktop.id}`);
-  await waitForVisible('agent.workspace.deviceRepo');
-  await tap('agent.workspace.deviceRepo');
-  await waitForVisible(`agent.workspace.repo.${String(BUGFIX_APP)}`);
-  await tap(`agent.workspace.repo.${String(BUGFIX_APP)}`);
+  await tapRow('agent.workspace.local');
+  await tapRow(`agent.workspace.executor.${desktop.id}`);
+  await tapRow('agent.workspace.deviceRepo');
+  await tapRow(`agent.workspace.repo.${String(BUGFIX_APP)}`);
 }
 
 /** Runs the mock's file-writing tool once, in a new agent run. */
@@ -102,15 +120,13 @@ describe('a GitHub repository on one of your desktops, started from another devi
     // Reopened, it is still a repository on that machine, asked for again
     // like a remote one: Confirm alone must not turn it into an empty folder.
     await tap('agent.workspace.button');
-    await waitForVisible('agent.workspace.deviceRepo');
+    await scrollToMiddle('agent.workspace.deviceRepo');
     expect(await byTestId('agent.workspace.confirm').isEnabled()).toBe(false);
     // Disabled, and saying why.
     await waitForFreshText('agent.workspace.blockedReason', 'Choose a repository.');
-    await waitForVisible(`agent.workspace.repo.${String(BUGFIX_APP)}`);
-    await tap(`agent.workspace.repo.${String(BUGFIX_APP)}`);
-    await scrollTo('agent.workspace.branchName');
-    const field = byTestId('agent.workspace.branchName');
-    const branch = await field.getValue();
+    await tapRow(`agent.workspace.repo.${String(BUGFIX_APP)}`);
+    await scrollToMiddle('agent.workspace.branchName');
+    const branch = await fieldValue('agent.workspace.branchName');
     expect(await isVisible('agent.workspace.repoExisting')).toBe(false);
     await waitForAbsent('agent.workspace.blockedReason');
     await shot('agent-device-repo-new');
@@ -142,22 +158,25 @@ describe('a GitHub repository on one of your desktops, started from another devi
 
     await startNewAgentRun();
     await chooseRepoOn(desktop);
-    await waitForVisible('agent.workspace.repoExisting');
     const worktreeRow = `agent.workspace.repoWorktree.${encodeURIComponent(toWirePath(clone))}`;
-    await waitForVisible(worktreeRow);
+    await scrollToMiddle(worktreeRow);
     expect(await isSelected(worktreeRow)).toBe(true);
-    await scrollTo('agent.workspace.branchName');
-    const branch = await byTestId('agent.workspace.branchName').getValue();
+    await scrollToMiddle('agent.workspace.branchName');
+    const branch = await fieldValue('agent.workspace.branchName');
     expect(await byTestId('agent.workspace.confirm').isEnabled()).toBe(true);
     expect(await isVisible('agent.workspace.blockedReason')).toBe(false);
     await shot('agent-device-repo-worktree');
 
     // No branch name: disabled, and saying why.
     await typeInto('agent.workspace.branchName', '');
+    await closeKeyboard();
     await waitForFreshText('agent.workspace.blockedReason', 'Name the new branch to work on.');
     expect(await byTestId('agent.workspace.confirm').isEnabled()).toBe(false);
     await shot('agent-device-repo-blocked');
+    // Putting the keyboard away drags the dialog: bring the field back first.
+    await scrollToMiddle('agent.workspace.branchName');
     await typeInto('agent.workspace.branchName', branch);
+    await closeKeyboard();
     await waitForAbsent('agent.workspace.blockedReason');
     await tap('agent.workspace.confirm');
     await waitForTextIn('agent.workspace.button', `new worktree of ${folder}`, 10_000);
@@ -180,9 +199,9 @@ describe('a GitHub repository on one of your desktops, started from another devi
     const [first] = made();
     await startNewAgentRun();
     await chooseRepoOn(desktop);
-    await waitForVisible(`agent.workspace.repoWorktree.${encodeURIComponent(toWirePath(clone))}`);
-    await scrollTo('agent.workspace.branchName');
-    const branch = await byTestId('agent.workspace.branchName').getValue();
+    await scrollToMiddle(`agent.workspace.repoWorktree.${encodeURIComponent(toWirePath(clone))}`);
+    await scrollToMiddle('agent.workspace.branchName');
+    const branch = await fieldValue('agent.workspace.branchName');
     await tap('agent.workspace.confirm');
 
     await writeNotes(creds);
@@ -202,7 +221,7 @@ describe('a GitHub repository on one of your desktops, started from another devi
 
     await startNewAgentRun();
     await chooseRepoOn(desktop);
-    await waitForVisible('agent.workspace.repoExisting');
+    await scrollToMiddle(`agent.workspace.repoExisting.${encodeURIComponent(toWirePath(clone))}`);
     await waitForFreshText(`agent.workspace.repoExisting.detail.${encodeURIComponent(toWirePath(clone))}`, `On ${branchBefore}`);
     await tap(`agent.workspace.repoExisting.${encodeURIComponent(toWirePath(clone))}`);
     // An existing copy is used on whatever branch it is on: no branch to name.
@@ -222,9 +241,8 @@ describe('a GitHub repository on one of your desktops, started from another devi
     const [first] = readdirSync(loxaic);
     await startNewAgentRun();
     await chooseRepoOn(desktop);
-    await waitForVisible('agent.workspace.repoNew');
-    await tap('agent.workspace.repoNew');
-    await scrollTo('agent.workspace.branchName');
+    await tapRow('agent.workspace.repoNew');
+    await scrollToMiddle('agent.workspace.branchName');
     await tap('agent.workspace.confirm');
 
     await writeNotes(creds);
@@ -270,7 +288,7 @@ describe('a GitHub repository on a desktop that is not signed in to GitHub', () 
     await goToSurface('agent');
     await startNewAgentRun();
     await chooseRepoOn(desktop);
-    await scrollTo('agent.workspace.branchName');
+    await scrollToMiddle('agent.workspace.branchName');
     await tap('agent.workspace.confirm');
     await tap('agent.mode.manual');
     await sendMessage(TOOL_PROMPT);
