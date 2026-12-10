@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import type { DeviceRepo } from '@loxaic/api-client';
-import { confirmBlockedReason, copiesOf, deviceRepoWorkspace, initialTarget, makesBranch, type ChooserState } from './deviceRepo';
+import type { DeviceRepo, GithubRepo } from '@loxaic/api-client';
+import {
+  branchPickerItems,
+  confirmBlockedReason,
+  copiesOf,
+  deviceRepoWorkspace,
+  initialTarget,
+  machineRepoView,
+  makesBranch,
+  repoPickerItems,
+  type ChooserState,
+} from './deviceRepo';
+import { pickList } from './pickList';
 
 const copy = (path: string, repo: string | null): DeviceRepo => ({ path, repo, origin: null, branch: 'main' });
 const executor = { id: 'pc', name: "Casey's PC", defaultRoot: 'C:/Users/casey/Loxaic' };
@@ -132,5 +143,95 @@ describe('confirmBlockedReason', () => {
     expect(confirmBlockedReason({ ...remote, repo: null })).toBe('Choose a repository.');
     expect(confirmBlockedReason({ ...remote, branch: '' })).toBe('Name the new branch to work on.');
     expect(confirmBlockedReason(remote)).toBeNull();
+  });
+});
+
+describe('repoPickerItems', () => {
+  const gh = (id: number, full_name: string, isPrivate = false): GithubRepo =>
+    ({ id, full_name, private: isPrivate, default_branch: 'main' });
+  const repos = [gh(1, 'octo/newest'), gh(2, 'Octo/Real', true), gh(3, 'octo/oldest')];
+
+  it("lists a repository already on the machine first, and says so, whatever its case", () => {
+    const items = repoPickerItems(repos, [copy('C:/L/real', 'octo/real'), copy('C:/L/x', null)]);
+    expect(items.map((i) => [i.title, i.pinned, i.detail])).toEqual([
+      ['octo/newest', false, 'public · default main'],
+      ['Octo/Real', true, 'On this machine · private · default main'],
+      ['octo/oldest', false, 'public · default main'],
+    ]);
+    expect(pickList(items, '', { text: (i) => i.title, pinned: (i) => i.pinned === true }).shown.map((i) => i.title)).toEqual([
+      'Octo/Real',
+      'octo/newest',
+      'octo/oldest',
+    ]);
+    expect(items[1]).toMatchObject({ key: '2', testID: 'agent.workspace.repo.2' });
+  });
+
+  it('pins nothing when no clone is there', () => {
+    expect(repoPickerItems(repos, []).some((i) => i.pinned)).toBe(false);
+  });
+});
+
+describe('branchPickerItems', () => {
+  it("pins the repository's default branch, wherever GitHub lists it", () => {
+    const items = branchPickerItems(['feature/a', 'feature/b', 'main'], 'main');
+    expect(pickList(items, '', { text: (i) => i.title, pinned: (i) => i.pinned === true }).shown.map((i) => i.key)).toEqual([
+      'main',
+      'feature/a',
+      'feature/b',
+    ]);
+    expect(items[2]).toMatchObject({ testID: 'agent.workspace.base.main', title: 'main' });
+  });
+
+  it('adds the default branch when GitHub\'s list stopped before it', () => {
+    const items = branchPickerItems(['feature/a', 'feature/b'], 'main');
+    expect(items.map((i) => [i.key, i.pinned])).toEqual([
+      ['main', true],
+      ['feature/a', false],
+      ['feature/b', false],
+    ]);
+    expect(branchPickerItems(['main'], 'main')).toHaveLength(1);
+  });
+});
+
+describe('machineRepoView', () => {
+  const there = [copy('C:/L/real', 'octo/real'), copy('C:/L/x', 'octo/x')];
+
+  it('on the server: the list at once, nothing pinned, nothing to ask', () => {
+    expect(machineRepoView({ onMachine: false, answer: there, repo: 'octo/real' })).toEqual({
+      listReady: true,
+      onMachine: [],
+      copies: null,
+      target: null,
+      failed: false,
+    });
+  });
+
+  it('holds the list back until the machine answers, so no row moves under a finger', () => {
+    expect(machineRepoView({ onMachine: true, answer: 'asking', repo: null })).toMatchObject({ listReady: false, copies: null, target: null });
+  });
+
+  it('pins what is there, and preselects a worktree of a copy of the chosen repository', () => {
+    expect(machineRepoView({ onMachine: true, answer: there, repo: null })).toEqual({
+      listReady: true,
+      onMachine: there,
+      copies: null,
+      target: null,
+      failed: false,
+    });
+    expect(machineRepoView({ onMachine: true, answer: there, repo: 'Octo/Real' })).toMatchObject({
+      copies: [there[0]],
+      target: { worktree: 'C:/L/real' },
+    });
+    expect(machineRepoView({ onMachine: true, answer: there, repo: 'octo/new' })).toMatchObject({ copies: [], target: 'new' });
+  });
+
+  it('keeps "could not ask" apart from "none there": said, and a new clone still possible', () => {
+    expect(machineRepoView({ onMachine: true, answer: 'failed', repo: 'octo/real' })).toEqual({
+      listReady: true,
+      onMachine: [],
+      copies: [],
+      target: 'new',
+      failed: true,
+    });
   });
 });

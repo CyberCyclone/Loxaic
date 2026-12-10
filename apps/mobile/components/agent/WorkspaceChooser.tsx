@@ -1,7 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShell } from '@/components/shell/AppShell';
-import { getExecutorRepos, type DeviceRepo } from '@loxaic/api-client';
-import { confirmBlockedReason, copiesOf, deviceRepoWorkspace, initialTarget, makesBranch, type RepoTarget } from '@/lib/deviceRepo';
+import { getExecutorRepos } from '@loxaic/api-client';
+import { SearchPicker } from '@/components/agent/SearchPicker';
+import {
+  branchPickerItems,
+  confirmBlockedReason,
+  deviceRepoWorkspace,
+  machineRepoView,
+  makesBranch,
+  type MachineAnswer,
+  repoPickerItems,
+  type RepoTarget,
+} from '@/lib/deviceRepo';
 import { Check, Server, Laptop, Monitor, FolderGit2, FolderOpen, FolderPlus, ShieldOff, Container, Layers, X } from 'lucide-react-native';
 import {
   Modal,
@@ -90,7 +100,6 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
   const [connected, setConnected] = useState<boolean | null>(null);
   const [repos, setRepos] = useState<GithubRepo[]>([]);
   const [reposLoading, setReposLoading] = useState(false);
-  const [search, setSearch] = useState('');
   const [repo, setRepo] = useState<GithubRepo | null>(null);
   const [branches, setBranches] = useState<string[]>([]);
   const [branchError, setBranchError] = useState<string | null>(null);
@@ -104,7 +113,15 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
   // A GitHub repository on that machine, and where it goes: 'new' for a new
   // clone, a new worktree of a clone already there, or that clone as it is.
   const [deviceRepo, setDeviceRepo] = useState(value.kind === 'local' && value.github !== undefined);
-  const [copies, setCopies] = useState<DeviceRepo[] | null>(null);
+  // The clones in that machine's Loxaic folder, asked once the repository
+  // option is chosen, and again on "Try again" or a new repository after a
+  // failed ask (`machineAsk`).
+  const [machineRepos, setMachineRepos] = useState<MachineAnswer>('asking');
+  const [machineAsk, setMachineAsk] = useState(0);
+  const [branchesLoading, setBranchesLoading] = useState(false);
+  // The repository and branch pickers: open shows their search and list.
+  const [repoPickerOpen, setRepoPickerOpen] = useState(true);
+  const [basePickerOpen, setBasePickerOpen] = useState(false);
   const [repoTarget, setRepoTarget] = useState<RepoTarget | null>(null);
   const [isolation, setIsolation] = useState<'direct' | 'container'>(value.kind === 'local' ? value.isolation : 'direct');
   const [picking, setPicking] = useState(false);
@@ -139,7 +156,6 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
   // of the user's machines are connected.
   useEffect(() => {
     if (!open || !token) return;
-    setSearch('');
     setPickError(null);
     // The repo half resets too. Leaving it meant the previous conversation's
     // repo came up already checked with its branch name still in the input —
@@ -147,6 +163,8 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
     // branch generator keys on `repo`, a second conversation on the same repo
     // got the *identical* `loxaic/<suffix>` and its `checkout -b` failed.
     setRepo(null);
+    setRepoPickerOpen(true);
+    setBasePickerOpen(false);
     setBranches([]);
     setBranchError(null);
     setBaseBranch('');
@@ -158,7 +176,7 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
     // for again like a remote one: confirming without it would quietly turn
     // the clone into an empty folder.
     setDeviceRepo(value.kind === 'local' && value.github !== undefined);
-    setCopies(null);
+    setMachineRepos('asking');
     setRepoTarget(null);
     setImageId(value.kind !== 'local' ? (value.image?.id ?? null) : null);
     getCluster()
@@ -211,28 +229,37 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
       .finally(() => { setReposLoading(false); });
   }, [open, where, source, connected, deviceRepo]);
 
-  // A repository chosen for one of the person's machines: is it already there?
-  // Asked of the machine; until it answers, nothing can be confirmed.
+  // A repository for one of the person's machines: which are already there?
+  // Asked of the machine once the option is chosen, so those can be listed
+  // first; until it answers, nothing can be confirmed.
   useEffect(() => {
-    if (where !== 'local' || !deviceRepo || !repo || !executorId) return;
+    if (!open || where !== 'local' || !deviceRepo || !executorId) return;
     let current = true;
-    setCopies(null);
-    setRepoTarget(null);
+    setMachineRepos('asking');
     getExecutorRepos(executorId)
-      .then((list) => {
-        if (!current) return;
-        const same = copiesOf(list, repo.full_name);
-        setCopies(same);
-        setRepoTarget(initialTarget(same));
-      })
-      .catch(() => {
-        if (!current) return;
-        // Could not ask: a new clone is still possible.
-        setCopies([]);
-        setRepoTarget('new');
-      });
+      .then((list) => { if (current) setMachineRepos(list); })
+      .catch(() => { if (current) setMachineRepos('failed'); });
     return () => { current = false; };
-  }, [where, deviceRepo, repo, executorId]);
+  }, [open, where, deviceRepo, executorId, machineAsk]);
+
+  // A failed ask is asked again when another repository is chosen: a blip
+  // must not decide every pick after it.
+  const machineFailedRef = useRef(false);
+  machineFailedRef.current = machineRepos === 'failed';
+  useEffect(() => {
+    if (repo && machineFailedRef.current) setMachineAsk((n) => n + 1);
+  }, [repo]);
+
+  // What the machine's answer means here (lib/deviceRepo.ts), and what is
+  // preselected for the chosen repository.
+  const machineView = machineRepoView({ onMachine: where === 'local' && deviceRepo, answer: machineRepos, repo: repo?.full_name ?? null });
+  const copies = machineView.copies;
+  const preselect = machineView.target;
+  useEffect(() => {
+    setRepoTarget(preselect);
+    // Only when the answer or the repository changes, never on a re-render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [where, deviceRepo, repo, machineRepos]);
 
   // Branches follow the chosen repo; the base defaults to the repo's default.
   useEffect(() => {
@@ -245,6 +272,8 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
     setBaseBranch(repo.default_branch);
     setBranchName(`loxaic/${Math.random().toString(16).slice(2, 10)}`);
     setBranchError(null);
+    setBranches([]);
+    setBranchesLoading(true);
     getGithubBranches(owner, name)
       .then((b) => { setBranches(b.branches); setBranchError(null); })
       .catch((err: unknown) => {
@@ -257,7 +286,8 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
         // selection; creation refuses clearly either way.
         setBranches([repo.default_branch]);
         setBranchError(err instanceof Error ? err.message : 'Could not list branches for this repository.');
-      });
+      })
+      .finally(() => { setBranchesLoading(false); });
   }, [repo]);
 
   // Default the machine to this one when it is connected, else the first.
@@ -273,10 +303,12 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
     if (!mine?.capabilities.container) setIsolation('direct');
   }, [executors, executorId, local.executorId]);
 
-  const filtered = useMemo(
-    () => repos.filter((r) => r.full_name.toLowerCase().includes(search.toLowerCase())),
-    [repos, search],
+  // Repositories already on the chosen machine come first in its list.
+  const repoItems = useMemo(
+    () => repoPickerItems(repos, machineView.onMachine),
+    [repos, machineView.onMachine],
   );
+  const branchItems = useMemo(() => branchPickerItems(branches, repo?.default_branch ?? null), [branches, repo]);
 
   const githubBlockedReason = !sandboxAvailable
     ? 'Sandboxes are unavailable on this server, so nothing can be cloned.'
@@ -689,47 +721,46 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
                 <Text size="xs" className="text-muted-foreground">
                   Repository
                 </Text>
-                <Input className="border-border bg-card">
-                  <InputField
-                    testID="agent.workspace.repoSearch"
-                    placeholder="Search your repositories…"
-                    value={search}
-                    onChangeText={setSearch}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                  />
-                </Input>
-                {reposLoading ? (
-                  <Box className="items-center py-4">
+                {machineView.failed && (
+                  <VStack space="xs">
+                    <Text testID="agent.workspace.repoCheckFailed" size="xs" className="text-warning">
+                      {`Couldn't ask ${selectedExecutor?.name ?? 'that machine'} which repositories it already has, so a new clone would be made.`}
+                    </Text>
+                    <Pressable testID="agent.workspace.repoCheckRetry" onPress={() => { setMachineAsk((n) => n + 1); }}>
+                      <Text size="xs" className="text-primary">
+                        Try again
+                      </Text>
+                    </Pressable>
+                  </VStack>
+                )}
+                {reposLoading || !machineView.listReady ? (
+                  <HStack space="sm" className="items-center justify-center py-4">
                     <Spinner />
-                  </Box>
-                ) : filtered.length === 0 ? (
+                    {!machineView.listReady && (
+                      <Text testID="agent.workspace.repoChecking" size="xs" className="text-muted-foreground">
+                        {`Checking which are already on ${selectedExecutor?.name ?? 'that machine'}…`}
+                      </Text>
+                    )}
+                  </HStack>
+                ) : repos.length === 0 ? (
                   <Text size="xs" className="text-muted-foreground">
-                    {repos.length === 0 ? 'No repositories found for this token.' : 'No matches.'}
+                    No repositories found for this token.
                   </Text>
                 ) : (
-                  <VStack space="xs">
-                    {filtered.slice(0, 30).map((r) => (
-                      <Pressable
-                        key={r.id}
-                        testID={`agent.workspace.repo.${String(r.id)}`}
-                        onPress={() => { setRepo(r); }}
-                        className={`flex-row items-center justify-between rounded-md border px-3 py-2 ${
-                          repo?.id === r.id ? 'border-primary bg-primary/10' : 'border-border bg-card'
-                        }`}
-                      >
-                        <VStack>
-                          <Text size="sm" className="text-foreground">
-                            {r.full_name}
-                          </Text>
-                          <Text size="xs" className="text-muted-foreground">
-                            {r.private ? 'private' : 'public'} · default {r.default_branch}
-                          </Text>
-                        </VStack>
-                        {repo?.id === r.id && <Icon as={Check} size="sm" className="text-primary" />}
-                      </Pressable>
-                    ))}
-                  </VStack>
+                  <SearchPicker
+                    testID="agent.workspace.repoPicker"
+                    searchTestID="agent.workspace.repoSearch"
+                    items={repoItems}
+                    selectedKey={repo ? String(repo.id) : null}
+                    placeholder="Choose a repository"
+                    searchPlaceholder="Search your repositories…"
+                    open={repoPickerOpen}
+                    onOpenChange={setRepoPickerOpen}
+                    onSelect={(key) => {
+                      setRepo(repos.find((r) => String(r.id) === key) ?? null);
+                      setBasePickerOpen(false);
+                    }}
+                  />
                 )}
 
                 {repo && where === 'local' && copies === null && (
@@ -798,20 +829,19 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
                     <Text size="xs" className="text-muted-foreground">
                       Start from branch
                     </Text>
-                    <HStack space="xs" className="flex-wrap">
-                      {branches.map((b) => (
-                        <Pressable
-                          key={b}
-                          testID={`agent.workspace.base.${b}`}
-                          onPress={() => { setBaseBranch(b); }}
-                          className={`rounded-full px-3 py-1 ${baseBranch === b ? 'bg-primary/15' : 'bg-muted'}`}
-                        >
-                          <Text size="xs" className={baseBranch === b ? 'text-primary' : 'text-muted-foreground'}>
-                            {b}
-                          </Text>
-                        </Pressable>
-                      ))}
-                    </HStack>
+                    <SearchPicker
+                      testID="agent.workspace.basePicker"
+                      searchTestID="agent.workspace.baseSearch"
+                      items={branchItems}
+                      selectedKey={baseBranch === '' ? null : baseBranch}
+                      selectedTitle={baseBranch === '' ? undefined : baseBranch}
+                      placeholder="Choose a branch"
+                      searchPlaceholder="Search branches…"
+                      open={basePickerOpen}
+                      loading={branchesLoading}
+                      onOpenChange={setBasePickerOpen}
+                      onSelect={setBaseBranch}
+                    />
                     {branchError && (
                       <Text testID="agent.workspace.branchError" size="xs" className="text-warning">
                         {branchError}

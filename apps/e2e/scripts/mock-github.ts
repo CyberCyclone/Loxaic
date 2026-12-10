@@ -102,6 +102,10 @@ function repos(cloneUrlFor: (name: string) => string) {
     // Skills of its own in .agents/skills and .claude/skills
     // (apps/e2e/fixtures/skills-app). See agent-repo-skills.spec.ts.
     { id: 7, full_name: 'e2e/skills-app', private: false, default_branch: 'main', clone_url: cloneUrlFor('skills-app') },
+    // More branches than the chooser lists at once, and last so the repository
+    // list itself is longer than that too. Never cloned: no fixture behind it.
+    // See agent-device-github.spec.ts.
+    { id: 8, full_name: 'e2e/many-branches', private: false, default_branch: 'main', clone_url: cloneUrlFor('many-branches') },
   ]);
 }
 
@@ -118,6 +122,7 @@ const BRANCHES = new Map<string, string[]>([
   ['e2e/imports-app', ['main']],
   ['e2e/gh-app', ['main']],
   ['e2e/skills-app', ['main']],
+  ['e2e/many-branches', ['release/old', ...Array.from({ length: 29 }, (_, i) => `feature/${String(i + 1).padStart(3, '0')}`), 'main']],
 ]);
 
 function json(res: import('node:http').ServerResponse, status: number, body: unknown, headers?: Record<string, string>): void {
