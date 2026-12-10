@@ -198,6 +198,9 @@ describe('the folders Loxaic makes on one of your desktops', () => {
     // Work in the abandoned worktree, which a clean-up must keep.
     writeFileSync(path.join(paths.kept, 'draft.txt'), 'unsaved\n');
     await openDevices();
+    await scrollTo(`devices.storage.${desktop.id}`);
+    await waitForFreshText(`devices.storage.${desktop.id}.line`, toWirePath(loxaic));
+    await shot('storage-devices');
     await tapRow(`devices.storage.${desktop.id}.open`);
     await waitForVisible('storage.root', 60_000);
     await waitForFreshText('storage.root', toWirePath(loxaic));

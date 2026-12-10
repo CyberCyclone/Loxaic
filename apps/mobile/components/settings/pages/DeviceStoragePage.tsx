@@ -212,11 +212,11 @@ export function DeviceStoragePage() {
                 <Button
                   testID="storage.cleanupConfirm.abandoned"
                   size="sm"
-                  variant="destructive"
+                  className="bg-destructive"
                   isDisabled={!reachable || abandoned.count === 0}
                   onPress={() => { cleanUp('abandoned'); }}
                 >
-                  <ButtonText>{cleanupLabel('abandoned', abandoned)}</ButtonText>
+                  <ButtonText className="text-destructive-foreground">{cleanupLabel('abandoned', abandoned)}</ButtonText>
                 </Button>
               )}
               {all && (

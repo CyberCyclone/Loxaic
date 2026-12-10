@@ -127,11 +127,14 @@ export function DeleteConversationModal({
             <Button
               testID={`${prefix}.confirm`}
               size="sm"
-              variant={choice.offerRemove ? 'outline' : 'destructive'}
+              variant={choice.offerRemove ? 'outline' : 'default'}
+              className={choice.offerRemove ? undefined : 'bg-destructive'}
               isDisabled={!reachable}
               onPress={() => { onConfirm({ removeFolder: false }); }}
             >
-              <ButtonText>{choice.offerRemove ? `Delete the run, keep its ${noun}` : 'Delete'}</ButtonText>
+              <ButtonText className={choice.offerRemove ? undefined : 'text-destructive-foreground'}>
+                {choice.offerRemove ? `Delete the run, keep its ${noun}` : 'Delete'}
+              </ButtonText>
             </Button>
             <Button testID={`${prefix}.cancel`} size="sm" variant="outline" onPress={onCancel}>
               <ButtonText>Cancel</ButtonText>
