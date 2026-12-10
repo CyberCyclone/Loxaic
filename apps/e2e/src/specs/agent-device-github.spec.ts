@@ -5,12 +5,12 @@
  * The desktop is a real executor process (helpers/desktopExecutor.ts) with a
  * git login of its own: its git is pointed at the harness's bare repositories
  * (`insteadOf`), the way a person's machine has Git Credential Manager or
- * `gh auth`. The clone, the folder, the branch and the second-start question
- * ("work in the copy that is there, or clone a new one?") are all real; what
- * is asserted is read from the desktop's disk.
+ * `gh auth`. The clone, the folder, the branch, the worktree each later start
+ * makes of that clone, and the other choices ("work in it as it is", "clone
+ * again") are all real; what is asserted is read from the desktop's disk.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -20,7 +20,7 @@ import { toWirePath } from '../../../server/src/executor/paths.ts';
 import { apiToken, provisionUser, uniqueCreds } from '../helpers/auth.ts';
 import { startDesktopExecutor, type DesktopExecutor } from '../helpers/desktopExecutor.ts';
 import { shot } from '../helpers/screenshot.ts';
-import { byTestId, isVisible, scrollTo, tap, waitForFreshText, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
+import { byTestId, isSelected, isVisible, scrollTo, tap, typeInto, waitForAbsent, waitForFreshText, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
 import {
   connectGithub,
   goToSurface,
@@ -28,6 +28,7 @@ import {
   sendInNewRun,
   sendMessage,
   signIn,
+  signOut,
   startNewAgentRun,
   TOOL_PROMPT,
   waitForRunDone,
@@ -70,7 +71,8 @@ describe('a GitHub repository on one of your desktops, started from another devi
     this.timeout(90_000);
     await provisionUser(creds);
     await connectGithub(creds, VALID_TOKEN);
-    base = mkdtempSync(path.join(tmpdir(), 'loxaic-e2e-device-repo-'));
+    // The real path: the desktop names its clones by it (macOS /var is /private/var).
+    base = realpathSync(mkdtempSync(path.join(tmpdir(), 'loxaic-e2e-device-repo-')));
     loxaic = path.join(base, 'Loxaic');
     mkdirSync(loxaic);
     desktop = await startDesktopExecutor({
@@ -87,6 +89,8 @@ describe('a GitHub repository on one of your desktops, started from another devi
   after(async () => {
     await desktop.stop();
     rmSync(base, { recursive: true, force: true });
+    // The next suite signs in as someone else, from the login screen.
+    await signOut();
   });
 
   it('clones into a new folder on a new branch, without asking, when it is not there yet', async function () {
@@ -100,12 +104,15 @@ describe('a GitHub repository on one of your desktops, started from another devi
     await tap('agent.workspace.button');
     await waitForVisible('agent.workspace.deviceRepo');
     expect(await byTestId('agent.workspace.confirm').isEnabled()).toBe(false);
+    // Disabled, and saying why.
+    await waitForFreshText('agent.workspace.blockedReason', 'Choose a repository.');
     await waitForVisible(`agent.workspace.repo.${String(BUGFIX_APP)}`);
     await tap(`agent.workspace.repo.${String(BUGFIX_APP)}`);
     await scrollTo('agent.workspace.branchName');
     const field = byTestId('agent.workspace.branchName');
     const branch = await field.getValue();
     expect(await isVisible('agent.workspace.repoExisting')).toBe(false);
+    await waitForAbsent('agent.workspace.blockedReason');
     await shot('agent-device-repo-new');
     await tap('agent.workspace.confirm');
     await waitForTextIn('agent.workspace.button', 'new folder in', 10_000);
@@ -119,10 +126,76 @@ describe('a GitHub repository on one of your desktops, started from another devi
     expect(git(clone, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(branch);
   });
 
-  it('asks the second time, and works in the copy that is there, as it is', async function () {
-    this.timeout(3 * 60_000);
+  /** The clone the first start made, its worktrees folder, and what is in it. */
+  function theClone() {
     const [folder] = readdirSync(loxaic);
     const clone = path.join(loxaic, folder);
+    const worktrees = path.join(clone, '.loxaic', 'worktrees');
+    return { folder, clone, worktrees, made: () => (existsSync(worktrees) ? readdirSync(worktrees).sort() : []) };
+  }
+
+  it('makes a worktree of the copy that is there, on its own branch, without asking', async function () {
+    this.timeout(3 * 60_000);
+    const { folder, clone, worktrees, made } = theClone();
+    const branchBefore = git(clone, 'rev-parse', '--abbrev-ref', 'HEAD');
+    const statusBefore = git(clone, 'status', '--porcelain');
+
+    await startNewAgentRun();
+    await chooseRepoOn(desktop);
+    await waitForVisible('agent.workspace.repoExisting');
+    const worktreeRow = `agent.workspace.repoWorktree.${encodeURIComponent(toWirePath(clone))}`;
+    await waitForVisible(worktreeRow);
+    expect(await isSelected(worktreeRow)).toBe(true);
+    await scrollTo('agent.workspace.branchName');
+    const branch = await byTestId('agent.workspace.branchName').getValue();
+    expect(await byTestId('agent.workspace.confirm').isEnabled()).toBe(true);
+    expect(await isVisible('agent.workspace.blockedReason')).toBe(false);
+    await shot('agent-device-repo-worktree');
+
+    // No branch name: disabled, and saying why.
+    await typeInto('agent.workspace.branchName', '');
+    await waitForFreshText('agent.workspace.blockedReason', 'Name the new branch to work on.');
+    expect(await byTestId('agent.workspace.confirm').isEnabled()).toBe(false);
+    await shot('agent-device-repo-blocked');
+    await typeInto('agent.workspace.branchName', branch);
+    await waitForAbsent('agent.workspace.blockedReason');
+    await tap('agent.workspace.confirm');
+    await waitForTextIn('agent.workspace.button', `new worktree of ${folder}`, 10_000);
+
+    await writeNotes(creds);
+    expect(readdirSync(loxaic)).toEqual([folder]);
+    expect(made()).toHaveLength(1);
+    const worktree = path.join(worktrees, made()[0]);
+    expect(existsSync(path.join(worktree, 'src', 'math.js'))).toBe(true);
+    expect(existsSync(path.join(worktree, 'notes.txt'))).toBe(true);
+    expect(git(worktree, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(branch);
+    // The clone itself: same branch, same changes, its worktrees out of its status.
+    expect(git(clone, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(branchBefore);
+    expect(git(clone, 'status', '--porcelain')).toBe(statusBefore);
+  });
+
+  it('makes another worktree beside it for the next chat on that repository', async function () {
+    this.timeout(3 * 60_000);
+    const { clone, worktrees, made } = theClone();
+    const [first] = made();
+    await startNewAgentRun();
+    await chooseRepoOn(desktop);
+    await waitForVisible(`agent.workspace.repoWorktree.${encodeURIComponent(toWirePath(clone))}`);
+    await scrollTo('agent.workspace.branchName');
+    const branch = await byTestId('agent.workspace.branchName').getValue();
+    await tap('agent.workspace.confirm');
+
+    await writeNotes(creds);
+    expect(made()).toHaveLength(2);
+    const second = made().find((w) => w !== first) ?? '';
+    expect(existsSync(path.join(worktrees, second, 'notes.txt'))).toBe(true);
+    expect(git(path.join(worktrees, second), 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(branch);
+  });
+
+  it('works in the copy that is there, as it is, when asked to', async function () {
+    this.timeout(3 * 60_000);
+    const { folder, clone, made } = theClone();
+    const worktreesBefore = made();
     const branchBefore = git(clone, 'rev-parse', '--abbrev-ref', 'HEAD');
     // The person's own change stays as it is, and no notes.txt for the run to write.
     renameSync(path.join(clone, 'notes.txt'), path.join(clone, 'notes-before.txt'));
@@ -130,15 +203,16 @@ describe('a GitHub repository on one of your desktops, started from another devi
     await startNewAgentRun();
     await chooseRepoOn(desktop);
     await waitForVisible('agent.workspace.repoExisting');
-    await waitForFreshText(`agent.workspace.repoExisting.detail.${encodeURIComponent(toWirePath(clone))}`, `${folder} · on ${branchBefore}`);
-    await shot('agent-device-repo-existing');
-    // An existing copy is used on whatever branch it is on: no branch to name.
-    expect(await isVisible('agent.workspace.branchName')).toBe(false);
+    await waitForFreshText(`agent.workspace.repoExisting.detail.${encodeURIComponent(toWirePath(clone))}`, `On ${branchBefore}`);
     await tap(`agent.workspace.repoExisting.${encodeURIComponent(toWirePath(clone))}`);
+    // An existing copy is used on whatever branch it is on: no branch to name.
+    await waitForAbsent('agent.workspace.branchName');
+    await shot('agent-device-repo-existing');
     await tap('agent.workspace.confirm');
 
     await writeNotes(creds);
     expect(readdirSync(loxaic)).toEqual([folder]);
+    expect(made()).toEqual(worktreesBefore);
     expect(existsSync(path.join(clone, 'notes.txt'))).toBe(true);
     expect(git(clone, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(branchBefore);
   });

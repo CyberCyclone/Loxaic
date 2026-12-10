@@ -167,7 +167,7 @@ async function localGithub(
     const gh = await checkedBranches(input.repo, input, ctx);
     return { repo: gh.repo, cloneUrl: gh.cloneUrl, baseBranch: gh.baseBranch, branch: gh.branch };
   }
-  const repo = await cloneOnMachineAt(folder.path, input.repo, executor);
+  const repo = await machineCloneOf(folder.path, input.repo, executor);
   if (input.worktree === true) {
     const gh = await checkedBranches(input.repo, input, ctx);
     return { repo, cloneUrl: `https://github.com/${repo}.git`, baseBranch: gh.baseBranch, branch: gh.branch, worktreeOf: folder.path };
@@ -187,7 +187,7 @@ async function checkedBranches(repo: string, input: Record<string, unknown>, ctx
 
 /** The repository the clone at `path` is, as the machine itself says, asked
  * now: a client claiming the folder is a clone is not enough. */
-async function cloneOnMachineAt(path: string, repo: string, executor: ExecutorInfo): Promise<string> {
+async function machineCloneOf(path: string, repo: string, executor: ExecutorInfo): Promise<string> {
   let repos;
   try {
     repos = await listLocalRepos(executor.executorId);
