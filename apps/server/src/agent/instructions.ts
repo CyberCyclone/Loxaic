@@ -707,13 +707,13 @@ async function lookupRoot(
   | undefined
   | typeof NOT_YET
 > {
-  // A repository cloned into a new folder on the user's machine: until its
-  // sandbox has made the folder and cloned, read it as a server-side GitHub
+  // A repository cloned into a new folder on the user's machine, or a new
+  // worktree of a clone there: until its sandbox has made it, read it as a server-side GitHub
   // workspace is read, from GitHub at its base branch.
   const fromGithub =
     workspace.kind === "github"
       ? { repo: workspace.repo, baseBranch: workspace.baseBranch }
-      : workspace.newFolder && workspace.github && !workspace.github.reused && workspace.github.baseBranch
+      : madeByItsSandbox(workspace) && workspace.github && !workspace.github.reused && workspace.github.baseBranch
         ? (await hasHadSandbox(convId))
           ? null
           : { repo: workspace.github.repo, baseBranch: workspace.github.baseBranch }
@@ -757,14 +757,21 @@ async function lookupRoot(
   return exec ? readRootWith(exec) : NOT_YET;
 }
 
+/** A local workspace whose folder its first sandbox makes: a new folder, or a
+ * worktree of a clone. Nothing can be read there before that. */
+export function madeByItsSandbox(workspace: Extract<Workspace, { kind: "local" }>): boolean {
+  return workspace.newFolder === true || workspace.github?.worktreeOf !== undefined;
+}
+
 /**
  * Where a workspace's instructions files are read: an exec whose directory is
  * the workspace root, or null when there is nowhere to read them without
  * starting something.
  *
  * - **A direct local folder**: on the user's machine, through the executor,
- *   with the folder itself as the ref. A `newFolder` one only once it has
- *   had a sandbox: the folder does not exist before the first one makes it. The executor accepts any approved
+ *   with the folder itself as the ref. A new folder or a worktree
+ *   (`madeByItsSandbox`) only once it has had a sandbox: the folder does not
+ *   exist before the first one makes it. The executor accepts any approved
  *   directory as one and re-checks it by realpath, so no sandbox needs to
  *   exist yet. A direct workspace already runs the agent's commands as the
  *   user, so this reaches nothing it could not.
@@ -785,7 +792,7 @@ export async function workspaceExec(
   signal?: AbortSignal,
 ): Promise<Exec | null> {
   if (workspace.kind === "local" && workspace.isolation !== "container") {
-    if (workspace.newFolder && !(await hasHadSandbox(convId))) return null;
+    if (madeByItsSandbox(workspace) && !(await hasHadSandbox(convId))) return null;
     return executorExec(workspace, signal);
   }
   const handle = await attachActiveSandbox(convId);

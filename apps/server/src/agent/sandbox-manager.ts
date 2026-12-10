@@ -600,6 +600,7 @@ async function createConfigFor(
                 url: workspace.github.cloneUrl,
                 baseBranch: workspace.github.baseBranch,
                 branch: workspace.github.branch,
+                ...(workspace.github.worktreeOf ? { worktreeOf: workspace.github.worktreeOf } : {}),
               },
             }
           : {}),

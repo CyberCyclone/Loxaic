@@ -2,8 +2,9 @@ import type { DeviceRepo } from '@loxaic/api-client';
 import type { WorkspaceChoice } from './types';
 
 /** Where a GitHub repository on one of the person's machines goes: a new
- * clone in a new folder, or the folder of a clone already there. */
-export type RepoTarget = 'new' | { existing: string };
+ * clone in a new folder, a new git worktree of a clone already there, or the
+ * folder of a clone already there, used as it is. */
+export type RepoTarget = 'new' | { worktree: string } | { existing: string };
 
 /** The clones in that machine's Loxaic folder that are this repository
  * (GitHub ignores case). Clones of anything else are never offered. */
@@ -12,15 +13,24 @@ export function copiesOf(list: DeviceRepo[], repo: string): DeviceRepo[] {
   return list.filter((c) => c.repo?.toLowerCase() === want);
 }
 
-/** What to ask once the machine has answered: nothing when there is no copy
- * (a new clone, without asking), or the choice between the copies and a new one. */
-export function initialTarget(copies: DeviceRepo[]): RepoTarget | null {
-  return copies.length === 0 ? 'new' : null;
+/** Preselected once the machine has answered: a new clone when there is no
+ * copy, otherwise a new worktree of the first, so every conversation on that
+ * repository gets its own branch and folder without being asked. */
+export function initialTarget(copies: DeviceRepo[]): RepoTarget {
+  const first = copies.at(0);
+  return first ? { worktree: first.path } : 'new';
+}
+
+/** Whether the target takes the base branch and the new branch's name. */
+export function makesBranch(target: RepoTarget | null): boolean {
+  return target === 'new' || (target !== null && 'worktree' in target);
 }
 
 /** The workspace for that choice. A new clone names only the Loxaic folder:
  * the server names the new folder inside it, and checks the repository and
- * branches. An existing copy is used as it is, on whatever branch it is on. */
+ * branches. A worktree names the clone it is made from: the server names its
+ * folder inside that clone. An existing copy is used as it is, on whatever
+ * branch it is on. */
 export function deviceRepoWorkspace(args: {
   executor: { id: string; name: string; defaultRoot: string | null };
   isolation: 'direct' | 'container';
@@ -31,10 +41,63 @@ export function deviceRepoWorkspace(args: {
 }): Extract<WorkspaceChoice, { kind: 'local' }> | null {
   const { executor, isolation, repo, target } = args;
   const base = { kind: 'local' as const, executorId: executor.id, executorName: executor.name, isolation };
+  if (target !== 'new' && 'existing' in target) {
+    return { ...base, path: target.existing, github: { repo, reused: true } };
+  }
+  const branch = args.branch.trim();
+  if (args.baseBranch === '' || branch === '') return null;
   if (target === 'new') {
-    const branch = args.branch.trim();
-    if (!executor.defaultRoot || args.baseBranch === '' || branch === '') return null;
+    if (!executor.defaultRoot) return null;
     return { ...base, path: executor.defaultRoot, newFolder: true, github: { repo, baseBranch: args.baseBranch, branch } };
   }
-  return { ...base, path: target.existing, github: { repo, reused: true } };
+  return { ...base, path: target.worktree, github: { repo, baseBranch: args.baseBranch, branch, worktree: true } };
+}
+
+/** What "Use this workspace" waits on, as the chooser knows it. */
+export interface ChooserState {
+  where: 'remote' | 'local';
+  /** Remote: what the workspace starts as, and whether the image list allows confirming. */
+  source: 'scratch' | 'github';
+  imagesReady: boolean;
+  /** Local: the machine chosen, if any. */
+  machine: { name: string; defaultRoot: string | null } | null;
+  /** That machine can't run commands directly (Windows without Git Bash) and Direct is chosen. */
+  noShellDirect: boolean;
+  /** Local: a GitHub repository rather than a folder. */
+  deviceRepo: boolean;
+  folderChosen: boolean;
+  /** The repository chosen, if any (`owner/name`). */
+  repo: string | null;
+  /** Local repository: null while the machine is still being asked. */
+  target: RepoTarget | null;
+  baseBranch: string;
+  branch: string;
+}
+
+/**
+ * Why "Use this workspace" cannot be pressed yet, in a sentence for under it;
+ * null when it can. The button is enabled exactly when this is null, so it is
+ * never disabled without something on screen saying why.
+ */
+export function confirmBlockedReason(s: ChooserState): string | null {
+  if (s.where === 'remote') {
+    if (!s.imagesReady) return 'Checking which images you can use…';
+    if (s.source === 'scratch') return null;
+    if (s.repo === null) return 'Choose a repository.';
+    return branchReason(s);
+  }
+  if (s.machine === null) return 'Choose a machine.';
+  if (s.noShellDirect) return `${s.machine.name} can't run commands directly yet: install Git for Windows there, or choose Container.`;
+  if (!s.deviceRepo) return s.folderChosen ? null : 'Choose a folder.';
+  if (s.repo === null) return 'Choose a repository.';
+  if (s.target === null) return `Checking whether ${s.repo} is already on ${s.machine.name}…`;
+  if (!makesBranch(s.target)) return null;
+  if (s.target === 'new' && !s.machine.defaultRoot) return `${s.machine.name} has no Loxaic folder to clone into.`;
+  return branchReason(s);
+}
+
+function branchReason(s: ChooserState): string | null {
+  if (s.baseBranch === '') return 'Choose a branch to start from.';
+  if (s.branch.trim() === '') return 'Name the new branch to work on.';
+  return null;
 }

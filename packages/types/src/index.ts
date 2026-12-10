@@ -83,18 +83,23 @@ export type Workspace =
        * folder, made when the sandbox is created. */
       newFolder?: true;
       /** A GitHub repository in that folder: cloned into the new folder when
-       * the sandbox is created, or a clone already there (`reused`), used as
-       * it is. Either way through the machine's own git login. */
+       * the sandbox is created, a git worktree of a clone already there
+       * (`worktreeOf`, made when the sandbox is created), or a clone already
+       * there (`reused`), used as it is. Always through the machine's own git
+       * login. */
       github?: LocalGithub;
     };
 
 export interface LocalGithub {
   repo: string;
-  /** What is cloned, or the reused clone's own origin. */
+  /** What is cloned or fetched: always `https://github.com/<repo>.git`. */
   cloneUrl: string;
-  /** For a new clone: the branch it starts from, and the agent's own. */
+  /** For a new clone or a worktree: the branch it starts from, and the agent's own. */
   baseBranch?: string;
   branch?: string;
+  /** A worktree: the folder of the clone it is made from. `path` is the
+   * worktree's own folder, inside that clone's `.loxaic/worktrees`. */
+  worktreeOf?: string;
   reused?: true;
 }
 
