@@ -29,6 +29,7 @@ import {
   tap,
   tapMenuItem,
   waitForAbsent,
+  waitForExactText,
   waitForFreshText,
   waitForTextIn,
   waitForVisible,
@@ -216,10 +217,10 @@ describe('the folders Loxaic makes on one of your desktops', () => {
     await waitForVisible('storage.root', 60_000);
     await waitForFreshText('storage.root', toWirePath(loxaic));
     // Named by what they hold, with the chats that use them.
-    await waitForFreshText(`${entry(clone)}.title`, 'e2e/bugfix-app');
+    await waitForExactText(`${entry(clone)}.title`, 'e2e/bugfix-app');
     await waitForFreshText(`${entry(clone)}.detail`, `${path.basename(clone)} · on ${git(clone, 'rev-parse', '--abbrev-ref', 'HEAD')}`);
     await waitForFreshText(`${entry(clone)}.chat.${runs.clone}`, TOOL_PROMPT);
-    await waitForFreshText(`${entry(paths.kept)}.title`, `Worktree on ${git(paths.kept, 'rev-parse', '--abbrev-ref', 'HEAD')}`);
+    await waitForExactText(`${entry(paths.kept)}.title`, `Worktree on ${git(paths.kept, 'rev-parse', '--abbrev-ref', 'HEAD')}`);
     expect(await isVisible(`${entry(paths.kept)}.chat.${runs.kept}`)).toBe(false);
     await waitForFreshText(`${entry(paths.kept)}.status`, 'Abandoned: no chat on this server uses it.');
     await waitForFreshText(`${entry(paths.kept)}.status`, 'Has changes that are not committed, so a clean-up keeps it.');
