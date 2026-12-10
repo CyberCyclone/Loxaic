@@ -64,7 +64,9 @@ async function tapRow(id: string): Promise<void> {
   if (platform() === 'android' || platform() === 'ios') {
     const { height } = await browser.getWindowSize();
     const { y } = await byTestId(id).getLocation();
-    if (y / height > 0.7) await scrollToMiddle(id);
+    // The footer starts at about 85% of a phone's height; a row above 80% is
+    // clear of it, and the dialog may be unable to scroll it any higher.
+    if (y / height > 0.8) await scrollToMiddle(id);
   }
   await tap(id);
 }
@@ -305,20 +307,36 @@ describe('a GitHub repository on one of your desktops, started from another devi
     await waitForFreshText('agent.workspace.basePicker.note', 'Showing 6 of 31. Type to narrow.');
     expect(await isSelected('agent.workspace.base.main')).toBe(true);
     await shot('agent-device-repo-branch-picker');
-    // A search belongs to one opening: closed by its row, it starts empty.
-    await searchIn('agent.workspace.baseSearch', 'zzz');
-    await waitForFreshText('agent.workspace.basePicker.note', 'No matches.');
-    await tapRow('agent.workspace.basePicker');
-    await waitForAbsent('agent.workspace.baseSearch');
-    await tapRow('agent.workspace.basePicker');
-    await scrollToMiddle('agent.workspace.basePicker.note');
-    await waitForFreshText('agent.workspace.basePicker.note', 'Showing 6 of 31. Type to narrow.');
     await searchIn('agent.workspace.baseSearch', '027');
     await waitForAbsent('agent.workspace.basePicker.note');
     await tapRow('agent.workspace.base.feature/027');
     await waitForFreshText('agent.workspace.basePicker.value', 'feature/027');
     await waitForAbsent('agent.workspace.baseSearch');
     await shot('agent-device-repo-pickers-chosen');
+    await tap('agent.workspace.confirm');
+    await waitForTextIn('agent.workspace.button', 'new folder in', 10_000);
+  });
+
+  it("starts a picker's search afresh each time it opens", async function () {
+    this.timeout(3 * 60_000);
+    await startNewAgentRun();
+    await tap('agent.workspace.button');
+    await waitForVisible('agent.workspace.dialog');
+    await tapRow('agent.workspace.local');
+    await tapRow(`agent.workspace.executor.${desktop.id}`);
+    await tapRow('agent.workspace.deviceRepo');
+    await searchIn('agent.workspace.repoSearch', 'many');
+    await tapRow(`agent.workspace.repo.${String(MANY_BRANCHES)}`);
+    await tapRow('agent.workspace.basePicker');
+    await searchIn('agent.workspace.baseSearch', 'zzz');
+    await waitForFreshText('agent.workspace.basePicker.note', 'No matches.');
+    // Closed by its own row, not by a pick: the search still goes.
+    await tapRow('agent.workspace.basePicker');
+    await waitForAbsent('agent.workspace.baseSearch');
+    await tapRow('agent.workspace.basePicker');
+    await scrollToMiddle('agent.workspace.basePicker.note');
+    await waitForFreshText('agent.workspace.basePicker.note', 'Showing 6 of 31. Type to narrow.');
+    await tapRow('agent.workspace.base.main');
     await tap('agent.workspace.confirm');
     await waitForTextIn('agent.workspace.button', 'new folder in', 10_000);
   });
