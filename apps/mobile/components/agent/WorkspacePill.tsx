@@ -26,6 +26,15 @@ function folderName(dir: string): string {
   return parts[parts.length - 1] ?? dir;
 }
 
+/** A local workspace's folder, as the pill names it. Before the run a new
+ * folder or a worktree has no name yet: the server makes one when it starts.
+ * A worktree is named by its clone and branch, not its generated folder. */
+function localLabel(ws: { path: string; newFolder?: true; github?: { branch?: string; worktree?: true; worktreeOf?: string } }): string {
+  if (ws.github?.worktree) return `new worktree of ${folderName(ws.path)}`;
+  if (ws.github?.worktreeOf) return `${folderName(ws.github.worktreeOf)}${ws.github.branch ? ` · ${ws.github.branch}` : ''}`;
+  return ws.newFolder ? `new folder in ${folderName(ws.path)}` : folderName(ws.path);
+}
+
 /** One line saying what the next (or current) run works in. Tappable only
  * while there is no run yet: a workspace cannot change once a conversation
  * has one, so afterwards this is a label, not a control. */
@@ -37,7 +46,7 @@ export function WorkspacePill({ workspace, editable, unavailable = false, onPres
       : ws.kind === 'local'
         ? // Before the run, a new folder has no name yet: the server makes one
           // in this folder when it starts.
-          `${ws.executorName} · ${'newFolder' in ws && ws.newFolder ? `new folder in ${folderName(ws.path)}` : folderName(ws.path)}`
+          `${ws.executorName} · ${localLabel(ws)}`
         : 'Empty workspace';
   // A custom image (#253) is part of what the run works in.
   const imageLabel = ws.kind !== 'local' && ws.image ? ` · ${ws.image.label}` : '';

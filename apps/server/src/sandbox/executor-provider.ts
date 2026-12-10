@@ -36,6 +36,7 @@ import {
 } from "../executor/protocol.ts";
 import { isDrivePath, toWirePath } from "../executor/paths.ts";
 import { CONTAINER_ROOT, CONTAINER_WORKDIR } from "./container-engine.ts";
+import { GIT_NO_PROMPT, gitSafeArgs } from "./git.ts";
 import type { CreateSandboxConfig, SandboxFiles, SandboxHandle, SandboxProvider, TerminalSession } from "./provider.ts";
 
 export function encodeExecutorRef(executorId: string, ref: string): string {
@@ -259,6 +260,64 @@ async function startBranch(handle: SandboxHandle, clone: { repo: string; branch:
   }
 }
 
+/**
+ * Makes `worktree` a git worktree of the clone `cloneHandle` is on, on a new
+ * branch from the remote's base branch, through that machine's own git login.
+ * Skipped when it already is one (a sandbox recreated after a reap). Every git
+ * command here runs with hooks and fsmonitor off: `worktree add` would run the
+ * clone's own `post-checkout`.
+ */
+async function worktreeOnMachine(
+  cloneHandle: SandboxHandle,
+  clone: { repo: string; baseBranch: string; branch: string },
+  worktree: string,
+  machine: string,
+): Promise<void> {
+  const git = (args: string[], timeoutMs = 30_000) =>
+    cloneHandle.exec(["git", ...gitSafeArgs(), ...args], { workdir: cloneHandle.workdir, timeoutMs, env: GIT_NO_PROMPT });
+  // Its own work tree's top (an empty prefix) with a commit: already made.
+  const already = await git(["-C", worktree, "rev-parse", "--show-prefix"]);
+  if (already.exitCode === 0 && already.stdout.trim() === "" && (await git(["-C", worktree, "rev-parse", "--verify", "-q", "HEAD"])).exitCode === 0) {
+    return;
+  }
+  // A worktree folder the person deleted is still registered, and blocks
+  // making one at that path again.
+  await git(["worktree", "prune"]);
+  const base = `refs/remotes/origin/${clone.baseBranch}`;
+  // An explicit refspec: a clone made with --single-branch of another branch
+  // would not otherwise update this one.
+  const fetched = await git(["fetch", "origin", `+refs/heads/${clone.baseBranch}:${base}`], CLONE_TIMEOUT_MS);
+  // Not fetched (offline, signed out): the copy of the base branch already
+  // there will do, as long as there is one.
+  if (fetched.exitCode !== 0 && (await git(["rev-parse", "--verify", "-q", base])).exitCode !== 0) {
+    const why = lastLines(fetched);
+    throw new Error(
+      `Could not fetch ${clone.baseBranch} of ${clone.repo} on ${machine}${why ? `: ${why}` : ""}. ` +
+        `Sign in to GitHub on ${machine} (\`gh auth login\`, or Git Credential Manager), then try again.`,
+    );
+  }
+  // The branch is already there when its worktree's folder was deleted: the
+  // agent's commits on it are kept, and it is checked out again. Otherwise a
+  // new one, with --no-track: a bare `git push` must never land on the base.
+  const hasBranch = (await git(["rev-parse", "--verify", "-q", `refs/heads/${clone.branch}`])).exitCode === 0;
+  const added = await git(
+    hasBranch ? ["worktree", "add", worktree, clone.branch] : ["worktree", "add", "--no-track", "-b", clone.branch, worktree, base],
+  );
+  if (added.exitCode !== 0) {
+    const why = lastLines(added);
+    throw new Error(`Could not make a worktree of ${clone.repo} on ${machine}${why ? `: ${why}` : ""}`);
+  }
+  // Keeps the worktrees out of the clone's own `git status`; theirs if they
+  // already wrote one.
+  const ignore = ".loxaic/.gitignore";
+  const present = await cloneHandle.readFile(ignore).then(() => true, () => false);
+  if (!present) await cloneHandle.writeFile(ignore, "*\n");
+}
+
+function lastLines(r: { stdout: string; stderr: string }): string {
+  return (r.stderr || r.stdout).trim().split("\n").slice(-3).join(" ");
+}
+
 let provider: SandboxProvider | null = null;
 
 export function getExecutorProvider(): SandboxProvider {
@@ -283,6 +342,15 @@ export function getExecutorProvider(): SandboxProvider {
       // someone else.
       if (executor.userId !== local.ownerId) {
         throw new Error("This workspace's machine is registered to a different user");
+      }
+      // A worktree: made from a handle on its clone, then used through one
+      // of its own. The executor judges both folders by its own roots.
+      if (local.clone?.worktreeOf) {
+        if (local.isolation !== "direct") throw new Error("A worktree on a machine runs directly there, with its own GitHub login");
+        const cloneRef = await callExecutor<CreateResult>(local.executorId, "create", { path: local.clone.worktreeOf, isolation: "direct" });
+        await worktreeOnMachine(makeHandle(local.executorId, cloneRef.ref), local.clone, local.path, executor.name);
+        const { ref } = await callExecutor<CreateResult>(local.executorId, "create", { path: local.path, isolation: "direct" });
+        return makeHandle(local.executorId, ref);
       }
       const { ref } = await callExecutor<CreateResult>(
         local.executorId,

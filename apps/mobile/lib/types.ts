@@ -54,9 +54,11 @@ export type WorkspaceChoice =
       path: string;
       isolation: 'direct' | 'container';
       newFolder?: true;
-      /** A GitHub repository there: cloned into the new folder, or the clone
-       * already at `path` (`reused`), used as it is. */
-      github?: { repo: string; baseBranch?: string; branch?: string; reused?: true };
+      /** A GitHub repository there: cloned into the new folder, a new git
+       * worktree of the clone at `path` (`worktree`; the server names its
+       * folder inside that clone), or the clone already at `path` (`reused`),
+       * used as it is. */
+      github?: { repo: string; baseBranch?: string; branch?: string; worktree?: true; reused?: true };
     }
 
 export interface MessageUsage {

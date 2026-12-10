@@ -134,6 +134,12 @@ function localFolder(
   return { path, newFolder: false };
 }
 
+/** Where a worktree of the clone at `clone` goes: inside it, in a folder the
+ * server names (`newFolderName`), never the client. */
+export function worktreePath(clone: string, name = newFolderName()): string {
+  return `${clone.replace(/[\\/]+$/, "")}/.loxaic/worktrees/${name}`;
+}
+
 /**
  * A GitHub repository in a local workspace's folder.
  *
@@ -141,6 +147,10 @@ function localFolder(
  *   exactly as a server-side GitHub workspace is (the repository, its base
  *   branch, the token's read access), so a mistake is a 400 now rather than a
  *   failed first tool call.
+ * - A worktree (`worktree`) of a clone already there: the clone is checked as
+ *   for `reused`, the branches as for a new clone. The worktree is made, on
+ *   its own new branch, when the sandbox is created, so every conversation on
+ *   that repository gets its own checkout of the one clone.
  * - In a folder that is already there (`reused`): only if the machine itself
  *   says that folder is a clone of that repository, asked now; a client
  *   claiming so is not enough. Used as it is: no checkout, no reset.
@@ -154,10 +164,30 @@ async function localGithub(
   const input = (raw ?? {}) as Record<string, unknown>;
   if (typeof input.repo !== "string" || !isRepoSlug(input.repo)) throw new WorkspaceError("workspace.github.repo must be owner/name");
   if (folder.newFolder) {
-    const gh = await parseWorkspaceInput({ kind: "github", repo: input.repo, baseBranch: input.baseBranch, branch: input.branch }, ctx);
-    if (gh.kind !== "github") throw new WorkspaceError("workspace.github could not be checked");
+    const gh = await checkedBranches(input.repo, input, ctx);
     return { repo: gh.repo, cloneUrl: gh.cloneUrl, baseBranch: gh.baseBranch, branch: gh.branch };
   }
+  const repo = await cloneOnMachineAt(folder.path, input.repo, executor);
+  if (input.worktree === true) {
+    const gh = await checkedBranches(input.repo, input, ctx);
+    return { repo, cloneUrl: `https://github.com/${repo}.git`, baseBranch: gh.baseBranch, branch: gh.branch, worktreeOf: folder.path };
+  }
+  // The canonical address, not the clone's own origin: that is stored and
+  // broadcast with the conversation, and an origin can carry a token.
+  return { repo, cloneUrl: `https://github.com/${repo}.git`, reused: true };
+}
+
+/** The repository and branches, checked with GitHub as a server-side
+ * GitHub workspace's are. */
+async function checkedBranches(repo: string, input: Record<string, unknown>, ctx: { userId: string; sessionId?: string }) {
+  const gh = await parseWorkspaceInput({ kind: "github", repo, baseBranch: input.baseBranch, branch: input.branch }, ctx);
+  if (gh.kind !== "github") throw new WorkspaceError("workspace.github could not be checked");
+  return gh;
+}
+
+/** The repository the clone at `path` is, as the machine itself says, asked
+ * now: a client claiming the folder is a clone is not enough. */
+async function cloneOnMachineAt(path: string, repo: string, executor: ExecutorInfo): Promise<string> {
   let repos;
   try {
     repos = await listLocalRepos(executor.executorId);
@@ -165,13 +195,11 @@ async function localGithub(
     // Asked and not answered: not the same as "no such clone".
     throw new WorkspaceError(`Couldn't ask ${executor.name} which clones are in its Loxaic folder — try again.`);
   }
-  const match = repos?.find((r) => samePath(r.path, folder.path) && r.repo !== null && sameRepo(r.repo, input.repo as string));
+  const match = repos?.find((r) => samePath(r.path, path) && r.repo !== null && sameRepo(r.repo, repo));
   if (!match?.repo) {
-    throw new WorkspaceError(`That folder is not a clone of ${input.repo} in that machine's Loxaic folder`);
+    throw new WorkspaceError(`That folder is not a clone of ${repo} in that machine's Loxaic folder`);
   }
-  // The canonical address, not the clone's own origin: that is stored and
-  // broadcast with the conversation, and an origin can carry a token.
-  return { repo: match.repo, cloneUrl: `https://github.com/${match.repo}.git`, reused: true };
+  return match.repo;
 }
 
 function samePath(a: string, b: string): boolean {
@@ -323,7 +351,7 @@ export async function parseWorkspaceInput(raw: unknown, ctx: { userId: string; s
       kind: "local",
       executorId: input.executorId,
       executorName: executor.name,
-      path: folder.path,
+      path: github?.worktreeOf ? worktreePath(github.worktreeOf) : folder.path,
       isolation,
       ...(folder.newFolder ? { newFolder: true as const } : {}),
       ...(github ? { github } : {}),
@@ -486,12 +514,24 @@ export function describeWorkspace(workspace: Workspace, mode: SandboxMode): stri
           : `directly on the user's own machine (${workspace.executorName}), in their directory ` +
             `${workspace.path}, with no sandbox. Every change you make is immediate and real.`;
       if (!workspace.github) return where;
-      const { repo, reused, branch, baseBranch } = workspace.github;
-      return reused
-        ? `${where} It is the user's own existing clone of ${repo}, on whatever branch they left it, possibly with ` +
-            "uncommitted changes of theirs: leave those alone unless asked. git uses that machine's own GitHub login."
-        : `${where} It is a fresh clone of ${repo}, on a new branch ${branch ?? ""} made from ${baseBranch ?? "its default branch"}. ` +
-            "git uses that machine's own GitHub login.";
+      const { repo, reused, branch, baseBranch, worktreeOf } = workspace.github;
+      if (reused) {
+        return (
+          `${where} It is the user's own existing clone of ${repo}, on whatever branch they left it, possibly with ` +
+          "uncommitted changes of theirs: leave those alone unless asked. git uses that machine's own GitHub login."
+        );
+      }
+      if (worktreeOf) {
+        return (
+          `${where} It is a git worktree of the user's own clone of ${repo} at ${worktreeOf}, on a new branch ${branch ?? ""} ` +
+          `made from origin/${baseBranch ?? "its default branch"}. That clone and its other worktrees are theirs: leave them ` +
+          "alone unless asked. git uses that machine's own GitHub login."
+        );
+      }
+      return (
+        `${where} It is a fresh clone of ${repo}, on a new branch ${branch ?? ""} made from ${baseBranch ?? "its default branch"}. ` +
+        "git uses that machine's own GitHub login."
+      );
     }
   }
 }

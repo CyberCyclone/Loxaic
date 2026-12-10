@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShell } from '@/components/shell/AppShell';
 import { getExecutorRepos, type DeviceRepo } from '@loxaic/api-client';
-import { copiesOf, deviceRepoWorkspace, initialTarget, type RepoTarget } from '@/lib/deviceRepo';
+import { confirmBlockedReason, copiesOf, deviceRepoWorkspace, initialTarget, makesBranch, type RepoTarget } from '@/lib/deviceRepo';
 import { Check, Server, Laptop, Monitor, FolderGit2, FolderOpen, FolderPlus, ShieldOff, Container, Layers, X } from 'lucide-react-native';
 import {
   Modal,
@@ -102,7 +102,7 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
   // A new folder made in the machine's Loxaic folder (named by the server).
   const [newFolder, setNewFolder] = useState(value.kind === 'local' && value.newFolder === true);
   // A GitHub repository on that machine, and where it goes: 'new' for a new
-  // clone, or the folder of a clone already there.
+  // clone, a new worktree of a clone already there, or that clone as it is.
   const [deviceRepo, setDeviceRepo] = useState(value.kind === 'local' && value.github !== undefined);
   const [copies, setCopies] = useState<DeviceRepo[] | null>(null);
   const [repoTarget, setRepoTarget] = useState<RepoTarget | null>(null);
@@ -374,12 +374,22 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
           branch: branchName,
         })
       : null;
-  const canConfirm =
-    where === 'local'
-      ? selectedExecutor !== null &&
-        !(noShell && isolation === 'direct') &&
-        (deviceRepo ? deviceRepoChoice !== null : localPath !== null)
-      : images.ready && (source === 'scratch' || (repo !== null && baseBranch !== '' && branchName.trim() !== ''));
+  // Enabled exactly when nothing is missing, and what is missing is said
+  // under the button.
+  const blockedReason = confirmBlockedReason({
+    where,
+    source,
+    imagesReady: images.ready,
+    machine: selectedExecutor ? { name: selectedExecutor.name, defaultRoot: selectedExecutor.defaultRoot ?? null } : null,
+    noShellDirect: noShell && isolation === 'direct',
+    deviceRepo,
+    folderChosen: localPath !== null,
+    repo: repo?.full_name ?? null,
+    target: repoTarget,
+    baseBranch,
+    branch: branchName,
+  });
+  const canConfirm = blockedReason === null;
 
   const confirm = () => {
     if (where === 'local') {
@@ -731,25 +741,39 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
                       {`${repo.full_name} is already on ${selectedExecutor?.name ?? 'that machine'}.`}
                     </Text>
                     {copies.map((c) => (
-                      <Pressable
-                        key={c.path}
-                        testID={`agent.workspace.repoExisting.${encodeURIComponent(c.path)}`}
-                        aria-selected={isExisting(repoTarget, c.path)}
-                        onPress={() => { setRepoTarget({ existing: c.path }); }}
-                        className={`rounded-md border px-3 py-2 ${isExisting(repoTarget, c.path) ? 'border-primary bg-primary/10' : 'border-border bg-card'}`}
-                      >
-                        <Text size="sm" className="text-foreground">
-                          Work in the existing folder
-                        </Text>
-                        <Text
-                          testID={`agent.workspace.repoExisting.detail.${encodeURIComponent(c.path)}`}
-                          size="xs"
-                          className="text-muted-foreground"
-                          numberOfLines={1}
+                      <VStack key={c.path} space="xs">
+                        <Pressable
+                          testID={`agent.workspace.repoWorktree.${encodeURIComponent(c.path)}`}
+                          aria-selected={isTarget(repoTarget, 'worktree', c.path)}
+                          onPress={() => { setRepoTarget({ worktree: c.path }); }}
+                          className={`rounded-md border px-3 py-2 ${isTarget(repoTarget, 'worktree', c.path) ? 'border-primary bg-primary/10' : 'border-border bg-card'}`}
                         >
-                          {`${folderLabel(c.path)}${c.branch ? ` · on ${c.branch}` : ''}`}
-                        </Text>
-                      </Pressable>
+                          <Text size="sm" className="text-foreground">
+                            {`New worktree of ${folderLabel(c.path)}`}
+                          </Text>
+                          <Text size="xs" className="text-muted-foreground" numberOfLines={1}>
+                            {`Its own branch and folder, in ${folderLabel(c.path)}/.loxaic/worktrees.`}
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          testID={`agent.workspace.repoExisting.${encodeURIComponent(c.path)}`}
+                          aria-selected={isTarget(repoTarget, 'existing', c.path)}
+                          onPress={() => { setRepoTarget({ existing: c.path }); }}
+                          className={`rounded-md border px-3 py-2 ${isTarget(repoTarget, 'existing', c.path) ? 'border-primary bg-primary/10' : 'border-border bg-card'}`}
+                        >
+                          <Text size="sm" className="text-foreground">
+                            {`Work in ${folderLabel(c.path)} as it is`}
+                          </Text>
+                          <Text
+                            testID={`agent.workspace.repoExisting.detail.${encodeURIComponent(c.path)}`}
+                            size="xs"
+                            className="text-muted-foreground"
+                            numberOfLines={1}
+                          >
+                            {c.branch ? `On ${c.branch}, with whatever changes are there.` : 'With whatever changes are there.'}
+                          </Text>
+                        </Pressable>
+                      </VStack>
                     ))}
                     <Pressable
                       testID="agent.workspace.repoNew"
@@ -767,7 +791,7 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
                   </VStack>
                 )}
 
-                {repo && (where === 'remote' || repoTarget === 'new') && (
+                {repo && (where === 'remote' || makesBranch(repoTarget)) && (
                   <VStack space="sm">
                     <Text size="xs" className="text-muted-foreground">
                       Start from branch
@@ -841,7 +865,12 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
           </VStack>
         </ModalBody>
         <ModalFooter className="border-t border-border">
-          <Button testID="agent.workspace.confirm" onPress={confirm} isDisabled={!canConfirm}>
+          {blockedReason !== null && (
+            <Text testID="agent.workspace.blockedReason" size="xs" className="min-w-0 flex-1 text-muted-foreground">
+              {blockedReason}
+            </Text>
+          )}
+          <Button testID="agent.workspace.confirm" className="shrink-0" onPress={confirm} isDisabled={!canConfirm}>
             <ButtonText>Use this workspace</ButtonText>
           </Button>
         </ModalFooter>
@@ -892,8 +921,9 @@ function OptionRow({
   );
 }
 
-function isExisting(target: RepoTarget | null, path: string): boolean {
-  return target !== null && target !== 'new' && target.existing === path;
+function isTarget(target: RepoTarget | null, kind: 'worktree' | 'existing', path: string): boolean {
+  if (target === null || target === 'new') return false;
+  return kind === 'worktree' ? 'worktree' in target && target.worktree === path : 'existing' in target && target.existing === path;
 }
 
 /** The last part of a folder's path, either separator. */

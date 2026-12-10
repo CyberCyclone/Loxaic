@@ -707,13 +707,13 @@ async function lookupRoot(
   | undefined
   | typeof NOT_YET
 > {
-  // A repository cloned into a new folder on the user's machine: until its
-  // sandbox has made the folder and cloned, read it as a server-side GitHub
+  // A repository cloned into a new folder on the user's machine, or a new
+  // worktree of a clone there: until its sandbox has made it, read it as a server-side GitHub
   // workspace is read, from GitHub at its base branch.
   const fromGithub =
     workspace.kind === "github"
       ? { repo: workspace.repo, baseBranch: workspace.baseBranch }
-      : workspace.newFolder && workspace.github && !workspace.github.reused && workspace.github.baseBranch
+      : (workspace.newFolder || workspace.github?.worktreeOf) && workspace.github && !workspace.github.reused && workspace.github.baseBranch
         ? (await hasHadSandbox(convId))
           ? null
           : { repo: workspace.github.repo, baseBranch: workspace.github.baseBranch }

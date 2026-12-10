@@ -317,6 +317,133 @@ describe("a GitHub repository cloned on the machine", () => {
   });
 });
 
+describe("a worktree of a clone already on the machine", () => {
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "init.defaultBranch=main", ...args], { cwd, stdio: "pipe", encoding: "utf8" }).trim();
+
+  /** The Loxaic folder holding a clone of a bare "GitHub" repository, with a
+   * commit pushed after it was cloned and a post-checkout hook that must not run. */
+  function setUp(): { loxaic: string; clone: string; bare: string; seed: string } {
+    const seed = path.join(root, "seed");
+    mkdirSync(seed);
+    git(seed, "init");
+    writeFileSync(path.join(seed, "README.md"), "hello\n");
+    git(seed, "add", ".");
+    git(seed, "commit", "-m", "first");
+    const bare = path.join(root, "origin.git");
+    git(root, "clone", "--bare", seed, bare);
+    const loxaic = path.join(root, "Loxaic");
+    mkdirSync(loxaic);
+    const clone = path.join(loxaic, "real");
+    git(loxaic, "clone", "--", bare, clone);
+    writeFileSync(path.join(clone, ".git", "hooks", "post-checkout"), `#!/bin/sh\necho ran > "${path.join(root, "hook-ran")}"\n`, { mode: 0o755 });
+    writeFileSync(path.join(seed, "README.md"), "newer\n");
+    git(seed, "commit", "-am", "second");
+    git(seed, "push", bare, "main");
+    return { loxaic, clone, bare, seed };
+  }
+
+  async function worktreeConversation(executorId: string, clone: string, wt: string): Promise<string> {
+    const [row] = await db
+      .insert(conversations)
+      .values({
+        ownerId,
+        title: "local worktree",
+        kind: "agent",
+        workspace: {
+          kind: "local",
+          executorId,
+          executorName: "Casey's laptop",
+          path: wt,
+          isolation: "direct",
+          github: { repo: "octo/real", cloneUrl: "https://github.com/octo/real.git", baseBranch: "main", branch: "loxaic/test", worktreeOf: clone },
+        },
+      })
+      .returning();
+    return row.id;
+  }
+
+  /** Registers an in-process executor, counting the `git worktree add`s it runs. */
+  function counting(executorId: string, roots: string[]): string[] {
+    const adds: string[] = [];
+    const inner = inProcessExecutor(executorId, ownerId, () => roots);
+    unregister = registerExecutor({
+      ...inner,
+      send(message) {
+        if (message.type === "call" && message.method === "exec") {
+          const command = (message.params as { command: string[] }).command;
+          if (command.includes("worktree") && command.includes("add")) adds.push(command.join(" "));
+        }
+        inner.send(message);
+      },
+    });
+    return adds;
+  }
+
+  it("makes it inside the clone, on a new untracked branch from the fetched base, once, leaving the clone alone", async () => {
+    const { loxaic, clone } = setUp();
+    const adds = counting("laptop-wt", [loxaic]);
+    const wt = path.join(clone, ".loxaic", "worktrees", "2026-12-10-wt000001");
+    const convId = await worktreeConversation("laptop-wt", clone, wt);
+
+    const handle = await getConversationSandbox(ownerId, convId);
+    // The commit pushed after the clone was made: the base was fetched.
+    expect(readFileSync(path.join(wt, "README.md"), "utf8")).toMatch(/^newer\r?\n$/);
+    expect((await handle.exec(["git", "rev-parse", "--abbrev-ref", "HEAD"])).stdout.trim()).toBe("loxaic/test");
+    expect((await handle.exec(["git", "rev-parse", "--abbrev-ref", "@{upstream}"])).exitCode).not.toBe(0);
+    expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+    expect(readFileSync(path.join(clone, "README.md"), "utf8")).toMatch(/^hello\r?\n$/);
+    expect(git(clone, "status", "--porcelain")).toBe("");
+    expect(existsSync(path.join(root, "hook-ran"))).toBe(false);
+    expect(adds).toHaveLength(1);
+
+    // Recreated after the row was stopped: it is already a worktree.
+    await stopAllSandboxes("executor");
+    await getConversationSandbox(ownerId, convId);
+    expect(adds).toHaveLength(1);
+  });
+
+  it("makes it again, on the same branch with its commits, after its folder was deleted", async () => {
+    const { loxaic, clone } = setUp();
+    const adds = counting("laptop-wt-again", [loxaic]);
+    const wt = path.join(clone, ".loxaic", "worktrees", "2026-12-10-wt000002");
+    const convId = await worktreeConversation("laptop-wt-again", clone, wt);
+    await getConversationSandbox(ownerId, convId);
+    writeFileSync(path.join(wt, "work.txt"), "mine\n");
+    git(wt, "add", ".");
+    git(wt, "commit", "-m", "agent work");
+
+    // The folder deleted by hand: still registered with git, and its branch
+    // still there. Made again for a sandbox created anew.
+    await stopAllSandboxes("executor");
+    rmSync(wt, { recursive: true, force: true });
+    const handle = await getConversationSandbox(ownerId, await worktreeConversation("laptop-wt-again", clone, wt));
+    expect(readFileSync(path.join(wt, "work.txt"), "utf8")).toMatch(/^mine\r?\n$/);
+    expect((await handle.exec(["git", "rev-parse", "--abbrev-ref", "HEAD"])).stdout.trim()).toBe("loxaic/test");
+    expect(adds).toHaveLength(2);
+  });
+
+  it("starts from the base already there when it cannot fetch", async () => {
+    const { loxaic, clone } = setUp();
+    git(clone, "remote", "set-url", "origin", path.join(root, "no-such-repo.git"));
+    counting("laptop-wt-offline", [loxaic]);
+    const wt = path.join(clone, ".loxaic", "worktrees", "2026-12-10-wt000003");
+    await getConversationSandbox(ownerId, await worktreeConversation("laptop-wt-offline", clone, wt));
+    expect(readFileSync(path.join(wt, "README.md"), "utf8")).toMatch(/^hello\r?\n$/);
+  });
+
+  it("says to sign in to GitHub on that machine when it cannot fetch and has no base", async () => {
+    const { loxaic, clone } = setUp();
+    git(clone, "remote", "set-url", "origin", path.join(root, "no-such-repo.git"));
+    git(clone, "update-ref", "-d", "refs/remotes/origin/main");
+    counting("laptop-wt-noauth", [loxaic]);
+    const wt = path.join(clone, ".loxaic", "worktrees", "2026-12-10-wt000004");
+    await expect(getConversationSandbox(ownerId, await worktreeConversation("laptop-wt-noauth", clone, wt))).rejects.toThrow(
+      /Could not fetch main of octo\/real on Casey's laptop.*Sign in to GitHub on Casey's laptop/s,
+    );
+  });
+});
+
 describe("nothing else can pick the executor provider", () => {
   it("POST /v1/sandboxes derives its kind from the mode, whatever the body says", async () => {
     const hostRoot = mkdtempSync(path.join(os.tmpdir(), "loxaic-executor-host-"));

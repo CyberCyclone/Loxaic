@@ -427,6 +427,49 @@ describe("parseWorkspaceInput", () => {
         expect((ws as { github?: { reused?: true } }).github?.reused).toBeUndefined();
       });
 
+      it("makes a worktree of a clone the machine lists, inside it, with branches checked as for a new clone", async () => {
+        await connect();
+        connectWithClones([{ path: "/Users/casey/Loxaic/real", origin: "git@github.com:Octo/Real.git" }]);
+        const input = {
+          kind: "local",
+          executorId: "laptop-1",
+          path: "/Users/casey/Loxaic/real",
+          github: { repo: "octo/real", baseBranch: "trunk", branch: "loxaic/abc", worktree: true, cloneUrl: "https://evil.example/x.git" },
+        };
+        const ws = await parseWorkspaceInput(input, { userId, sessionId: "phone-session" });
+        expect(ws).toMatchObject({
+          kind: "local",
+          github: {
+            repo: "Octo/Real",
+            cloneUrl: "https://github.com/Octo/Real.git",
+            baseBranch: "trunk",
+            branch: "loxaic/abc",
+            worktreeOf: "/Users/casey/Loxaic/real",
+          },
+        });
+        expect((ws as { path: string }).path).toMatch(/^\/Users\/casey\/Loxaic\/real\/\.loxaic\/worktrees\/\d{4}-\d{2}-\d{2}-[a-z0-9]{8}$/);
+        expect(ws).not.toHaveProperty("newFolder");
+        expect((ws as { github?: { reused?: true } }).github?.reused).toBeUndefined();
+        // Every conversation on that clone gets a folder of its own.
+        const again = await parseWorkspaceInput(input, { userId, sessionId: "phone-session" });
+        expect((again as { path: string }).path).not.toBe((ws as { path: string }).path);
+      });
+
+      it("refuses a worktree of a folder that is not a clone of that repository, or in a container", async () => {
+        await connect();
+        connectWithClones([{ path: "/Users/casey/Loxaic/other", origin: "https://github.com/octo/other.git" }], true, true);
+        const github = { repo: "octo/real", baseBranch: "trunk", branch: "loxaic/abc", worktree: true };
+        await expect(
+          parseWorkspaceInput({ kind: "local", executorId: "laptop-1", path: "/Users/casey/Loxaic/other", github }, { userId, sessionId: "phone-session" }),
+        ).rejects.toThrow(/not a clone of octo\/real/);
+        await expect(
+          parseWorkspaceInput(
+            { kind: "local", executorId: "laptop-1", path: "/Users/casey/Loxaic/other", isolation: "container", github },
+            { userId, sessionId: "phone-session" },
+          ),
+        ).rejects.toThrow(/choose Direct/);
+      });
+
       it("refuses a new clone of a repository the token cannot read", async () => {
         await connect();
         connectWithClones([]);
@@ -663,6 +706,20 @@ describe("describeWorkspace, a GitHub repository on the user's machine", () => {
     );
     expect(text).toContain("fresh clone of octo/real, on a new branch loxaic/abc made from trunk");
     expect(text).not.toMatch(/uncommitted changes of theirs/);
+  });
+
+  it("says a worktree is the agent's own branch, with the clone it came from left alone", () => {
+    const text = describeWorkspace(
+      {
+        ...local,
+        path: "C:/Users/casey/Loxaic/real/.loxaic/worktrees/2026-12-10-abcd1234",
+        github: { repo: "octo/real", cloneUrl: "u", baseBranch: "trunk", branch: "loxaic/abc", worktreeOf: "C:/Users/casey/Loxaic/real" },
+      },
+      "host",
+    );
+    expect(text).toContain("git worktree of the user's own clone of octo/real at C:/Users/casey/Loxaic/real, on a new branch loxaic/abc made from origin/trunk");
+    expect(text).toMatch(/leave them alone unless asked/);
+    expect(text).not.toMatch(/fresh clone/);
   });
 
   it("says nothing of a repository for a plain folder", () => {

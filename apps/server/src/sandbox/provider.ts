@@ -219,8 +219,10 @@ export interface CreateSandboxConfig {
     isolation: "direct" | "container";
     /** Make `path` (one new folder) before using it. */
     makeDir?: boolean;
-    /** Then clone this into it, unless it already holds a clone. */
-    clone?: { repo: string; url: string; baseBranch: string; branch: string };
+    /** Then clone this into it, unless it already holds a clone. With
+     * `worktreeOf`, `path` is instead made as a git worktree of the clone in
+     * that folder, unless it already is one. */
+    clone?: { repo: string; url: string; baseBranch: string; branch: string; worktreeOf?: string };
     /** The conversation owner — the machine must be registered by them,
      * whoever's tool call is creating the sandbox. */
     ownerId: string;
