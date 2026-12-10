@@ -153,7 +153,9 @@ describe('a GitHub repository on one of your desktops, started from another devi
     const [folder] = readdirSync(loxaic);
     const clone = path.join(loxaic, folder);
     const worktrees = path.join(clone, '.loxaic', 'worktrees');
-    return { folder, clone, worktrees, made: () => (existsSync(worktrees) ? readdirSync(worktrees).sort() : []) };
+    // The worktree folders only: Loxaic's own `.gitignore` sits beside them.
+    const made = () => (existsSync(worktrees) ? readdirSync(worktrees).filter((f) => !f.startsWith('.')).sort() : []);
+    return { folder, clone, worktrees, made };
   }
 
   it('makes a worktree of the copy that is there, on its own branch, without asking', async function () {
