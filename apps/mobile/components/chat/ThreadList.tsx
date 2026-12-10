@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { FlatList } from 'react-native';
-import { Plus, GitFork, Pencil, Download, Trash2, X, Users } from 'lucide-react-native';
+import { Plus, GitFork, Pencil, Download, Trash2, Users } from 'lucide-react-native';
 import { Box } from '@/components/ui/box';
 import { HStack } from '@/components/ui/hstack';
 import { VStack } from '@/components/ui/vstack';
@@ -23,6 +23,7 @@ import { isOwner, type Conversation } from '@/lib/types';
 import type { RowRunBadge } from '@/lib/runWatch';
 import { useServerReachable } from '@/lib/connection';
 import { DisconnectedNote } from '@/components/shell/DisconnectedNote';
+import { SHEET_EXIT_MS } from '@/lib/sheetExit';
 
 /** The button in the header's corner. Defaults to "new chat"; a routine has no
  * such thing, so it offers "Run now" in the same place instead. */
@@ -45,9 +46,12 @@ interface ThreadListProps {
   /** Omitted where forking is meaningless: a routine's chats are a record of
    * what it ran, and a fork of one belongs to no routine. */
   onFork?: (id: string) => void;
-  /** Omitted where the title is not the user's to choose — a routine names its
-   * own chats after itself, and a rename is local-only anyway. */
-  onRename?: (id: string, name: string) => void;
+  /** Opens the rename dialog for a row, carrying the name it opened on. Omitted
+   * where the title is not the user's to choose — a routine names its own chats
+   * after itself. The dialog belongs to the screen, not this list: it is the
+   * same one the thread's ⋮ menu opens, and overlays never stack, so one owner
+   * has to decide what closes before it opens (see `DeleteConversationModal`). */
+  onRequestRename?: (id: string, title: string) => void;
   onDelete: (id: string) => void;
   /** Opens the share sheet. Omitted on surfaces that don't support sharing. */
   onShare?: (id: string) => void;
@@ -86,7 +90,7 @@ export function ThreadList({
   onNewChat,
   newAction,
   onFork,
-  onRename,
+  onRequestRename,
   onDelete,
   onShare,
   rowMeta,
@@ -94,11 +98,8 @@ export function ThreadList({
 }: ThreadListProps) {
   const [search, setSearch] = useState('');
   const [actionsFor, setActionsFor] = useState<Conversation | null>(null);
-  // Share and Delete are requests; Fork and Rename only change this device.
+  // Share, Delete and Rename are requests; Fork only changes this device.
   const reachable = useServerReachable();
-  const [renaming, setRenaming] = useState<Conversation | null>(null);
-  const [renameText, setRenameText] = useState('');
-
   const filtered = conversations.filter((c) =>
     c.title.toLowerCase().includes(search.toLowerCase()),
   );
@@ -150,7 +151,10 @@ export function ThreadList({
               activeId === item.id ? 'bg-muted' : 'web:hover:bg-muted/40'
             }`}
           >
-            <Text size="sm" className="font-medium text-foreground" numberOfLines={1}>
+            {/* Its own testID: on native a container's text cannot be matched,
+                and a rename is exactly the change a spec has to read from the
+                row rather than infer from it being there. */}
+            <Text testID={`threadList.item.${item.id}.title`} size="sm" className="font-medium text-foreground" numberOfLines={1}>
               {rowMeta?.(item)?.title ?? item.title}
             </Text>
             <HStack space="xs" className="mt-1 items-center">
@@ -266,14 +270,19 @@ export function ThreadList({
               )}
               {/* Rename and Delete are owner actions, like Share. The server
                   refuses both for anyone else, so offering them to a guest
-                  only produced a local change that silently reverted on the
-                  next load. */}
-              {onRename && isOwner(actionsFor) && (
+                  only produced a change that silently reverted on the next
+                  load. Rename hands off to the screen's dialog rather than
+                  opening one here: overlays never stack, and it is the same
+                  dialog the thread's ⋮ menu opens. */}
+              {onRequestRename && isOwner(actionsFor) && (
                 <ActionsheetItem
+                  testID="threadList.rename"
                   onPress={() => {
-                    setRenameText(actionsFor.title);
-                    setRenaming(actionsFor);
+                    const row = actionsFor;
                     setActionsFor(null);
+                    // After the sheet has begun to leave, or iOS never
+                    // presents what replaces it.
+                    setTimeout(() => { onRequestRename(row.id, row.title); }, SHEET_EXIT_MS);
                   }}
                 >
                   <ActionsheetIcon as={Pencil} />
@@ -307,34 +316,6 @@ export function ThreadList({
               <DisconnectedNote testID="threadList.disconnected" what="share or delete it" className="px-3 pb-2" />
             </>
           )}
-        </ActionsheetContent>
-      </Actionsheet>
-
-      <Actionsheet isOpen={!!renaming} onClose={() => { setRenaming(null); }}>
-        <ActionsheetBackdrop />
-        <ActionsheetContent>
-          <ActionsheetDragIndicatorWrapper>
-            <ActionsheetDragIndicator />
-          </ActionsheetDragIndicatorWrapper>
-          <VStack space="sm" className="w-full p-3">
-            <HStack className="items-center justify-between">
-              <Text className="font-medium text-foreground">Rename conversation</Text>
-              <Pressable onPress={() => { setRenaming(null); }}>
-                <Icon as={X} size="sm" className="text-muted-foreground" />
-              </Pressable>
-            </HStack>
-            <Input>
-              <InputField
-                value={renameText}
-                onChangeText={setRenameText}
-                autoFocus
-                onSubmitEditing={() => {
-                  if (onRename && renaming && renameText.trim()) onRename(renaming.id, renameText.trim());
-                  setRenaming(null);
-                }}
-              />
-            </Input>
-          </VStack>
         </ActionsheetContent>
       </Actionsheet>
     </VStack>

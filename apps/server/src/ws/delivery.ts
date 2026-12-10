@@ -3,7 +3,7 @@ import { assertConversationAccess, filterAccessible } from "../streams/authz.ts"
 import { getStreamBroker } from "../streams/index.ts";
 import type { StreamRecord } from "../streams/types.ts";
 import { getRunByConversation, listBusyRuns, runActivityOf } from "../streams/registry.ts";
-import { watchConversation, watchConversationEvents, watchRunActivity } from "../streams/watchers.ts";
+import { watchConversation, watchConversationEvents, watchConversationRenames, watchRunActivity } from "../streams/watchers.ts";
 import { followStream } from "../streams/device-presence.ts";
 import { eventForReader, snapshotForReader } from "../streams/for-reader.ts";
 
@@ -296,6 +296,10 @@ export function createDelivery(
    * socket. */
   function watch(conversationId: string): void {
     if (convWatches.has(conversationId)) return;
+    // The rename tap too: a socket following this thread shows its title in the
+    // open header, and a socket that never sent `conversations.watch` (an open
+    // thread with no sidebar list) still has to hear that it changed.
+    ensureRenameTap();
     const unwatch = watchConversation(conversationId, (streamId) => {
       // A snapshot even at seq 0: a run the server started itself (an
       // automatic compaction, a routine) is announced before anything is
@@ -407,6 +411,32 @@ export function createDelivery(
     });
   }
 
+  /* ── Renames ──────────────────────────────────────────────────── */
+
+  let unwatchRenames: (() => void) | null = null;
+
+  /** Passes a rename on when this socket shows that row: in its thread-list
+   * watch (`conversations.watch`), or as a thread it follows. The list case is
+   * the whole point — a socket watching its sidebar has never subscribed to
+   * the rows in it, so the per-conversation event channel has no listener
+   * there (streams/watchers.ts). Re-authorized per event like every other
+   * announcement: a share revoked since hears nothing about the row. */
+  function ensureRenameTap(): void {
+    if (unwatchRenames) return;
+    unwatchRenames = watchConversationRenames((event) => {
+      const conversationId = event.conversation_id;
+      if (!runWatch.has(conversationId) && !convWatches.has(conversationId)) return;
+      assertConversationAccess(userId, conversationId)
+        .then(() => {
+          // Re-check after the await: the row may have left the list, or left
+          // the watch, while authorization ran.
+          if (!runWatch.has(conversationId) && !convWatches.has(conversationId)) return;
+          send(event);
+        })
+        .catch(() => undefined);
+    });
+  }
+
   /**
    * `conversations.watch`. Installs the set synchronously (an announcement
    * during the authz await below must not fall on deaf ears), authorizes the
@@ -433,6 +463,7 @@ export function createDelivery(
       if (!next.has(id)) lastRunNotice.delete(id);
     }
     ensureActivityTap();
+    ensureRenameTap();
     if (next.size === 0) return;
     let allowed: Set<string>;
     try {
@@ -482,6 +513,10 @@ export function createDelivery(
     if (unwatchActivity) {
       unwatchActivity();
       unwatchActivity = null;
+    }
+    if (unwatchRenames) {
+      unwatchRenames();
+      unwatchRenames = null;
     }
   }
 

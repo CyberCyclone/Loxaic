@@ -16,6 +16,7 @@ WebSocket handlers: chat/agent sockets, stream delivery (`delivery.ts`), send ou
 
 - A socket watches every conversation it sends into (`autoSubscribe`) or opens.
 - The chat list learns run state via `conversations.watch` → `conversation.run` notices (replacement semantics, `run: null` = idle); never per-row `stream.subscribe`. Drop foreign ids silently at watch time (no existence oracle) and cap the watch at 100 ids.
+- `conversation.renamed` goes to every socket whose `conversations.watch` set (or thread watch) holds the id — never only to a socket subscribed to the thread; sidebar sockets have no per-conversation listener.
 - `conversation.rewound` names removed sub-agent streams in `removed_stream_ids`.
 
 ## Sockets

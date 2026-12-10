@@ -1154,6 +1154,15 @@ export type ServerMessage =
       workspace: Workspace | null;
     }
   /**
+   * The conversation's title changed: its owner renamed it. Sent to every
+   * socket whose thread list shows the row, and to any socket following the
+   * thread, so a rename is not a change only the device that made it sees.
+   * It carries the new title rather than an instruction to re-fetch: the row
+   * update is one field, and a refetch per rename would cost a list request
+   * on every device for one word.
+   */
+  | { type: "conversation.renamed"; conversation_id: string; title: string }
+  /**
    * The mode the conversation's owner last sent in or picked (#311), which
    * their selector opens the thread in. Sent to every socket watching it, so
    * the owner's other devices follow; only the owner's picks and sends set it.

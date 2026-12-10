@@ -45,6 +45,7 @@ import { displayedTodos, needsServerTodos, todoProgress } from '@/lib/todos';
 import { useGitPanel } from '@/hooks/useGitPanel';
 import { canEdit, isOwner } from '@/lib/types';
 import { ConversationMenu } from '@/components/chat/ConversationMenu';
+import { RenameConversationModal } from '@/components/chat/RenameConversationModal';
 import { PlanReviewContext, type PlanReview } from '@/components/chat/PlanCard';
 import { PlanPanel } from '@/components/agent/PlanPanel';
 import { PlanReviewBar } from '@/components/agent/PlanReviewBar';
@@ -165,6 +166,9 @@ export default function AgentScreen() {
   // Set by both the header's ⋮ and the thread list's Delete, so one dialog
   // words what deleting does on this deployment.
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  // The row the rename dialog is open on, with the name it opened with — a
+  // snapshot, so a list refresh mid-edit cannot rewrite what is being typed.
+  const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
   // The Inspector renders its own copy of the context popup outside the
   // Composer's subtree — its Compact button reaches the input through this,
   // bumping `token` so pressing it twice in a row still re-seeds. See
@@ -378,7 +382,7 @@ export default function AgentScreen() {
         setThreadListOpen(false);
       }}
       onFork={handleFork}
-      onRename={handleRename}
+      onRequestRename={(id, title) => { setRenaming({ id, title }); }}
       onDelete={(id) => { setDeletingId(id); }}
       runStatus={runStatus}
     />
@@ -500,10 +504,15 @@ export default function AgentScreen() {
                 </Pressable>
               )}
               {/* Each item is gated on its own: View plan for anyone who can
-                  see the run, Delete for its owner only. */}
+                  see the run, Rename and Delete for its owner only. */}
               {activeRun && (
                 <ConversationMenu
                   area="agent"
+                  onRename={
+                    isOwner(activeRun)
+                      ? () => { setRenaming({ id: activeRun.id, title: activeRun.title }); }
+                      : undefined
+                  }
                   onDelete={isOwner(activeRun) ? () => { setDeletingId(activeRun.id); } : undefined}
                   subAgents={{ open: subAgents.openList, running: subAgents.running }}
                   terminal={{ open: terminalOpen, toggle: () => { setTerminalOpen((o) => !o); } }}
@@ -768,6 +777,12 @@ export default function AgentScreen() {
         }}
         onChooseModel={() => { setModelModalOpen(true); }}
         onManage={() => { shell.openSettings('hostModels'); }}
+      />
+      <RenameConversationModal
+        open={renaming !== null}
+        current={renaming}
+        onClose={() => { setRenaming(null); }}
+        onSave={(title) => (renaming ? handleRename(renaming.id, title) : Promise.resolve())}
       />
       <DeleteConversationModal
         title={deletingRun?.title ?? null}

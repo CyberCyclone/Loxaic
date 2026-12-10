@@ -24,7 +24,7 @@ import {
 } from '@loxaic/api-client';
 import type { McpOverrides, ThinkingLevel } from '@loxaic/types';
 import { useEndpoint, useServerKey } from './useEndpoint';
-import { NOT_SENT_RECONNECTING, isOffline } from '@/lib/connection';
+import { NOT_SENT_RECONNECTING, describeRequestError, isOffline } from '@/lib/connection';
 import { onReconnectRequest, trackSocket, untrackSocket } from '@/lib/connectionMonitor';
 import { lastUserId, readCachedConversations, removeCachedConversation, writeCachedConversation, writeCachedList } from '@/lib/message-cache';
 import type { RunLimitsLink } from '@/lib/runLimits';
@@ -1001,6 +1001,14 @@ export function useChatSession(
         runLimits?.current?.onChange(event.conversation_id, {
           progressReviewOff: event.progress_review_off,
         });
+      } else if (event.type === 'conversation.renamed') {
+        // Its owner renamed it, here or on another device: the sidebar row and
+        // the open header both read the row's title, so one update moves both —
+        // and the cache identity below includes the title, so a device that
+        // loses its host next keeps the name rather than the auto-title.
+        setConversations((prev) =>
+          prev.map((c) => (c.id === event.conversation_id && c.title !== event.title ? { ...c, title: event.title } : c)),
+        );
       } else if (event.type === 'conversation.rewound') {
         // Here or on another device: messages left the end of a thread.
         const convId = event.conversation_id;
@@ -1462,9 +1470,45 @@ export function useChatSession(
     [forgetRunNotice, setActiveId, showToast],
   );
 
+  /** Renames a conversation: the server first, so the name is the row's and
+   * not this device's.
+   *
+   * It used to patch local state and nothing else: the row kept the new name
+   * until the list was next fetched, then came back named after its first
+   * message, and no other device ever heard there had been a rename at all.
+   * Shown at once and put back if the server refused it, as `setConversationModel`
+   * below does — and the caller (the rename dialog) is left open with the
+   * reason, because a name worth correcting is worth correcting there.
+   *
+   * A conversation that never reached the server — created offline, or a fork
+   * that has not round-tripped — has no row to write, so the local name is all
+   * there is; the first send carries the thread, and the next list fetch is
+   * what names it.
+   *
+   * Resolves with the stored name; throws what to show when it was not stored. */
   const handleRename = useCallback(
-    (id: string, name: string) => {
-      setConversations((prev) => prev.map((c) => (c.id === id ? { ...c, title: name } : c)));
+    async (id: string, name: string): Promise<void> => {
+      const title = name.trim();
+      if (!isServerConvId(id)) {
+        setConversations((prev) => prev.map((c) => (c.id === id ? { ...c, title } : c)));
+        return;
+      }
+      // Decided from the ref, before the update: React may defer an updater.
+      const previous = conversationsRef.current.find((c) => c.id === id)?.title;
+      setConversations((prev) => prev.map((c) => (c.id === id ? { ...c, title } : c)));
+      try {
+        await updateConversation(id, { title });
+      } catch (err) {
+        // Revert only what is still ours to revert: a rename from another
+        // device that landed meanwhile is the row's truth, and overwriting it
+        // with this device's failed guess would be its own bug.
+        if (previous !== undefined) {
+          setConversations((prev) =>
+            prev.map((c) => (c.id === id && c.title === title ? { ...c, title: previous } : c)),
+          );
+        }
+        throw new Error(describeRequestError(err, 'Could not rename this conversation'));
+      }
     },
     [],
   );

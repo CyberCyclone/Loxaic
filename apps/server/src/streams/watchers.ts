@@ -73,3 +73,33 @@ export function watchConversationEvents(
   emitter.on(channel, onEvent);
   return () => emitter.off(channel, onEvent);
 }
+
+/** A rename, as it goes out on `RENAME_CHANNEL`. */
+export type ConversationRenamed = Extract<ServerMessage, { type: "conversation.renamed" }>;
+
+/**
+ * Process-local channel for "a conversation was renamed" — deliberately *not*
+ * the per-conversation event channel above.
+ *
+ * That one only has listeners where a socket subscribed to the thread
+ * (`delivery.ts`'s `watch`), and a device sitting on its sidebar never
+ * subscribes to the rows it is looking at: its list came over REST and its
+ * only socket interest is the `conversations.watch` set. A rename announced
+ * there would be seen by exactly the devices the bug report is about — none of
+ * them. One channel with each socket filtering to the ids it cares about is
+ * the same shape the run-activity notice uses, for the same reason: the
+ * announcement does not know who is listening, and each listener's set is its
+ * own.
+ */
+const RENAME_CHANNEL = "conversation-renamed";
+
+/** Tells every socket, which decides for itself whether it follows this row
+ * (`delivery.ts`), then re-authorizes before passing it on. */
+export function announceConversationRenamed(event: ConversationRenamed): void {
+  emitter.emit(RENAME_CHANNEL, event);
+}
+
+export function watchConversationRenames(onRenamed: (event: ConversationRenamed) => void): () => void {
+  emitter.on(RENAME_CHANNEL, onRenamed);
+  return () => emitter.off(RENAME_CHANNEL, onRenamed);
+}

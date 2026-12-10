@@ -89,6 +89,7 @@ The Fastify API, WebSockets, run engine, sandboxes and llama.cpp runtime. These 
 ### Elsewhere, about conversation rows
 
 - Listings and the admin list exclude `kind: "subagent"`; `/v1/stats/conversations` groups a child's usage under its parent (totals include children; `model`/`avgTtftMs` are the thread's own).
+- `conversations.title` is written only by `PATCH /v1/conversations/:id {title}` (owner, `checkConversationTitle` in `@loxaic/types`); a title-only patch leaves `updatedAt` alone, so the list keeps its order.
 
 ## Routines (`src/routines/`)
 

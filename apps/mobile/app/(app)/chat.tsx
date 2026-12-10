@@ -37,6 +37,7 @@ import { ShareModal } from '@/components/chat/ShareModal';
 import { ConversationMenu } from '@/components/chat/ConversationMenu';
 import { DeleteConversationModal } from '@/components/chat/DeleteConversationModal';
 import { NoRoomModal } from '@/components/chat/NoRoomModal';
+import { RenameConversationModal } from '@/components/chat/RenameConversationModal';
 import { RewindModal } from '@/components/chat/RewindModal';
 import { useRewindRetry, type ComposerSeed } from '@/hooks/useRewindRetry';
 import { isServerConvId } from '@/lib/streamMessages';
@@ -133,6 +134,10 @@ export default function ChatScreen() {
     consumeNewChat();
   }, [newChatRequest, consumeNewChat, handleNewChat]);
   const [sharingId, setSharingId] = useState<string | null>(null);
+  // The row the rename dialog is open on, and the name it opened with. A
+  // snapshot rather than a lookup on every render: a list refresh mid-edit
+  // would otherwise rewrite what is being typed.
+  const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
   // Both entry points — the header's ⋮ and the thread list's Delete — set
   // this, so there is one dialog and one wording of what deleting does here.
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -248,6 +253,7 @@ export default function ChatScreen() {
       sharingId !== null ||
       deletingId !== null ||
       noRoom !== null ||
+      renaming !== null ||
       rewind.dialog !== null ||
       stages.dialog !== null ||
       plusMenuOpen ||
@@ -281,7 +287,7 @@ export default function ChatScreen() {
         setThreadListOpen(false);
       }}
       onFork={handleFork}
-      onRename={handleRename}
+      onRequestRename={(id, title) => { setRenaming({ id, title }); }}
       onDelete={(id) => { setDeletingId(id); }}
       onShare={(id) => { setSharingId(id); }}
       runStatus={runStatus}
@@ -317,6 +323,13 @@ export default function ChatScreen() {
         onManage={() => { shell.openSettings('hostModels'); }}
       />
 
+      <RenameConversationModal
+        open={renaming !== null}
+        current={renaming}
+        onClose={() => { setRenaming(null); }}
+        onSave={(title) => (renaming ? handleRename(renaming.id, title) : Promise.resolve())}
+      />
+
       <DeleteConversationModal
         title={deletingConv?.title ?? null}
         area="chat"
@@ -344,10 +357,14 @@ export default function ChatScreen() {
                   <Icon as={MessagesSquare} size="sm" className="text-foreground" />
                 </Pressable>
               )}
-              {/* Owner-only, and only with a conversation to act on: its one
-                  item is Delete, which the server refuses for anyone else. */}
+              {/* Owner-only, and only with a conversation to act on: Rename
+                  and Delete are what the server refuses for anyone else. */}
               {activeConv && isOwner(activeConv) && (
-                <ConversationMenu area="chat" onDelete={() => { setDeletingId(activeConv.id); }} />
+                <ConversationMenu
+                  area="chat"
+                  onRename={() => { setRenaming({ id: activeConv.id, title: activeConv.title }); }}
+                  onDelete={() => { setDeletingId(activeConv.id); }}
+                />
               )}
             </HStack>
           }

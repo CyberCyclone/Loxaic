@@ -2,17 +2,9 @@ import type { FastifyInstance } from "fastify";
 import { db, eq } from "@loxaic/db";
 import { user } from "@loxaic/db/schema";
 import { authenticate } from "../auth/middleware";
+import { INVISIBLE_CHARS } from "@loxaic/types";
 
 export const MAX_ACCOUNT_NAME_CHARS = 80;
-
-/**
- * What a name others see may not hold: control characters (C0, DEL, C1), the
- * bidi controls that reverse or isolate text, zero-width spaces and word
- * joiners that hide it, the BOM, and the line and paragraph separators. Not
- * U+200C or U+200D (zero-width non-joiner and joiner): scripts and emoji
- * sequences need them, and they hide nothing a plain space could not.
- */
-const HIDDEN_CHARS = /[\p{Cc}\u061C\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u2028\u2029]/u;
 
 /**
  * A display name as typed: trimmed, or the reason it can't be used. Control
@@ -24,7 +16,7 @@ export function parseAccountName(value: unknown): { name: string } | { error: st
   const name = value.trim();
   if (name.length === 0) return { error: "name cannot be empty" };
   if (name.length > MAX_ACCOUNT_NAME_CHARS) return { error: `name must be at most ${String(MAX_ACCOUNT_NAME_CHARS)} characters` };
-  if (HIDDEN_CHARS.test(name)) return { error: "name cannot contain control or invisible formatting characters" };
+  if (INVISIBLE_CHARS.test(name)) return { error: "name cannot contain control or invisible formatting characters" };
   return { name };
 }
 

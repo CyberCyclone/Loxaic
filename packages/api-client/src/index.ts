@@ -1823,6 +1823,10 @@ export async function updateConversation(
     model_pref?: import("@loxaic/types").ModelPref;
     mcp_overrides?: import("@loxaic/types").McpOverrides;
     progress_review_off?: boolean;
+    /** The conversation's own name, as its owner chose it. Refused (400) with
+     * the reason when it is empty, too long, or holds characters others should
+     * not be shown; a rename on its own does not move the row in the list. */
+    title?: string;
   },
 ): Promise<Conversation> {
   return (

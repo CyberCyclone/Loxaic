@@ -30,7 +30,7 @@ import type { McpOverrides, ThinkingLevel } from '@loxaic/types';
 import { useEndpoint } from './useEndpoint';
 import { useLocalExecutor } from './useLocalExecutor';
 import { defaultWorkspaceChoice } from '@/lib/defaultWorkspace';
-import { NOT_SENT_RECONNECTING, connectionState, disconnectedCopy, isOffline } from '@/lib/connection';
+import { NOT_SENT_RECONNECTING, connectionState, describeRequestError, disconnectedCopy, isOffline } from '@/lib/connection';
 import { onReconnectRequest, trackSocket, untrackSocket } from '@/lib/connectionMonitor';
 import type { RunLimitsLink } from '@/lib/runLimits';
 import type { Conversation, Message, ChangedFile, Workspace, WorkspaceChoice } from '@/lib/types';
@@ -771,6 +771,12 @@ export function useAgentSession(
         // device: the pill and the Inspector follow.
         const { conversation_id: convId, workspace } = event;
         setRuns((prev) => prev.map((r) => (r.id === convId ? { ...r, workspace } : r)));
+      } else if (event.type === 'conversation.renamed') {
+        // Its owner renamed it, here or on another device: the list row and the
+        // open run's header both read the row's title, so one update moves both.
+        setRuns((prev) =>
+          prev.map((r) => (r.id === event.conversation_id && r.title !== event.title ? { ...r, title: event.title } : r)),
+        );
       } else if (event.type === 'conversation.rewound') {
         // See useChatSession. Run-level state is cleared when it belongs to a
         // removed run, never when a retry's new run is already the one being
@@ -1234,8 +1240,29 @@ export function useAgentSession(
     [forgetRunNotice, handleNewRun, setRunLevels, showToast],
   );
 
-  const handleRename = useCallback((id: string, name: string) => {
-    setRuns((prev) => prev.map((r) => (r.id === id ? { ...r, title: name } : r)));
+  /** Renames a run: the server first, so the name is the row's and not this
+   * device's. See `useChatSession`'s `handleRename` — same bug, same shape:
+   * shown at once, put back if the server refused, and thrown what to show.
+   * A run that never reached the server keeps the local name; there is no row
+   * to write yet. */
+  const handleRename = useCallback(async (id: string, name: string): Promise<void> => {
+    const title = name.trim();
+    if (!isServerConvId(id)) {
+      setRuns((prev) => prev.map((r) => (r.id === id ? { ...r, title } : r)));
+      return;
+    }
+    const previous = runsRef.current.find((r) => r.id === id)?.title;
+    setRuns((prev) => prev.map((r) => (r.id === id ? { ...r, title } : r)));
+    try {
+      await updateConversation(id, { title });
+    } catch (err) {
+      // Only ours to revert: a rename from another device that landed meanwhile
+      // is the row's truth, not this failed guess's to undo.
+      if (previous !== undefined) {
+        setRuns((prev) => prev.map((r) => (r.id === id && r.title === title ? { ...r, title: previous } : r)));
+      }
+      throw new Error(describeRequestError(err, 'Could not rename this run'));
+    }
   }, []);
 
   /** Shown at once, and put back if the server did not take it — see
