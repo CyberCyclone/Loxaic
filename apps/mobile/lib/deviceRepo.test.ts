@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import type { DeviceRepo } from '@loxaic/api-client';
-import { confirmBlockedReason, copiesOf, deviceRepoWorkspace, initialTarget, makesBranch, type ChooserState } from './deviceRepo';
+import type { DeviceRepo, GithubRepo } from '@loxaic/api-client';
+import {
+  branchPickerItems,
+  confirmBlockedReason,
+  copiesOf,
+  deviceRepoWorkspace,
+  initialTarget,
+  makesBranch,
+  repoPickerItems,
+  type ChooserState,
+} from './deviceRepo';
+import { pickList } from './pickList';
 
 const copy = (path: string, repo: string | null): DeviceRepo => ({ path, repo, origin: null, branch: 'main' });
 const executor = { id: 'pc', name: "Casey's PC", defaultRoot: 'C:/Users/casey/Loxaic' };
@@ -132,5 +142,42 @@ describe('confirmBlockedReason', () => {
     expect(confirmBlockedReason({ ...remote, repo: null })).toBe('Choose a repository.');
     expect(confirmBlockedReason({ ...remote, branch: '' })).toBe('Name the new branch to work on.');
     expect(confirmBlockedReason(remote)).toBeNull();
+  });
+});
+
+describe('repoPickerItems', () => {
+  const gh = (id: number, full_name: string, isPrivate = false): GithubRepo =>
+    ({ id, full_name, private: isPrivate, default_branch: 'main' });
+  const repos = [gh(1, 'octo/newest'), gh(2, 'Octo/Real', true), gh(3, 'octo/oldest')];
+
+  it("lists a repository already on the machine first, and says so, whatever its case", () => {
+    const items = repoPickerItems(repos, [copy('C:/L/real', 'octo/real'), copy('C:/L/x', null)]);
+    expect(items.map((i) => [i.title, i.pinned, i.detail])).toEqual([
+      ['octo/newest', false, 'public · default main'],
+      ['Octo/Real', true, 'On this machine · private · default main'],
+      ['octo/oldest', false, 'public · default main'],
+    ]);
+    expect(pickList(items, '', { text: (i) => i.title, pinned: (i) => i.pinned === true }).shown.map((i) => i.title)).toEqual([
+      'Octo/Real',
+      'octo/newest',
+      'octo/oldest',
+    ]);
+    expect(items[1]).toMatchObject({ key: '2', testID: 'agent.workspace.repo.2' });
+  });
+
+  it('pins nothing on the server, or before the machine answers', () => {
+    expect(repoPickerItems(repos, []).some((i) => i.pinned)).toBe(false);
+  });
+});
+
+describe('branchPickerItems', () => {
+  it("pins the repository's default branch, wherever GitHub lists it", () => {
+    const items = branchPickerItems(['feature/a', 'feature/b', 'main'], 'main');
+    expect(pickList(items, '', { text: (i) => i.title, pinned: (i) => i.pinned === true }).shown.map((i) => i.key)).toEqual([
+      'main',
+      'feature/a',
+      'feature/b',
+    ]);
+    expect(items[2]).toMatchObject({ testID: 'agent.workspace.base.main', title: 'main' });
   });
 });

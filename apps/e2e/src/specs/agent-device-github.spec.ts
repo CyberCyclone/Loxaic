@@ -50,12 +50,22 @@ import {
 
 /** e2e/bugfix-app in the mock GitHub's repository list. */
 const BUGFIX_APP = 1;
+/** e2e/many-branches: 31 branches, its default listed last by GitHub. */
+const MANY_BRANCHES = 8;
 
 /** Taps a row of the chooser, scrolling it on screen first: on a phone most
  * of the dialog is below its fold, where nothing counts as displayed. */
 async function tapRow(id: string): Promise<void> {
   await scrollToMiddle(id);
   await tap(id);
+}
+
+/** Types into a picker's search field, then puts the keyboard away so the
+ * rows under it can be tapped on a phone. */
+async function searchIn(id: string, text: string): Promise<void> {
+  await scrollToMiddle(id);
+  await typeInto(id, text);
+  await closeKeyboard();
 }
 
 /** Opens the chooser on the desktop's "A GitHub repository" and picks bugfix-app. */
@@ -258,6 +268,40 @@ describe('a GitHub repository on one of your desktops, started from another devi
     expect(folders).toHaveLength(2);
     const second = folders.find((f) => f !== first) ?? '';
     expect(existsSync(path.join(loxaic, second, 'src', 'math.js'))).toBe(true);
+  });
+
+  it('finds a repository and a branch among many by searching', async function () {
+    this.timeout(3 * 60_000);
+    await startNewAgentRun();
+    await tap('agent.workspace.button');
+    await waitForVisible('agent.workspace.dialog');
+    await tapRow('agent.workspace.local');
+    await tapRow(`agent.workspace.executor.${desktop.id}`);
+    await tapRow('agent.workspace.deviceRepo');
+    // A few repositories at a time, saying how many there are.
+    await scrollToMiddle('agent.workspace.repoPicker.note');
+    await waitForFreshText('agent.workspace.repoPicker.note', 'Showing 6 of 8. Type to narrow.');
+    expect(await isVisible(`agent.workspace.repo.${String(MANY_BRANCHES)}`)).toBe(false);
+    await searchIn('agent.workspace.repoSearch', 'many');
+    await tapRow(`agent.workspace.repo.${String(MANY_BRANCHES)}`);
+    await waitForFreshText('agent.workspace.repoPicker.value', 'e2e/many-branches');
+
+    // Not on this machine: a new clone, from the default branch, which is
+    // listed first though GitHub lists it last.
+    await scrollToMiddle('agent.workspace.basePicker');
+    await waitForFreshText('agent.workspace.basePicker.value', 'main');
+    await tap('agent.workspace.basePicker');
+    await scrollToMiddle('agent.workspace.basePicker.note');
+    await waitForFreshText('agent.workspace.basePicker.note', 'Showing 6 of 31. Type to narrow.');
+    expect(await isSelected('agent.workspace.base.main')).toBe(true);
+    await shot('agent-device-repo-branch-picker');
+    await searchIn('agent.workspace.baseSearch', '027');
+    await waitForAbsent('agent.workspace.basePicker.note');
+    await tapRow('agent.workspace.base.feature/027');
+    await waitForFreshText('agent.workspace.basePicker.value', 'feature/027');
+    await waitForAbsent('agent.workspace.baseSearch');
+    await tap('agent.workspace.confirm');
+    await waitForTextIn('agent.workspace.button', 'new folder in', 10_000);
   });
 });
 

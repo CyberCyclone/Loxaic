@@ -1,4 +1,5 @@
-import type { DeviceRepo } from '@loxaic/api-client';
+import type { DeviceRepo, GithubRepo } from '@loxaic/api-client';
+import type { PickerItem } from './pickList';
 import type { WorkspaceChoice } from './types';
 
 /** Where a GitHub repository on one of the person's machines goes: a new
@@ -100,4 +101,25 @@ function branchReason(s: ChooserState): string | null {
   if (s.baseBranch === '') return 'Choose a branch to start from.';
   if (s.branch.trim() === '') return 'Name the new branch to work on.';
   return null;
+}
+
+/** The repository picker's rows: those with a clone on the chosen machine
+ * first and saying so, the rest in GitHub's order (most recently pushed). */
+export function repoPickerItems(repos: GithubRepo[], onMachine: DeviceRepo[]): PickerItem[] {
+  const here = new Set(onMachine.flatMap((c) => (c.repo ? [c.repo.toLowerCase()] : [])));
+  return repos.map((r) => {
+    const pinned = here.has(r.full_name.toLowerCase());
+    return {
+      key: String(r.id),
+      title: r.full_name,
+      detail: `${pinned ? 'On this machine · ' : ''}${r.private ? 'private' : 'public'} · default ${r.default_branch}`,
+      testID: `agent.workspace.repo.${String(r.id)}`,
+      pinned,
+    };
+  });
+}
+
+/** The base-branch picker's rows: the repository's default first. */
+export function branchPickerItems(branches: string[], defaultBranch: string | null): PickerItem[] {
+  return branches.map((b) => ({ key: b, title: b, testID: `agent.workspace.base.${b}`, pinned: b === defaultBranch }));
 }
