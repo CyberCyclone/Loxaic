@@ -138,7 +138,7 @@ const BRANCHES = new Map<string, string[]>([
  * also goes by itself after a minute, so a spec that never releases them
  * cannot hang the server's request. */
 const heldBranches: (() => void)[] = [];
-const HOLD_AT_MOST_MS = 60_000;
+const HOLD_AT_MOST_MS = 120_000;
 
 function json(res: import('node:http').ServerResponse, status: number, body: unknown, headers?: Record<string, string>): void {
   res.writeHead(status, { 'content-type': 'application/json', ...headers });
@@ -232,10 +232,16 @@ export async function startMockGithub(opts?: {
       const names = BRANCHES.get(fullName);
       if (!names) { json(res, 404, { message: 'Not Found' }); return; }
       if (fullName === 'e2e/slow-branches') {
+        // The headers go at once and the body is held: the server's GitHub
+        // timeout covers only the headers, so a phone may take as long as it
+        // likes to pick the next repository.
+        res.writeHead(200, { 'content-type': 'application/json' });
         await new Promise<void>((resolve) => {
           const timer = setTimeout(resolve, HOLD_AT_MOST_MS);
           heldBranches.push(() => { clearTimeout(timer); resolve(); });
         });
+        res.end(JSON.stringify(names.map((name) => ({ name }))));
+        return;
       }
       json(res, 200, names.map((name) => ({ name })));
       return;

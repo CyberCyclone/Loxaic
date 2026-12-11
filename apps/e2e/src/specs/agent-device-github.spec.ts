@@ -410,6 +410,12 @@ describe('a GitHub repository on one of your desktops, started from another devi
     await tapRow('agent.workspace.repoPicker');
     await searchIn('agent.workspace.repoSearch', 'bugfix');
     await tapRow(`agent.workspace.repo.${String(BUGFIX_APP)}`);
+    // Its own branches have come; only then are the first one's let go, so
+    // they arrive last, as a slow GitHub would send them.
+    await tapRow('agent.workspace.basePicker');
+    await scrollToMiddle('agent.workspace.base.feature/one');
+    await tapRow('agent.workspace.basePicker');
+    await waitForAbsent('agent.workspace.baseSearch');
     const res = await fetch(`${mockGithubUrl()}/__e2e/release-slow-branches`, { method: 'POST' });
     expect(((await res.json()) as { released: number }).released).toBeGreaterThan(0);
     // Long enough for the late answer to land, if it were going to.
