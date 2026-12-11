@@ -318,7 +318,9 @@ describe("the folder Loxaic made for a chat on the owner's machine", () => {
       const removed = await makeConversation({ workspace: newFolder });
       await app.inject({ method: "DELETE", url: `/v1/conversations/${removed}?folder=remove` });
       // The clean-up is detached: waited for, so a slow one can't land in the next case.
-      await vi.waitFor(() => expect(removeConversationFolder).toHaveBeenCalled());
+      await vi.waitFor(() => {
+        expect(removeConversationFolder).toHaveBeenCalled();
+      });
       await settle();
       expect(removeConversationFolder.mock.calls).toEqual([[removed, newFolder]]);
       removeConversationFolder.mockClear();
@@ -334,7 +336,9 @@ describe("the folder Loxaic made for a chat on the owner's machine", () => {
     as(owner);
     const own = await makeConversation({ workspace: newFolder });
     await app.inject({ method: "DELETE", url: `/v1/conversations/${own}?folder=remove` });
-    await vi.waitFor(() => expect(removeConversationFolder).toHaveBeenCalled());
+    await vi.waitFor(() => {
+      expect(removeConversationFolder).toHaveBeenCalled();
+    });
     await settle();
     expect(removeConversationFolder.mock.calls).toEqual([[own, newFolder]]);
   });
