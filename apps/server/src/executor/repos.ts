@@ -101,25 +101,31 @@ export function withoutCredentials(origin: string): string {
   }
 }
 
+/**
+ * A clone's or worktree's origin (without credentials) and checked-out
+ * branch, read from its git files; null when `dir` is not one.
+ */
+export async function gitInfo(dir: string): Promise<{ origin: string | null; branch: string | null } | null> {
+  // `.git` is a directory in a clone and a file in a worktree; either counts.
+  const gitDir = await gitDirOf(dir);
+  if (!gitDir) return null;
+  // A worktree keeps its config in the main repository (`commondir`).
+  const common = (await readSmall(path.join(gitDir, "commondir")))?.trim();
+  const configDir = common ? path.resolve(gitDir, common) : gitDir;
+  const [head, config] = await Promise.all([readSmall(path.join(gitDir, "HEAD")), readSmall(path.join(configDir, "config"))]);
+  const origin = originOfConfig(config);
+  return { origin: origin === null ? null : withoutCredentials(origin), branch: branchOfHead(head) };
+}
+
 export async function listRepos(dir: string, wire: (p: string) => string): Promise<LocalRepo[]> {
   const entries = await readdir(dir, { withFileTypes: true });
   const out: LocalRepo[] = [];
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
     const child = path.join(dir, entry.name);
-    // `.git` is a directory in a clone and a file in a worktree; either counts.
-    const gitDir = await gitDirOf(child);
-    if (!gitDir) continue;
-    // A worktree keeps its config in the main repository (`commondir`).
-    const common = (await readSmall(path.join(gitDir, "commondir")))?.trim();
-    const configDir = common ? path.resolve(gitDir, common) : gitDir;
-    const [head, config] = await Promise.all([readSmall(path.join(gitDir, "HEAD")), readSmall(path.join(configDir, "config"))]);
-    const origin = originOfConfig(config);
-    out.push({
-      path: wire(child),
-      origin: origin === null ? null : withoutCredentials(origin),
-      branch: branchOfHead(head),
-    });
+    const info = await gitInfo(child);
+    if (!info) continue;
+    out.push({ path: wire(child), ...info });
     if (out.length >= MAX_LISTED_REPOS) break;
   }
   return out;

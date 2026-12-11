@@ -6,6 +6,7 @@ import { normalizeMcpOverrides, normalizeRunLimits, type ContextBreakdown, type 
 import { authenticate, authenticateWithSession } from "../auth/middleware";
 import { detectForks } from "@loxaic/sync";
 import { deleteConversation } from "../conversations/delete.ts";
+import { conversationFolder } from "../agent/workspace-storage.ts";
 import { isRewindScope, previewRewind, rewindConversation, RewindError } from "../conversations/rewind.ts";
 import { claimConversation, ConversationBusyError, listChildRuns, unregisterRun } from "../streams/registry.ts";
 import { announceConversationEvent } from "../streams/watchers.ts";
@@ -426,12 +427,32 @@ export function conversationRoutes(app: FastifyInstance) {
    * (streams/authz.ts), so this refuses them too — seeing every conversation
    * is not the same as being able to delete one.
    */
-  app.delete<{ Params: { id: string } }>("/v1/conversations/:id", async (request, reply) => {
+  app.delete<{ Params: { id: string }; Querystring: { folder?: string } }>("/v1/conversations/:id", async (request, reply) => {
     const userId = await authenticate(request, reply);
     if (await hasRole(userId, request.params.id, "owner")) {
-      await deleteConversation(request.params.id, request.log);
+      // `folder=remove`: the folder Loxaic made for it on the person's machine
+      // goes too, if it still may when the run has ended (workspace-storage.ts).
+      await deleteConversation(request.params.id, request.log, { removeFolder: request.query.folder === "remove" });
     }
     return { ok: true };
+  });
+
+  /**
+   * What the delete dialog asks about: the folder Loxaic made for this chat
+   * on the owner's machine, and whether it can go with the chat. `{folder:
+   * null}` when there is none to ask about. Owner-only, like delete; anyone
+   * else gets the same 404 as a chat that is not there.
+   */
+  app.get<{ Params: { id: string } }>("/v1/conversations/:id/folder", async (request, reply) => {
+    const userId = await authenticate(request, reply);
+    if (!(await hasRole(userId, request.params.id, "owner"))) {
+      reply.code(404);
+      return { error: "Conversation not found" };
+    }
+    const rows = await db.select({ workspace: conversations.workspace }).from(conversations).where(eq(conversations.id, request.params.id));
+    const workspace = rows.length > 0 ? ((rows[0].workspace as Workspace | null) ?? null) : null;
+    const machine = workspace?.kind === "local" ? workspace.executorName : "";
+    return { folder: await conversationFolder(request.params.id, workspace, machine) };
   });
 
   /**

@@ -40,6 +40,7 @@ import { attachLocalContainer, ContainerRefError, createLocalContainer, isContai
 import type { ExecOptions, FileNode, SandboxHandle } from "../sandbox/provider.ts";
 import { globFiles, grepFiles, readLines } from "./files.ts";
 import { listRepos } from "./repos.ts";
+import { FolderRemovalError, listFolders, removeFolder } from "./folders.ts";
 import { toWirePath } from "./paths.ts";
 import type { Shell } from "./shell.ts";
 import type {
@@ -331,6 +332,36 @@ export function createExecutorService(opts: ExecutorServiceOptions): ExecutorSer
           const { ref, confined } = await handleFor(params, method);
           if (!confined) throw new ExecutorRequestError("listRepos: not for a container workspace");
           return listRepos(ref, wire);
+        }
+
+        // What is in an approved folder (the server asks only of the Loxaic
+        // folder), for a desktop's Storage settings (folders.ts).
+        case "listFolders": {
+          const { ref, confined } = await handleFor(params, method);
+          if (!confined) throw new ExecutorRequestError("listFolders: not for a container workspace");
+          // `sizes: false` skips counting, for a caller that wants only the real root.
+          return listFolders(ref, wire, Date.now, { sizes: (params as { sizes?: unknown }).sizes !== false });
+        }
+
+        // Removes a folder Loxaic made, judged here against the roots as they
+        // are now, whatever the server says it is (folders.ts).
+        case "removeFolder": {
+          const target = requireString(requireObject(params, method), "path", method);
+          const rootsReal: string[] = [];
+          for (const root of opts.roots()) {
+            try {
+              rootsReal.push(await realpath(root));
+            } catch {
+              // A root that no longer exists approves nothing.
+            }
+          }
+          try {
+            await removeFolder(target, rootsReal);
+          } catch (err) {
+            if (err instanceof FolderRemovalError) throw new ExecutorRequestError(`removeFolder: ${err.message}`);
+            throw err;
+          }
+          return { ok: true };
         }
 
         case "grep":

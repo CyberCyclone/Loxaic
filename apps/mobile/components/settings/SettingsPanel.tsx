@@ -28,6 +28,7 @@ import { SandboxPage } from './pages/SandboxPage';
 import { SandboxesPage } from './pages/SandboxesPage';
 import { ServerPage } from './pages/ServerPage';
 import { SkillsPage } from './pages/SkillsPage';
+import { DeviceStoragePage } from './pages/DeviceStoragePage';
 import { ImageManager } from '@/components/images/ImageManager';
 import { ShellBridge, type ShellState } from '@/components/shell/AppShell';
 
@@ -50,6 +51,7 @@ function PageView({ page }: { page: SettingsPage }) {
     case 'sandbox': return <SandboxPage />;
     case 'containerImages': return <ImageManager scope="shared" />;
     case 'allDevices': return <DevicesPage view="host" />;
+    case 'deviceStorage': return <DeviceStoragePage />;
   }
 }
 

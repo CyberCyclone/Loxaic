@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ScrollView } from 'react-native';
 import { Box } from '@/components/ui/box';
 import { HStack } from '@/components/ui/hstack';
@@ -25,7 +25,10 @@ import {
   SHARE_WARNING,
   sharingLine,
 } from '@/lib/devices';
-import type { DeviceView } from '@loxaic/api-client';
+import { getExecutors, type DeviceView, type ExecutorView } from '@loxaic/api-client';
+import { storageMachine } from '@/lib/deviceStorage';
+import { asksAgainOnReconnect } from '@/lib/deviceRepo';
+import { describeRequestError } from '@/lib/connection';
 
 /**
  * Devices (#371): the desktops of yours that run models of their own and
@@ -50,6 +53,7 @@ export function DevicesPage({ view }: { view: 'account' | 'host' }) {
   const [confirmShare, setConfirmShare] = useState<DeviceView | null>(null);
   const executor = useLocalExecutor();
   const remoteDesktops = otherDesktops(desktops ?? [], ownDesktopId(executor));
+  const machines = useConnectedMachines(view === 'account');
   const now = Date.now();
 
   const body = () => {
@@ -80,6 +84,57 @@ export function DevicesPage({ view }: { view: 'account' | 'host' }) {
             A desktop signed in to this server can download and run models of its own. They appear in the model picker
             under the machine’s name, beside this server’s.
           </Text>
+        )}
+
+        {view === 'account' && (
+          // Storage: what Loxaic made in each connected desktop's Loxaic
+          // folder, this one included, and cleaning it up (DeviceStoragePage).
+          <VStack space="sm">
+            <Text size="xs" className="text-muted-foreground">
+              Storage
+            </Text>
+            {machines.error !== null ? (
+              <HStack space="sm" className="items-center">
+                <Text testID="devices.storage.loadError" size="sm" className="min-w-0 flex-1 text-muted-foreground">
+                  {machines.error}
+                </Text>
+                <Button testID="devices.storage.retry" size="sm" variant="outline" isDisabled={!reachable} onPress={() => { void machines.refresh(); }}>
+                  <ButtonText>Try again</ButtonText>
+                </Button>
+              </HStack>
+            ) : machines.list === null ? (
+              <Spinner testID="devices.storage.loading" size="small" className="self-start" />
+            ) : machines.list.length === 0 ? (
+              <Text testID="devices.storage.none" size="sm" className="text-muted-foreground">
+                None of your desktops is connected. Open Loxaic on one to see what is in its Loxaic folder.
+              </Text>
+            ) : (
+              machines.list.map((m) => {
+                const s = storageMachine(m);
+                return (
+                  <HStack key={m.id} testID={`devices.storage.${m.id}`} space="sm" className="items-center rounded-lg border border-border bg-card p-3">
+                    <VStack className="min-w-0 flex-1">
+                      <Text size="sm" className="font-medium text-foreground" numberOfLines={1} style={TRUNCATE_TEXT}>
+                        {m.name}
+                      </Text>
+                      <Text testID={`devices.storage.${m.id}.line`} size="2xs" className="text-muted-foreground" numberOfLines={2}>
+                        {s.line}
+                      </Text>
+                    </VStack>
+                    <Button
+                      testID={`devices.storage.${m.id}.open`}
+                      size="sm"
+                      variant="outline"
+                      isDisabled={!s.opens || !reachable}
+                      onPress={() => { panel.push({ page: 'deviceStorage', params: { executor: m.id, name: m.name } }); }}
+                    >
+                      <ButtonText>Storage</ButtonText>
+                    </Button>
+                  </HStack>
+                );
+              })
+            )}
+          </VStack>
         )}
 
         {view === 'account' && remoteDesktops.length > 0 && (
@@ -264,4 +319,30 @@ export function DevicesPage({ view }: { view: 'account' | 'host' }) {
       />
     </VStack>
   );
+}
+
+/** Your desktops connected to this server now, for the Storage section;
+ * "could not ask" kept apart from "none". */
+function useConnectedMachines(enabled: boolean) {
+  const [list, setList] = useState<ExecutorView[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const reachable = useServerReachable();
+  const refresh = useCallback(async () => {
+    try {
+      setList(await getExecutors());
+      setError(null);
+    } catch (err) {
+      setError(describeRequestError(err, "Couldn't ask which of your desktops are connected."));
+    }
+  }, []);
+  useEffect(() => {
+    if (enabled) void refresh();
+  }, [enabled, refresh]);
+  // What could not be asked is asked again when the server is back.
+  const wasReachable = useRef(reachable);
+  useEffect(() => {
+    if (enabled && asksAgainOnReconnect(wasReachable.current, reachable, error !== null)) void refresh();
+    wasReachable.current = reachable;
+  }, [enabled, reachable, error, refresh]);
+  return { list, error, refresh };
 }

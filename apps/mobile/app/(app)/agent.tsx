@@ -59,6 +59,7 @@ import { SubAgentPanel } from '@/components/subagents/SubAgentPanel';
 import { SubAgentsList } from '@/components/subagents/SubAgentsList';
 import { PLAN_ACCEPTED_MESSAGE, PLAN_REJECTED_MESSAGE, formatAnswers, type PlanStatus, type QuestionsStatus } from '@/lib/plan';
 import { DeleteConversationModal } from '@/components/chat/DeleteConversationModal';
+import { madeFolder } from '@/lib/deleteMessage';
 import { NoRoomModal } from '@/components/chat/NoRoomModal';
 import { RewindModal } from '@/components/chat/RewindModal';
 import { useRewindRetry, type ComposerSeed } from '@/hooks/useRewindRetry';
@@ -775,12 +776,14 @@ export default function AgentScreen() {
         // Its own workspace, not the one currently selected: deleting from the
         // thread list can name a run other than the open one.
         workspaceKind={deletingRun?.workspace?.kind ?? 'scratch'}
+        // Only a run the server has, whose folder Loxaic made for it.
+        folderOf={deletingRun && isServerConvId(deletingRun.id) && madeFolder(deletingRun.workspace) ? deletingRun.id : null}
         retentionDays={config ? config.deletedChatRetentionDays : undefined}
         onCancel={() => { setDeletingId(null); }}
-        onConfirm={() => {
+        onConfirm={({ removeFolder }) => {
           const id = deletingId;
           setDeletingId(null);
-          if (id) void handleDelete(id);
+          if (id) void handleDelete(id, { removeFolder });
         }}
       />
       <PlanPanel

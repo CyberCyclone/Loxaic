@@ -4,10 +4,14 @@
  * and what folders they chose on them, is not something another user (or an
  * admin) has a reason to see.
  */
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { authenticate } from "../auth/middleware";
 import { getExecutor, listExecutors } from "../executor/registry.ts";
 import { listLocalRepos } from "../executor/local-repos.ts";
+import { cleanUpStorage, getStorage, removeStorageEntry, StorageUnavailableError } from "../agent/workspace-storage.ts";
+
+/** The answer for a machine that is not the caller's, or not connected. */
+const NOT_CONNECTED = { error: "That machine is not connected" };
 
 export function executorRoutes(app: FastifyInstance) {
   app.get("/v1/executors", async (request, reply) => {
@@ -40,4 +44,58 @@ export function executorRoutes(app: FastifyInstance) {
     // Null: a machine that cannot say (no Loxaic folder, or too old) has none to offer.
     return repos ?? [];
   });
+
+  // A machine's Storage settings: what is in its Loxaic folder, which chats
+  // use each folder, and what holds work found nowhere else
+  // (agent/workspace-storage.ts). Owner-only; removal decided from a fresh
+  // listing, never from a path the client sends beyond naming one.
+  const storageRoute = <T>(run: (id: string, body: Record<string, unknown>) => Promise<T | null>) =>
+    async (request: FastifyRequest<{ Params: { id: string }; Body?: unknown }>, reply: FastifyReply) => {
+      const userId = await authenticate(request, reply);
+      if (getExecutor(request.params.id)?.userId !== userId) {
+        reply.code(404);
+        return NOT_CONNECTED;
+      }
+      const body = request.body && typeof request.body === "object" ? (request.body as Record<string, unknown>) : {};
+      try {
+        const out = await run(request.params.id, body);
+        if (out === null) {
+          reply.code(404);
+          return NOT_CONNECTED;
+        }
+        return out;
+      } catch (err) {
+        if (err instanceof StorageUnavailableError) {
+          reply.code(409);
+          return { error: err.message, code: err.code };
+        }
+        if (err instanceof BadRequest) {
+          reply.code(400);
+          return { error: err.message };
+        }
+        reply.code(502);
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    };
+
+  app.get("/v1/executors/:id/storage", storageRoute((id) => getStorage(id)));
+
+  app.post(
+    "/v1/executors/:id/storage/cleanup",
+    storageRoute((id, body) => {
+      if (body.mode !== "abandoned" && body.mode !== "all") throw new BadRequest("mode must be abandoned or all");
+      return cleanUpStorage(id, body.mode);
+    }),
+  );
+
+  // "Remove anyway": one folder Loxaic made, work and all.
+  app.post(
+    "/v1/executors/:id/storage/remove",
+    storageRoute((id, body) => {
+      if (typeof body.path !== "string" || body.path === "") throw new BadRequest("path must be a folder's path");
+      return removeStorageEntry(id, body.path);
+    }),
+  );
 }
+
+class BadRequest extends Error {}

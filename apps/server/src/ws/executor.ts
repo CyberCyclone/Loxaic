@@ -109,6 +109,7 @@ function validateHello(raw: ExecutorToServer): HelloMessage | null {
       ...(typeof caps.files === "boolean" ? { files: caps.files } : {}),
       ...(typeof caps.makeDir === "boolean" ? { makeDir: caps.makeDir } : {}),
       ...(typeof caps.repos === "boolean" ? { repos: caps.repos } : {}),
+      ...(typeof caps.storage === "boolean" ? { storage: caps.storage } : {}),
     },
     roots,
     ...(defaultRoot ? { defaultRoot } : {}),

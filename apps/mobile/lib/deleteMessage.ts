@@ -16,6 +16,9 @@ export function deleteConversationMessage(
   area: 'chat' | 'agent',
   retentionDays: number | null | undefined,
   workspaceKind?: WorkspaceKind,
+  /** The local folder is one Loxaic made for this run (`madeFolder`), which
+   * the dialog asks about below the message. */
+  madeFolder = false,
 ): string {
   const noun = area === 'agent' ? 'run' : 'chat'
   const shared = `“${title}” will be removed for you and for anyone it is shared with.`
@@ -34,7 +37,9 @@ export function deleteConversationMessage(
     area !== 'agent'
       ? ''
       : workspaceKind === 'local'
-        ? ' The folder on your own machine is left exactly as it is — only the conversation goes.' +
+        ? (madeFolder
+            ? ' Loxaic made its folder on your machine for this run; it stays unless you remove it below.'
+            : ' The folder on your own machine is left exactly as it is — only the conversation goes.') +
           // The rewind copies of files the agent changed (#166) live in that
           // machine's home, not the folder, and only a connected machine can
           // be asked to remove them.
@@ -55,6 +60,103 @@ export function deleteConversationMessage(
     `${shared}${workspace} This server keeps deleted ${noun}s for ${days} so an administrator can ` +
     `review them, and then erases them. You cannot reach it again yourself.`
   )
+}
+
+/** The part of a stored workspace this module reads. */
+interface LocalWorkspaceShape {
+  kind: string
+  newFolder?: boolean
+  github?: object | null
+}
+
+/**
+ * Whether a run's folder is one Loxaic made for it (a new folder, or a
+ * worktree in a clone), which deleting it asks about. A folder the person
+ * picked, or a clone used as it is, is theirs and is never offered. Read from
+ * the stored workspace (`worktreeOf`) or, for a run started on this device,
+ * the choice it was started with (`worktree`); the server judges it again.
+ */
+export function madeFolder(workspace: LocalWorkspaceShape | null | undefined): boolean {
+  const github = workspace?.github as { worktreeOf?: unknown; worktree?: unknown } | null | undefined
+  return (
+    workspace?.kind === 'local' &&
+    (workspace.newFolder === true || typeof github?.worktreeOf === 'string' || github?.worktree === true)
+  )
+}
+
+/** What the server says of a run's folder (`getConversationFolder`), with
+ * the two answers it can't give: still asking, and could not ask. */
+export type FolderAnswer =
+  | 'checking'
+  | 'failed'
+  | null
+  | ({ path: string; kind: 'folder' | 'worktree'; machine: string } & (
+      // `git` (absent from an older server): a clone or worktree, so what git
+      // ignores there goes with it.
+      | { state: 'removable'; git?: boolean }
+      | { state: 'offline' }
+      | { state: 'tooOld' }
+      | { state: 'shared'; chats: number }
+      | { state: 'work'; work: { work: 'none' | 'uncommitted' | 'unpushed' | 'stashed' | 'notGit' | 'unknown' | 'unchecked'; detail?: string } }
+    ))
+
+export interface FolderChoice {
+  /** Offer "Delete the run and its folder". */
+  offerRemove: boolean
+  removeLabel: string
+  /** Why it is not offered, or that it is being checked; null when nothing needs saying. */
+  note: string | null
+}
+
+const WORK_REASON = {
+  none: '',
+  uncommitted: 'has changes that are not committed',
+  unpushed: 'has commits that are not on GitHub',
+  stashed: 'has stashed changes',
+  notGit: 'has files that are not in git',
+  unknown: "couldn't be checked for work",
+  // Only Storage says this, but the answer's type allows it.
+  unchecked: "couldn't be checked for work",
+} as const
+
+/** Said wherever a folder can be removed: the work check counts nothing git
+ * ignores, which would keep nearly every clone (node_modules, build output). */
+export const IGNORED_GO = 'Files git ignores there, such as .env or node_modules, go with it.'
+
+/** Whether the dialog's message may say the folder stays "unless you remove
+ * it below": only while that choice is offered, or still being checked. */
+export function offersRemovalBelow(answer: FolderAnswer): boolean {
+  return answer === 'checking' || folderChoice(answer).offerRemove
+}
+
+/** What the delete dialog offers for a run's folder, and says when it can't. */
+export function folderChoice(answer: FolderAnswer): FolderChoice {
+  if (answer === null) return { offerRemove: false, removeLabel: '', note: null }
+  if (answer === 'checking') return { offerRemove: false, removeLabel: '', note: 'Checking its folder…' }
+  if (answer === 'failed') {
+    return { offerRemove: false, removeLabel: '', note: "Couldn't check its folder, so it stays. You can remove it later from Storage in Settings → Devices." }
+  }
+  const noun = answer.kind === 'worktree' ? 'worktree' : 'folder'
+  const later = `Remove it later from ${answer.machine}'s Storage in Settings → Devices.`
+  const removeLabel = `Delete the run and its ${noun}`
+  switch (answer.state) {
+    case 'removable':
+      return { offerRemove: true, removeLabel, note: answer.git === false ? null : IGNORED_GO }
+    case 'offline':
+      return { offerRemove: false, removeLabel, note: `${answer.machine} is offline, so its ${noun} stays. ${later}` }
+    case 'tooOld':
+      return { offerRemove: false, removeLabel, note: `Loxaic on ${answer.machine} is too old to remove its ${noun}, so it stays. Update it there.` }
+    case 'shared':
+      return {
+        offerRemove: false,
+        removeLabel,
+        note: `${answer.chats === 1 ? 'Another run works' : `${String(answer.chats)} other runs work`} in its ${noun}, so it stays.`,
+      }
+    case 'work': {
+      const detail = answer.work.work === 'unknown' && answer.work.detail ? ` (${answer.work.detail})` : ''
+      return { offerRemove: false, removeLabel, note: `Its ${noun} ${WORK_REASON[answer.work.work]}${detail}, so it stays. ${later}` }
+    }
+  }
 }
 
 /**

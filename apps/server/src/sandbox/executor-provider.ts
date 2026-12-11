@@ -40,6 +40,7 @@ import { GIT_NO_PROMPT, gitSafeArgs } from "./git.ts";
 import { unsafeGitConfig } from "./git-config-guard.ts";
 import { repoOfOrigin, sameRepo } from "../executor/origin.ts";
 import { withoutCredentials } from "../executor/repos.ts";
+import type { FolderWorkAnswer } from "../agent/storage-plan.ts";
 import type { CreateSandboxConfig, SandboxFiles, SandboxHandle, SandboxProvider, TerminalSession } from "./provider.ts";
 
 export function encodeExecutorRef(executorId: string, ref: string): string {
@@ -188,8 +189,8 @@ function makeHandle(executorId: string, ref: string): SandboxHandle {
       await call("start", {});
     },
 
-    // Neither touches the user's *folder* — it is theirs and predates us —
-    // except that destroy removes a clean worktree Loxaic made itself. For a direct workspace there is nothing else to act on, so
+    // Neither touches the user's *folder*: one Loxaic made goes only when the
+    // person says so (removeLoxaicFolder). For a direct workspace there is nothing else to act on, so
     // forgetting the row is the whole operation; a container-isolated one has
     // a container to pause and, for destroy, to remove. Either way an offline
     // machine has nothing reachable, and skipping is right: the container is
@@ -201,13 +202,6 @@ function makeHandle(executorId: string, ref: string): SandboxHandle {
 
     async destroy() {
       if (!isOnline(executorId)) return;
-      // The one folder this does act on: a worktree Loxaic made in the
-      // person's clone, and only while it holds no work (removeWorktree).
-      if (!isContainerRef(ref) && ref.includes(WORKTREES_DIR)) {
-        await removeWorktree(executorId, ref).catch((err: unknown) => {
-          console.warn(`could not remove the worktree ${ref}: ${(err as Error).message}`);
-        });
-      }
       await call("destroy", {}).catch(() => undefined);
     },
   };
@@ -390,28 +384,103 @@ async function worktreeOnMachine(
 }
 
 /**
- * When a sandbox on a worktree Loxaic made is destroyed (its conversation
- * deleted, or abandoned long enough to be reaped): the worktree goes if it is
- * clean (git refuses one with changes without --force, never passed here),
- * and then its branch, if a remote branch already holds all of it.
+ * What `folder` on the machine holds that is nowhere else: uncommitted
+ * changes (its own, or a worktree's inside it), commits on no remote, or, for
+ * a folder that is not a git work tree of its own, any file at all. Git runs
+ * only after the clone's config passes `unsafeGitConfig`, as for a worktree.
  */
-async function removeWorktree(executorId: string, worktree: string): Promise<void> {
-  const at = worktree.lastIndexOf(WORKTREES_DIR);
-  if (at <= 0 || worktree.slice(at + WORKTREES_DIR.length).includes("/")) return;
-  const { ref } = await callExecutor<CreateResult>(executorId, "create", { path: worktree.slice(0, at), isolation: "direct" });
-  const git = cloneGit(makeHandle(executorId, ref));
-  const branch = (await git(["-C", worktree, "symbolic-ref", "--short", "-q", "HEAD"])).stdout.trim();
-  // Only a worktree on a branch Loxaic made for exactly this folder.
-  if (branch === "" || (await git(["config", "--local", "--get", `branch.${branch}.${MARKER}`])).stdout.trim() !== worktree) return;
-  const removed = await git(["worktree", "remove", worktree]);
-  if (removed.exitCode !== 0) {
-    console.warn(`kept the worktree ${worktree}: ${lastLines(removed)}`);
-    return;
+export async function folderWork(executorId: string, folder: string, kind: "folder" | "worktree"): Promise<FolderWorkAnswer> {
+  const { ref } = await callExecutor<CreateResult>(executorId, "create", { path: folder, isolation: "direct" });
+  const handle = makeHandle(executorId, ref);
+  const git = cloneGit(handle);
+  // The top of a work tree of its own: an empty way up. A folder inside some
+  // other repository is not, and is judged by its files.
+  const top = await git(["rev-parse", "--show-cdup"]);
+  if (top.exitCode !== 0 || top.stdout.trim() !== "") {
+    return { work: (await handle.fileTree()).length === 0 ? "none" : "notGit" };
   }
-  // The branch goes only if a remote branch already holds every commit on it
-  // (nothing made, or all of it pushed): work that is nowhere else stays.
-  const onRemote = await git(["branch", "-r", "--contains", `refs/heads/${branch}`]);
-  if (onRemote.exitCode === 0 && onRemote.stdout.trim() !== "") await git(["branch", "-D", branch]);
+  const config = await git(["config", "--local", "--includes", "--null", "--list"]);
+  const unsafe = unsafeGitConfig(config.stdout);
+  if (config.exitCode !== 0) return { work: "unknown", detail: `git could not read its config: ${lastLines(config)}` };
+  if (unsafe.length > 0) return { work: "unknown", detail: `its git config sets ${unsafe.join(", ")}` };
+
+  const trees = [handle.workdir];
+  if (kind === "folder") {
+    // A clone's worktrees inside it go with it: their changes count too.
+    const listed = await git(["worktree", "list", "--porcelain"]);
+    const inside = `${handle.workdir}${WORKTREES_DIR}`;
+    for (const line of listed.stdout.split("\n")) {
+      const wt = line.startsWith("worktree ") ? line.slice("worktree ".length) : "";
+      if (wt.startsWith(inside)) trees.push(wt);
+    }
+  }
+  for (const tree of trees) {
+    const status = await git(["-C", tree, "status", "--porcelain"]);
+    // A worktree whose folder is already gone holds nothing.
+    if (status.exitCode !== 0 && tree !== handle.workdir) continue;
+    if (status.exitCode !== 0) return { work: "unknown", detail: `git status failed: ${lastLines(status)}` };
+    if (status.stdout.trim() !== "") return { work: "uncommitted" };
+  }
+  // A stash lives in the clone, so it goes only with the clone: a worktree's
+  // removal leaves it where it is.
+  if (kind === "folder" && (await git(["rev-parse", "-q", "--verify", "refs/stash"])).exitCode === 0) return { work: "stashed" };
+  // A worktree: its own branch. A clone: every branch, its worktrees' too.
+  const ahead = await git(["rev-list", "--count", kind === "worktree" ? "HEAD" : "--branches", "--not", "--remotes"]);
+  if (ahead.exitCode !== 0) return { work: "unknown", detail: `git rev-list failed: ${lastLines(ahead)}` };
+  return { work: Number(ahead.stdout.trim()) > 0 ? "unpushed" : "none" };
+}
+
+/**
+ * Removes a folder or worktree Loxaic made on the machine. The caller has
+ * already decided it may go (agent/workspace-storage.ts); the executor checks
+ * again that it is one Loxaic made (executor/folders.ts).
+ *
+ * A worktree is taken out of its clone's git as well (`git worktree remove`
+ * on that one path, never `prune`), and its branch goes when Loxaic made it
+ * for exactly this worktree and a remote holds it, or the person said to
+ * remove it anyway (`force`). Unless forced, git's own refusal of a worktree
+ * with changes is the last guard: anything written since the work check
+ * keeps it, and the reason is returned. (A clean worktree git refuses only
+ * for its submodules is forced after one more status check.)
+ *
+ * Returns why it was kept, or null when it went.
+ */
+export async function removeLoxaicFolder(executorId: string, folder: string, kind: "folder" | "worktree", opts: { force: boolean }): Promise<string | null> {
+  const at = folder.lastIndexOf(WORKTREES_DIR);
+  if (kind === "worktree" && at > 0 && !folder.slice(at + WORKTREES_DIR.length).includes("/")) {
+    const { ref } = await callExecutor<CreateResult>(executorId, "create", { path: folder.slice(0, at), isolation: "direct" });
+    const git = cloneGit(makeHandle(executorId, ref));
+    const config = await git(["config", "--local", "--includes", "--null", "--list"]);
+    // A clone whose config git would act on gets no git run in it: the folder
+    // still goes, and git lists the worktree as prunable.
+    if (config.exitCode === 0 && unsafeGitConfig(config.stdout).length === 0) {
+      const branch = (await git(["-C", folder, "symbolic-ref", "--short", "-q", "HEAD"])).stdout.trim();
+      const marked = branch !== "" && (await git(["config", "--local", "--get", `branch.${branch}.${MARKER}`])).stdout.trim() === folder;
+      const removed = await git(["worktree", "remove", ...(opts.force ? ["--force"] : []), folder]);
+      let registered = false;
+      if (removed.exitCode !== 0 && !opts.force) {
+        // git refuses a worktree with a submodule in it however clean, and
+        // nothing else would remove it. Forced only if it is clean right now,
+        // submodules included: anything written since the work check keeps it.
+        const now = await git(["-C", folder, "status", "--porcelain", "--ignore-submodules=none"]);
+        if (now.exitCode !== 0 || now.stdout.trim() !== "") return `git kept it: ${lastLines(removed)}`;
+        const forced = await git(["worktree", "remove", "--force", folder]);
+        if (forced.exitCode !== 0) return `git kept it: ${lastLines(forced)}`;
+      } else if (removed.exitCode !== 0) {
+        await callExecutor(executorId, "removeFolder", { path: folder });
+        // Its folder gone, git takes the registration out; an older git may
+        // not, and then the branch stays checked out there and is kept.
+        registered = (await git(["worktree", "remove", "--force", folder])).exitCode !== 0;
+      }
+      if (marked && !registered) {
+        const onRemote = await git(["branch", "-r", "--contains", `refs/heads/${branch}`]);
+        if (opts.force || (onRemote.exitCode === 0 && onRemote.stdout.trim() !== "")) await git(["branch", "-D", branch]);
+      }
+      return null;
+    }
+  }
+  await callExecutor(executorId, "removeFolder", { path: folder });
+  return null;
 }
 
 function lastLines(r: { stdout: string; stderr: string }): string {
