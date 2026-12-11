@@ -139,7 +139,7 @@ export function DeviceStoragePage() {
       <VStack space="md" className="p-4">
         {loadError !== null && (
           <Text testID="storage.loadError" size="sm" className="text-warning">
-            {`${loadError} What is shown is from before.`}
+            {`Couldn't ask ${machine} again: ${loadError.replace(/\.$/, '')}. What is shown is from before.`}
           </Text>
         )}
         <VStack space="xs">
