@@ -76,6 +76,11 @@ describe('storageRows', () => {
     expect(r.lines).toEqual(["Couldn't be checked for work, so a clean-up keeps it (its git config sets core.fsmonitor)."])
   })
 
+  it('says a stash keeps a folder', () => {
+    const [r] = storageRows({ root: '/L', entries: [entry({ name: 'x', usedBy: [], abandoned: true, work: { work: 'stashed' } })] })
+    expect(r.lines).toEqual(['Abandoned: no chat on this server uses it.', 'Has stashed changes, so a clean-up keeps it.'])
+  })
+
   it('names a folder by its repository and branch, a worktree by its branch, and falls back to the folder name', () => {
     const rows = storageRows(storage())
     expect(rows.map((r) => [r.title, r.detail])).toEqual([
@@ -116,7 +121,7 @@ describe('cleanupChoice', () => {
     const all = cleanupChoice(storage(), 'all')
     expect(cleanupLabel('abandoned', abandoned)).toBe('Remove abandoned (3 folders, 6 MB)')
     expect(cleanupLabel('all', { ...all, count: 1, partial: true })).toBe('Remove everything Loxaic made (1 folder, at least 8 MB)')
-    expect(cleanupNote(abandoned, all)).toMatch(/never removed.*stays\. Removing everything takes the folders of 1 chat still using them/)
+    expect(cleanupNote(abandoned, all)).toMatch(/never removed.*stays\. Files git ignores .* go with their folder\. Removing everything takes the folders of 1 chat still using them/)
     const none = { count: 0, bytes: 0, partial: false, kept: 0, chats: 0 }
     expect(cleanupNote(none, none)).toMatch(/nothing to remove right now/)
   })

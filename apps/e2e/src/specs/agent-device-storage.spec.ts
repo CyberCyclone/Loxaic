@@ -10,7 +10,7 @@
  * agent-device-github.spec.ts. Every removal is read back from its disk.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -96,6 +96,16 @@ async function askToDelete(runId: string): Promise<void> {
 /** A storage row's testID. */
 const entry = (p: string) => `storage.entry.${encodeURIComponent(toWirePath(p))}`;
 
+function made_(p: string, what: string): string {
+  if (!p) throw new Error(`[e2e] ${what} was never made: its set-up case did not run`);
+  return p;
+}
+
+/** Whether the machine can be made unable to read its own folder by taking
+ * away its permissions: not on Windows (chmod there only sets read-only),
+ * and not as root, who reads it anyway. */
+const CAN_LOCK_FOLDER = process.platform !== 'win32' && process.getuid?.() !== 0;
+
 describe('the folders Loxaic makes on one of your desktops', () => {
   const creds = uniqueCreds();
   let base: string;
@@ -104,10 +114,18 @@ describe('the folders Loxaic makes on one of your desktops', () => {
   /** Runs by role: the clone's, and two on worktrees of it. */
   const runs = { clone: '', kept: '', removed: '' };
   let clone = '';
-  const worktrees = () => path.join(clone, '.loxaic', 'worktrees');
+  const paths = { kept: '', removed: '' };
+  /** What the set-up cases made. Read through here, a later case fails at
+   * once when one did not run, rather than writing into (or removing from)
+   * the working directory with an empty path. */
+  const need = {
+    get clone() { return made_(clone, 'the clone'); },
+    get kept() { return made_(paths.kept, 'the kept worktree'); },
+    get removed() { return made_(paths.removed, 'the removed worktree'); },
+  };
+  const worktrees = () => path.join(need.clone, '.loxaic', 'worktrees');
   const made = () => (existsSync(worktrees()) ? readdirSync(worktrees()).filter((f) => !f.startsWith('.')).sort() : []);
   const worktreeOf = (runWorktrees: string[]) => made().find((w) => !runWorktrees.includes(w)) ?? '';
-  const paths = { kept: '', removed: '' };
 
   before(async function () {
     this.timeout(90_000);
@@ -160,7 +178,7 @@ describe('the folders Loxaic makes on one of your desktops', () => {
     this.timeout(3 * 60_000);
     runs.removed = await runOnRepo(creds, desktop);
     expect(made()).toHaveLength(2);
-    paths.removed = path.join(worktrees(), worktreeOf([path.basename(paths.kept)]));
+    paths.removed = path.join(worktrees(), worktreeOf([path.basename(need.kept)]));
   });
 
   it('keeps a worktree with changes in it, saying why, and offers no removal', async function () {
@@ -176,39 +194,40 @@ describe('the folders Loxaic makes on one of your desktops', () => {
 
   it('asks whether a run’s worktree goes with it, and removes only that one', async function () {
     this.timeout(2 * 60_000);
-    rmSync(path.join(paths.removed, 'notes.txt'));
-    const branch = git(paths.removed, 'rev-parse', '--abbrev-ref', 'HEAD');
+    rmSync(path.join(need.removed, 'notes.txt'));
+    const branch = git(need.removed, 'rev-parse', '--abbrev-ref', 'HEAD');
     await askToDelete(runs.removed);
     await waitForVisible('agent.deleteConfirm.removeFolder', 30_000);
     await waitForTextIn('agent.deleteConfirm.removeFolder', 'Delete the run and its worktree');
     await waitForTextIn('agent.deleteConfirm.confirm', 'Delete the run, keep its worktree');
+    await waitForFreshText('agent.deleteConfirm.folderNote', 'Files git ignores there, such as .env or node_modules, go with it.');
     await shot('storage-delete-ask');
     await tap('agent.deleteConfirm.removeFolder');
     await waitForAbsent('agent.deleteConfirm.dialog');
-    await browser.waitUntil(() => !existsSync(paths.removed), { timeout: 30_000, timeoutMsg: 'the worktree was never removed' });
+    await browser.waitUntil(() => !existsSync(need.removed), { timeout: 30_000, timeoutMsg: 'the worktree was never removed' });
     // Out of the clone's git too, its branch (nothing on it) gone, the rest as it was.
-    expect(git(clone, 'worktree', 'list', '--porcelain')).not.toContain(paths.removed);
-    expect(git(clone, 'branch', '--list', branch)).toBe('');
-    expect(existsSync(paths.kept)).toBe(true);
-    expect(existsSync(path.join(clone, 'src', 'math.js'))).toBe(true);
+    expect(git(need.clone, 'worktree', 'list', '--porcelain')).not.toContain(need.removed);
+    expect(git(need.clone, 'branch', '--list', branch)).toBe('');
+    expect(existsSync(need.kept)).toBe(true);
+    expect(existsSync(path.join(need.clone, 'src', 'math.js'))).toBe(true);
   });
 
   it('keeps the worktree when told to, deleting only the run', async function () {
     this.timeout(2 * 60_000);
-    rmSync(path.join(paths.kept, 'notes.txt'));
+    rmSync(path.join(need.kept, 'notes.txt'));
     await askToDelete(runs.kept);
     await waitForVisible('agent.deleteConfirm.removeFolder', 30_000);
     await tap('agent.deleteConfirm.confirm');
     await waitForAbsent('agent.deleteConfirm.dialog');
     // Give the detached cleanup the time it would take to remove it.
     await browser.pause(3000);
-    expect(existsSync(path.join(paths.kept, 'src', 'math.js'))).toBe(true);
+    expect(existsSync(path.join(need.kept, 'src', 'math.js'))).toBe(true);
   });
 
   it('lists every folder in the desktop’s Loxaic folder: in use, abandoned, the person’s own, and what holds work', async function () {
     this.timeout(2 * 60_000);
     // Work in the abandoned worktree, which a clean-up must keep.
-    writeFileSync(path.join(paths.kept, 'draft.txt'), 'unsaved\n');
+    writeFileSync(path.join(need.kept, 'draft.txt'), 'unsaved\n');
     await openDevices();
     await scrollTo(`devices.storage.${desktop.id}`);
     await waitForFreshText(`devices.storage.${desktop.id}.line`, toWirePath(loxaic));
@@ -217,13 +236,13 @@ describe('the folders Loxaic makes on one of your desktops', () => {
     await waitForVisible('storage.root', 60_000);
     await waitForFreshText('storage.root', toWirePath(loxaic));
     // Named by what they hold, with the chats that use them.
-    await waitForExactText(`${entry(clone)}.title`, 'e2e/bugfix-app');
-    await waitForFreshText(`${entry(clone)}.detail`, `${path.basename(clone)} · on ${git(clone, 'rev-parse', '--abbrev-ref', 'HEAD')}`);
-    await waitForFreshText(`${entry(clone)}.chat.${runs.clone}`, TOOL_PROMPT);
-    await waitForExactText(`${entry(paths.kept)}.title`, `Worktree on ${git(paths.kept, 'rev-parse', '--abbrev-ref', 'HEAD')}`);
-    expect(await isVisible(`${entry(paths.kept)}.chat.${runs.kept}`)).toBe(false);
-    await waitForFreshText(`${entry(paths.kept)}.status`, 'Abandoned: no chat on this server uses it.');
-    await waitForFreshText(`${entry(paths.kept)}.status`, 'Has changes that are not committed, so a clean-up keeps it.');
+    await waitForExactText(`${entry(need.clone)}.title`, 'e2e/bugfix-app');
+    await waitForFreshText(`${entry(need.clone)}.detail`, `${path.basename(need.clone)} · on ${git(need.clone, 'rev-parse', '--abbrev-ref', 'HEAD')}`);
+    await waitForFreshText(`${entry(need.clone)}.chat.${runs.clone}`, TOOL_PROMPT);
+    await waitForExactText(`${entry(need.kept)}.title`, `Worktree on ${git(need.kept, 'rev-parse', '--abbrev-ref', 'HEAD')}`);
+    expect(await isVisible(`${entry(need.kept)}.chat.${runs.kept}`)).toBe(false);
+    await waitForFreshText(`${entry(need.kept)}.status`, 'Abandoned: no chat on this server uses it.');
+    await waitForFreshText(`${entry(need.kept)}.status`, 'Has changes that are not committed, so a clean-up keeps it.');
     await waitForFreshText(`${entry(path.join(loxaic, LEFT_BEHIND))}.status`, 'Abandoned: no chat on this server uses it.');
     await waitForFreshText(`${entry(path.join(loxaic, 'my-project'))}.status`, 'Yours: Loxaic did not make it, so it is never cleaned up.');
     expect(await byTestId(`${entry(path.join(loxaic, 'my-project'))}.status`).getText()).not.toContain('clean-up keeps it');
@@ -239,28 +258,29 @@ describe('the folders Loxaic makes on one of your desktops', () => {
     // The clone holds the first run's uncommitted notes.txt, so even
     // everything leaves it: only the empty folder goes either way.
     await waitForFreshText('storage.cleanupConfirm.all.label', 'Remove everything Loxaic made (1 folder');
+    await waitForFreshText('storage.cleanupConfirm.note', "Files git ignores (.env, node_modules, build output) don't count as work and go with their folder.");
     await shot('storage-cleanup-ask');
     await tap('storage.cleanupConfirm.abandoned');
     await waitForAbsent('storage.cleanupConfirm.dialog');
     await waitForTextIn('storage.result', 'Removed 1 folder. Kept', 60_000);
     expect(existsSync(path.join(loxaic, LEFT_BEHIND))).toBe(false);
-    expect(existsSync(path.join(paths.kept, 'draft.txt'))).toBe(true);
-    expect(existsSync(clone)).toBe(true);
+    expect(existsSync(path.join(need.kept, 'draft.txt'))).toBe(true);
+    expect(existsSync(need.clone)).toBe(true);
   });
 
   it('removes a folder with work in it only when told to by name', async function () {
     this.timeout(2 * 60_000);
-    await tapRow(`${entry(paths.kept)}.remove`);
+    await tapRow(`${entry(need.kept)}.remove`);
     await waitForVisible('storage.removeConfirm.dialog');
     await tap('storage.removeConfirm.confirm');
     await waitForTextIn('storage.result', 'Removed 1 folder.', 60_000);
-    expect(existsSync(paths.kept)).toBe(false);
-    await waitForAbsent(entry(paths.kept));
+    expect(existsSync(need.kept)).toBe(false);
+    await waitForAbsent(entry(need.kept));
   });
 
   it('cleans up everything Loxaic made, a live chat’s clone included, and never the person’s own', async function () {
     this.timeout(2 * 60_000);
-    rmSync(path.join(clone, 'notes.txt'));
+    rmSync(path.join(need.clone, 'notes.txt'));
     await waitForVisible('storage.cleanup');
     // Wait out the reload the last removal started.
     await browser.waitUntil(async () => byTestId('storage.cleanup').isEnabled(), { timeout: 60_000 });
@@ -269,9 +289,34 @@ describe('the folders Loxaic makes on one of your desktops', () => {
     await waitForFreshText('storage.cleanupConfirm.note', 'Removing everything takes the folders of 1 chat still using them');
     await tap('storage.cleanupConfirm.all');
     await waitForTextIn('storage.result', 'Removed 1 folder.', 60_000);
-    expect(existsSync(clone)).toBe(false);
+    expect(existsSync(need.clone)).toBe(false);
     expect(existsSync(path.join(loxaic, 'my-project', 'mine.txt'))).toBe(true);
     await shot('storage-after');
+  });
+
+  it('asks nothing about a clean-up when it cannot ask the desktop again, and says why', async function () {
+    // The failure is made by taking the folder's permissions away.
+    if (!CAN_LOCK_FOLDER) this.skip();
+    this.timeout(2 * 60_000);
+    await browser.waitUntil(async () => byTestId('storage.cleanup').isEnabled(), { timeout: 60_000 });
+    const { mode } = statSync(loxaic);
+    chmodSync(loxaic, 0o000);
+    try {
+      await tapRow('storage.cleanup');
+      await waitForFreshText('storage.loadError', 'What is shown is from before.', 60_000);
+      // No question built on the counts from before.
+      expect(await isVisible('storage.cleanupConfirm.dialog')).toBe(false);
+      await shot('storage-cleanup-unreachable');
+    } finally {
+      chmodSync(loxaic, mode & 0o7777);
+    }
+    // Asked again, it answers, and the question comes.
+    await browser.waitUntil(async () => byTestId('storage.cleanup').isEnabled(), { timeout: 60_000 });
+    await tapRow('storage.cleanup');
+    await waitForVisible('storage.cleanupConfirm.dialog', 60_000);
+    await waitForAbsent('storage.loadError');
+    await tap('storage.cleanupConfirm.cancel');
+    await waitForAbsent('storage.cleanupConfirm.dialog');
     await closeSettingsPanel();
   });
 

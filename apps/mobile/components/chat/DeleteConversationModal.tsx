@@ -21,6 +21,7 @@ import { WarningConfirmModal } from '@/components/sandbox/WarningConfirmModal';
 import {
   deleteConversationMessage,
   folderChoice,
+  offersRemovalBelow,
   type FolderAnswer,
   type WorkspaceKind,
 } from '@/lib/deleteMessage';
@@ -101,7 +102,7 @@ export function DeleteConversationModal({
         <ModalBody scrollEnabled>
           <VStack space="sm">
             <Text size="sm" className="text-foreground">
-              {deleteConversationMessage(title, area, retentionDays, workspaceKind, true)}
+              {deleteConversationMessage(title, area, retentionDays, workspaceKind, offersRemovalBelow(answer))}
             </Text>
             {choice.note !== null && (
               <Text testID={`${prefix}.folderNote`} size="sm" className="text-muted-foreground">

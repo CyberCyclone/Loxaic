@@ -12,7 +12,7 @@ import { repoOfOrigin } from "../executor/origin.ts";
 
 /** What a folder holds that is nowhere else, as far as Loxaic can tell.
  * Anything but `none` keeps it out of a clean-up. */
-export type FolderWork = "none" | "uncommitted" | "unpushed" | "notGit" | "unknown";
+export type FolderWork = "none" | "uncommitted" | "unpushed" | "stashed" | "notGit" | "unknown";
 
 export interface FolderWorkAnswer {
   work: FolderWork;
@@ -94,6 +94,24 @@ export function classifyStorage(folders: readonly LocalFolder[], chats: readonly
   return folders.map((f) => entry(f, "folder", f.worktrees.map((wt) => entry(wt, "worktree", []))));
 }
 
+/**
+ * How many live chats other than `conversationId` work in `path` or a folder
+ * inside it. `roots` are every spelling of the Loxaic folder (the machine's
+ * real path and the one it announced): a worktree's workspace is named from
+ * the real one, a new folder's from the announced one.
+ */
+export function otherChatsUsing(chats: readonly ChatUse[], path: string, conversationId: string, roots: readonly string[]): number {
+  const rel = (p: string) => relativeTo(roots, p) ?? p;
+  const target = rel(path);
+  return chats.filter((c) => c.conversationId !== conversationId && (rel(c.path) === target || rel(c.path).startsWith(`${target}/`))).length;
+}
+
+/** The entries whose work is checked: only what Loxaic made, which is all a
+ * clean-up or Remove anyway can touch. Git never runs in the person's own. */
+export function workChecked(entries: readonly StorageEntry[]): StorageEntry[] {
+  return allEntries(entries).filter((e) => e.madeByLoxaic);
+}
+
 /** Every entry and worktree, flattened, in listing order. */
 export function allEntries(entries: readonly StorageEntry[]): StorageEntry[] {
   return entries.flatMap((e) => [e, ...e.worktrees]);
@@ -129,6 +147,8 @@ export function keptBecause(answer: FolderWorkAnswer): string {
       return "It has changes that are not committed.";
     case "unpushed":
       return "It has commits that are not on GitHub.";
+    case "stashed":
+      return "It has stashed changes.";
     case "notGit":
       return "It has files that are not in git, so they are nowhere else.";
     case "unknown":

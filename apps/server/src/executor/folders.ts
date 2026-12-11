@@ -94,8 +94,9 @@ async function worktreesDir(folder: string): Promise<string | null> {
   }
 }
 
-export async function listFolders(dir: string, wire: (p: string) => string, now = Date.now): Promise<LocalFolderList> {
-  const budget = { deadline: now() + SIZE_BUDGET_MS };
+export async function listFolders(dir: string, wire: (p: string) => string, now = Date.now, opts: { sizes?: boolean } = {}): Promise<LocalFolderList> {
+  // No sizes: a budget already spent, so every size is null at once.
+  const budget = { deadline: opts.sizes === false ? 0 : now() + SIZE_BUDGET_MS };
   const entries = (await readdir(dir, { withFileTypes: true }))
     .filter((e) => e.isDirectory() && !e.isSymbolicLink() && !e.name.startsWith("."))
     .sort((a, b) => a.name.localeCompare(b.name))

@@ -96,6 +96,14 @@ describe("listFolders", () => {
     expect(b.worktrees).toEqual([]);
   });
 
+  it("counts nothing when asked for no sizes, and still answers with its real root", async () => {
+    folder(path.join(root, A), 100);
+    folder(path.join(root, A, ".loxaic", "worktrees", WT), 7);
+    const found = (await service().handle("listFolders", { ref: toWirePath(root), sizes: false })) as LocalFolderList;
+    expect(found.root).toBe(toWirePath(root));
+    expect(found.folders).toEqual([expect.objectContaining({ name: A, sizeBytes: null, worktrees: [expect.objectContaining({ name: WT, sizeBytes: null })] })]);
+  });
+
   it("gives up a size it cannot count in time, rather than guessing", async () => {
     folder(path.join(root, A), 3);
     expect(await sizeOf(path.join(root, A), { deadline: Date.now() - 1 })).toBeNull();

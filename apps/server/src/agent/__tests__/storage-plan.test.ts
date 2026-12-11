@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LocalFolder } from "../../executor/protocol.ts";
-import { classifyStorage, cleanupTargets, findEntry, keptBecause, relativeTo } from "../storage-plan.ts";
+import { classifyStorage, cleanupTargets, findEntry, keptBecause, otherChatsUsing, relativeTo, workChecked } from "../storage-plan.ts";
 
 const REAL = "/private/var/me/Loxaic";
 const ANNOUNCED = "/var/me/Loxaic";
@@ -112,6 +112,45 @@ describe("findEntry and keptBecause", () => {
     expect(keptBecause({ work: "uncommitted" })).toMatch(/not committed/);
     expect(keptBecause({ work: "unpushed" })).toMatch(/not on GitHub/);
     expect(keptBecause({ work: "notGit" })).toMatch(/not in git/);
+    expect(keptBecause({ work: "stashed" })).toBe("It has stashed changes.");
     expect(keptBecause({ work: "unknown", detail: "its git config sets core.fsmonitor" })).toBe("Couldn't check it for work: its git config sets core.fsmonitor.");
+  });
+});
+
+describe("otherChatsUsing", () => {
+  // The clone's own chat was made as a new folder (announced spelling); its
+  // worktrees' chats are named from the clone's real path.
+  const chats = [
+    { conversationId: "mine", title: "Clone chat", path: `${ANNOUNCED}/${CLONE}` },
+    { conversationId: "w1", title: "Worktree chat", path: `${REAL}/${CLONE}/.loxaic/worktrees/${WT1}` },
+    { conversationId: "w2", title: "Other worktree", path: `${REAL}/${CLONE}/.loxaic/worktrees/${WT2}` },
+    { conversationId: "near", title: "Name only starts the same", path: `${REAL}/${CLONE}x` },
+  ];
+
+  it("counts the worktree chats inside a clone, whichever spelling either was named with", () => {
+    expect(otherChatsUsing(chats, `${ANNOUNCED}/${CLONE}`, "mine", roots)).toBe(2);
+    expect(otherChatsUsing(chats, `${REAL}/${CLONE}`, "mine", roots)).toBe(2);
+  });
+
+  it("counts only those in or under the folder, never the chat being deleted", () => {
+    expect(otherChatsUsing(chats, `${REAL}/${CLONE}/.loxaic/worktrees/${WT1}`, "w1", roots)).toBe(0);
+    expect(otherChatsUsing(chats, `${REAL}/${CLONE}/.loxaic/worktrees/${WT1}`, "other", roots)).toBe(1);
+  });
+
+  it("misses them when told only the announced spelling: why the real one is asked for", () => {
+    expect(otherChatsUsing(chats, `${ANNOUNCED}/${CLONE}`, "mine", [ANNOUNCED])).toBe(0);
+  });
+});
+
+describe("workChecked", () => {
+  it("checks only what Loxaic made, a worktree in the person's own clone included", () => {
+    const checked = workChecked(classifyStorage(listing(), [], roots)).map((e) => e.path);
+    expect(checked).toEqual([
+      `${REAL}/${CLONE}`,
+      `${REAL}/${CLONE}/.loxaic/worktrees/${WT1}`,
+      `${REAL}/${CLONE}/.loxaic/worktrees/${WT2}`,
+      `${REAL}/${PLAIN}`,
+      `${REAL}/my-own-clone/.loxaic/worktrees/${WT1}`,
+    ]);
   });
 });

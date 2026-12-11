@@ -421,6 +421,9 @@ export async function folderWork(executorId: string, folder: string, kind: "fold
     if (status.exitCode !== 0) return { work: "unknown", detail: `git status failed: ${lastLines(status)}` };
     if (status.stdout.trim() !== "") return { work: "uncommitted" };
   }
+  // A stash lives in the clone, so it goes only with the clone: a worktree's
+  // removal leaves it where it is.
+  if (kind === "folder" && (await git(["rev-parse", "-q", "--verify", "refs/stash"])).exitCode === 0) return { work: "stashed" };
   // A worktree: its own branch. A clone: every branch, its worktrees' too.
   const ahead = await git(["rev-list", "--count", kind === "worktree" ? "HEAD" : "--branches", "--not", "--remotes"]);
   if (ahead.exitCode !== 0) return { work: "unknown", detail: `git rev-list failed: ${lastLines(ahead)}` };
@@ -435,9 +438,13 @@ export async function folderWork(executorId: string, folder: string, kind: "fold
  * A worktree is taken out of its clone's git as well (`git worktree remove`
  * on that one path, never `prune`), and its branch goes when Loxaic made it
  * for exactly this worktree and a remote holds it, or the person said to
- * remove it anyway (`force`).
+ * remove it anyway (`force`). Unless forced, git's own refusal of a worktree
+ * with changes is the last guard: anything written since the work check
+ * keeps it, and the reason is returned.
+ *
+ * Returns why it was kept, or null when it went.
  */
-export async function removeLoxaicFolder(executorId: string, folder: string, kind: "folder" | "worktree", opts: { force: boolean }): Promise<void> {
+export async function removeLoxaicFolder(executorId: string, folder: string, kind: "folder" | "worktree", opts: { force: boolean }): Promise<string | null> {
   const at = folder.lastIndexOf(WORKTREES_DIR);
   if (kind === "worktree" && at > 0 && !folder.slice(at + WORKTREES_DIR.length).includes("/")) {
     const { ref } = await callExecutor<CreateResult>(executorId, "create", { path: folder.slice(0, at), isolation: "direct" });
@@ -448,19 +455,24 @@ export async function removeLoxaicFolder(executorId: string, folder: string, kin
     if (config.exitCode === 0 && unsafeGitConfig(config.stdout).length === 0) {
       const branch = (await git(["-C", folder, "symbolic-ref", "--short", "-q", "HEAD"])).stdout.trim();
       const marked = branch !== "" && (await git(["config", "--local", "--get", `branch.${branch}.${MARKER}`])).stdout.trim() === folder;
-      const removed = await git(["worktree", "remove", "--force", folder]);
+      const removed = await git(["worktree", "remove", ...(opts.force ? ["--force"] : []), folder]);
+      let registered = false;
       if (removed.exitCode !== 0) {
+        if (!opts.force) return `git kept it: ${lastLines(removed)}`;
         await callExecutor(executorId, "removeFolder", { path: folder });
-        await git(["worktree", "remove", "--force", folder]);
+        // Its folder gone, git takes the registration out; an older git may
+        // not, and then the branch stays checked out there and is kept.
+        registered = (await git(["worktree", "remove", "--force", folder])).exitCode !== 0;
       }
-      if (marked) {
+      if (marked && !registered) {
         const onRemote = await git(["branch", "-r", "--contains", `refs/heads/${branch}`]);
         if (opts.force || (onRemote.exitCode === 0 && onRemote.stdout.trim() !== "")) await git(["branch", "-D", branch]);
       }
-      return;
+      return null;
     }
   }
   await callExecutor(executorId, "removeFolder", { path: folder });
+  return null;
 }
 
 function lastLines(r: { stdout: string; stderr: string }): string {

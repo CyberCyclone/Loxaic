@@ -18,12 +18,12 @@ import { folderWork, removeLoxaicFolder } from "../sandbox/executor-provider.ts"
 import { isConversationBusy } from "../streams/registry.ts";
 import { destroyConversationSandboxes } from "./sandbox-manager.ts";
 import {
-  allEntries,
   classifyStorage,
   cleanupTargets,
   findEntry,
   keptBecause,
-  relativeTo,
+  otherChatsUsing,
+  workChecked,
   type ChatUse,
   type CleanupMode,
   type FolderWorkAnswer,
@@ -34,6 +34,11 @@ import {
 const LIST_FOLDERS_TIMEOUT_MS = 45_000;
 /** How many folders are checked for work at once. */
 const WORK_CHECKS_AT_ONCE = 4;
+/** How long opening Storage may spend checking for work; anything not
+ * reached by then is shown as not checked, and a clean-up checks it again. */
+const WORK_CHECK_BUDGET_MS = 60_000;
+/** The size-free listing that tells the real path of the Loxaic folder. */
+const ROOTS_TIMEOUT_MS = 15_000;
 
 export class StorageUnavailableError extends Error {
   constructor(
@@ -109,11 +114,15 @@ export async function getStorage(executorId: string): Promise<StorageView | null
   const machine = storageMachine(executorId);
   if (!machine) return null;
   const { root, entries } = await classified(executorId, machine.defaultRoot);
-  const flat = allEntries(entries);
-  const answers = await inBatches(flat, WORK_CHECKS_AT_ONCE, async (e) => [e, await workOf(executorId, e)] as const);
+  const deadline = Date.now() + WORK_CHECK_BUDGET_MS;
+  const answers = await inBatches(workChecked(entries), WORK_CHECKS_AT_ONCE, async (e) => {
+    const work: FolderWorkAnswer = Date.now() > deadline ? { work: "unknown", detail: "not checked in time" } : await workOf(executorId, e);
+    return [e, work] as const;
+  });
   const works = new Map(answers);
   const view = (e: StorageEntry): StorageEntryView => ({
     ...e,
+    // Not checked: the person's own, which a clean-up never touches.
     work: works.get(e) ?? { work: "unknown", detail: "not checked" },
     worktrees: e.worktrees.map(view),
   });
@@ -144,8 +153,9 @@ async function removeEntry(executorId: string, entry: StorageEntry, force: boole
   }
   try {
     for (const use of entry.usedBy) await destroyConversationSandboxes(use.conversationId);
-    await removeLoxaicFolder(executorId, entry.path, entry.kind, { force });
-    result.removed.push(entry.path);
+    const kept = await removeLoxaicFolder(executorId, entry.path, entry.kind, { force });
+    if (kept) result.kept.push({ path: entry.path, reason: kept });
+    else result.removed.push(entry.path);
   } catch (err) {
     result.kept.push({ path: entry.path, reason: `Couldn't remove it: ${err instanceof Error ? err.message : String(err)}` });
   }
@@ -206,19 +216,28 @@ export async function conversationFolder(conversationId: string, workspace: Work
   const executor = getExecutor(made.executorId);
   if (!executor) return { ...base, state: "offline" };
   if (executor.capabilities.storage !== true) return { ...base, state: "tooOld" };
-  const others = await otherChatsIn(made.executorId, made.path, conversationId, executor.defaultRoot ?? null);
+  let others: number;
+  try {
+    others = await otherChatsIn(made.executorId, made.path, conversationId, executor.defaultRoot ?? null);
+  } catch (err) {
+    return { ...base, state: "work", work: { work: "unknown", detail: `couldn't ask which chats use it: ${err instanceof Error ? err.message : String(err)}` } };
+  }
   if (others > 0) return { ...base, state: "shared", chats: others };
   const work = await workOf(made.executorId, made);
   if (work.work !== "none") return { ...base, state: "work", work };
   return { ...base, state: "removable" };
 }
 
-/** How many other live chats work in `path` or a folder inside it. */
+/** How many other live chats work in `path` or a folder inside it, matched
+ * against both spellings of the Loxaic folder: its real path comes from the
+ * machine (a size-free listing). Throws when the machine can't be asked. */
 async function otherChatsIn(executorId: string, path: string, conversationId: string, defaultRoot: string | null): Promise<number> {
   const roots = defaultRoot ? [defaultRoot] : [];
-  const rel = (p: string) => relativeTo(roots, p) ?? p;
-  const target = rel(path);
-  return (await chatsOn(executorId)).filter((c) => c.conversationId !== conversationId && (rel(c.path) === target || rel(c.path).startsWith(`${target}/`))).length;
+  if (defaultRoot) {
+    const listing = await callExecutor<LocalFolderList>(executorId, "listFolders", { ref: defaultRoot, sizes: false }, { timeoutMs: ROOTS_TIMEOUT_MS });
+    roots.unshift(listing.root);
+  }
+  return otherChatsUsing(await chatsOn(executorId), path, conversationId, roots);
 }
 
 /**
@@ -231,7 +250,14 @@ export async function removeConversationFolder(conversationId: string, workspace
   const executor = made ? getExecutor(made.executorId) : null;
   if (!made || !executor) return null;
   const result: RemovalResult = { removed: [], kept: [] };
-  if ((await otherChatsIn(made.executorId, made.path, conversationId, executor.defaultRoot ?? null)) > 0) {
+  let others: number;
+  try {
+    others = await otherChatsIn(made.executorId, made.path, conversationId, executor.defaultRoot ?? null);
+  } catch (err) {
+    result.kept.push({ path: made.path, reason: `Couldn't ask which chats use it: ${err instanceof Error ? err.message : String(err)}` });
+    return result;
+  }
+  if (others > 0) {
     result.kept.push({ path: made.path, reason: "Another chat works in it." });
     return result;
   }

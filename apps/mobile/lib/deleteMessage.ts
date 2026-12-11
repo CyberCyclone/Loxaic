@@ -95,7 +95,7 @@ export type FolderAnswer =
       | { state: 'offline' }
       | { state: 'tooOld' }
       | { state: 'shared'; chats: number }
-      | { state: 'work'; work: { work: 'none' | 'uncommitted' | 'unpushed' | 'notGit' | 'unknown'; detail?: string } }
+      | { state: 'work'; work: { work: 'none' | 'uncommitted' | 'unpushed' | 'stashed' | 'notGit' | 'unknown'; detail?: string } }
     ))
 
 export interface FolderChoice {
@@ -110,9 +110,20 @@ const WORK_REASON = {
   none: '',
   uncommitted: 'has changes that are not committed',
   unpushed: 'has commits that are not on GitHub',
+  stashed: 'has stashed changes',
   notGit: 'has files that are not in git',
   unknown: "couldn't be checked for work",
 } as const
+
+/** Said wherever a folder can be removed: the work check counts nothing git
+ * ignores, which would keep nearly every clone (node_modules, build output). */
+export const IGNORED_GO = 'Files git ignores there, such as .env or node_modules, go with it.'
+
+/** Whether the dialog's message may say the folder stays "unless you remove
+ * it below": only while that choice is offered, or still being checked. */
+export function offersRemovalBelow(answer: FolderAnswer): boolean {
+  return answer === 'checking' || folderChoice(answer).offerRemove
+}
 
 /** What the delete dialog offers for a run's folder, and says when it can't. */
 export function folderChoice(answer: FolderAnswer): FolderChoice {
@@ -126,7 +137,7 @@ export function folderChoice(answer: FolderAnswer): FolderChoice {
   const removeLabel = `Delete the run and its ${noun}`
   switch (answer.state) {
     case 'removable':
-      return { offerRemove: true, removeLabel, note: null }
+      return { offerRemove: true, removeLabel, note: IGNORED_GO }
     case 'offline':
       return { offerRemove: false, removeLabel, note: `${answer.machine} is offline, so its ${noun} stays. ${later}` }
     case 'tooOld':

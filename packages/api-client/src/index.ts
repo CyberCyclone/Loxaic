@@ -1769,7 +1769,7 @@ export async function deleteConversation(id: string, opts?: { removeFolder?: boo
 /** What a folder holds that is nowhere else; anything but `none` keeps it
  * out of a clean-up. `unknown`'s `detail` says why it could not be checked. */
 export interface FolderWorkAnswer {
-  work: "none" | "uncommitted" | "unpushed" | "notGit" | "unknown";
+  work: "none" | "uncommitted" | "unpushed" | "stashed" | "notGit" | "unknown";
   detail?: string;
 }
 

@@ -339,7 +339,8 @@ export function createExecutorService(opts: ExecutorServiceOptions): ExecutorSer
         case "listFolders": {
           const { ref, confined } = await handleFor(params, method);
           if (!confined) throw new ExecutorRequestError("listFolders: not for a container workspace");
-          return listFolders(ref, wire);
+          // `sizes: false` skips counting, for a caller that wants only the real root.
+          return listFolders(ref, wire, Date.now, { sizes: (params as { sizes?: unknown }).sizes !== false });
         }
 
         // Removes a folder Loxaic made, judged here against the roots as they

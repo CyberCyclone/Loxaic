@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { deleteConversationMessage, deleteRoutineMessage, folderChoice, madeFolder, type FolderAnswer } from './deleteMessage'
+import { deleteConversationMessage, deleteRoutineMessage, folderChoice, IGNORED_GO, madeFolder, offersRemovalBelow, type FolderAnswer } from './deleteMessage'
 
 /**
  * The dialog exists to tell someone what they are about to lose, so a wrong
@@ -141,8 +141,9 @@ describe('folderChoice', () => {
   const base = { path: '/m/Loxaic/2026-12-10-abcd1234', machine: 'Mac' }
   const answer = (a: object) => ({ ...base, kind: 'worktree', ...a }) as FolderAnswer
 
-  it('offers removal only when the machine says it can go', () => {
-    expect(folderChoice(answer({ state: 'removable' }))).toEqual({ offerRemove: true, removeLabel: 'Delete the run and its worktree', note: null })
+  it('offers removal only when the machine says it can go, saying ignored files go with it', () => {
+    expect(folderChoice(answer({ state: 'removable' }))).toEqual({ offerRemove: true, removeLabel: 'Delete the run and its worktree', note: IGNORED_GO })
+    expect(IGNORED_GO).toMatch(/git ignores.*\.env.*go with it/)
     expect(folderChoice({ ...base, kind: 'folder', state: 'removable' }).removeLabel).toBe('Delete the run and its folder')
   })
 
@@ -156,12 +157,22 @@ describe('folderChoice', () => {
     expect(folderChoice(answer({ state: 'work', work: { work: 'uncommitted' } })).note).toMatch(/^Its worktree has changes that are not committed, so it stays\./)
     expect(folderChoice(answer({ state: 'work', work: { work: 'unpushed' } })).note).toMatch(/commits that are not on GitHub/)
     expect(folderChoice(answer({ state: 'work', work: { work: 'notGit' } })).note).toMatch(/files that are not in git/)
+    expect(folderChoice(answer({ state: 'work', work: { work: 'stashed' } })).note).toMatch(/^Its worktree has stashed changes, so it stays\./)
     expect(folderChoice(answer({ state: 'work', work: { work: 'unknown', detail: 'its git config sets core.fsmonitor' } })).note).toMatch(
       /couldn't be checked for work \(its git config sets core\.fsmonitor\), so it stays/,
     )
     for (const state of ['offline', 'tooOld', 'shared', 'work'] as const) {
       expect(folderChoice(answer({ state, chats: 1, work: { work: 'notGit' } })).offerRemove).toBe(false)
     }
+  })
+
+  it('lets the message promise a choice below only while one is offered or being checked', () => {
+    expect(offersRemovalBelow(answer({ state: 'removable' }))).toBe(true)
+    expect(offersRemovalBelow('checking')).toBe(true)
+    // The server found no folder of its own, or it cannot go now: nothing below to choose.
+    expect(offersRemovalBelow(null)).toBe(false)
+    expect(offersRemovalBelow('failed')).toBe(false)
+    expect(offersRemovalBelow(answer({ state: 'offline' }))).toBe(false)
   })
 
   it('keeps "still checking" and "could not check" apart from "nothing to ask"', () => {

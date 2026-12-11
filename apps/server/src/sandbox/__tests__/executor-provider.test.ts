@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -550,6 +550,19 @@ describe("a worktree of a clone already on the machine", () => {
     expect(await work(clone, "folder")).toEqual({ work: "unpushed" });
   });
 
+  it("keeps a clone with a stash, which goes with the clone and not with a worktree", async () => {
+    const { loxaic, clone } = setUp();
+    counting("laptop-stash", [loxaic]);
+    const wt = worktreeIn(clone, "2026-12-10-wt000012");
+    await getConversationSandbox(ownerId, await worktreeConversation("laptop-stash", clone, wt));
+    const tracked = git(clone, "ls-files").split("\n")[0];
+    writeFileSync(path.join(clone, tracked), "changed\n");
+    git(clone, "-c", "user.name=E2E", "-c", "user.email=e2e@example.test", "stash");
+    expect(git(clone, "status", "--porcelain")).toBe("");
+    expect(await folderWork("laptop-stash", clone, "folder")).toEqual({ work: "stashed" });
+    expect(await folderWork("laptop-stash", wt, "worktree")).toEqual({ work: "none" });
+  });
+
   it("runs no git in a clone whose config would run something, and says so", async () => {
     const { loxaic, clone } = setUp();
     counting("laptop-wt-unsafe", [loxaic]);
@@ -585,6 +598,25 @@ describe("a worktree of a clone already on the machine", () => {
     expect(git(clone, "worktree", "list", "--porcelain")).toContain(path.join(root, "theirs"));
     expect(git(clone, "branch", "--list", "loxaic/test")).toBe("");
     expect(git(clone, "status", "--porcelain")).toBe("");
+  });
+
+  it("keeps a worktree that changed after its check unless told to remove it anyway: git's refusal is the last guard", async () => {
+    const { loxaic, clone } = setUp();
+    counting("laptop-wt-late", [loxaic]);
+    const wt = worktreeIn(clone, "2026-12-10-wt000013");
+    await getConversationSandbox(ownerId, await worktreeConversation("laptop-wt-late", clone, wt));
+    expect(await folderWork("laptop-wt-late", wt, "worktree")).toEqual({ work: "none" });
+    // Written between the check and the removal.
+    writeFileSync(path.join(wt, "late.txt"), "work\n");
+    const kept = await removeLoxaicFolder("laptop-wt-late", wt, "worktree", { force: false });
+    expect(kept).toMatch(/^git kept it: /);
+    expect(existsSync(path.join(wt, "late.txt"))).toBe(true);
+    expect(git(clone, "worktree", "list", "--porcelain")).toContain(wt);
+    expect(git(clone, "branch", "--list", "loxaic/test")).toContain("loxaic/test");
+
+    expect(await removeLoxaicFolder("laptop-wt-late", wt, "worktree", { force: true })).toBeNull();
+    expect(existsSync(wt)).toBe(false);
+    expect(git(clone, "worktree", "list", "--porcelain")).not.toContain(wt);
   });
 
   it("keeps a removed worktree's branch with commits nowhere else, unless told to remove it anyway", async () => {
@@ -650,7 +682,8 @@ describe("a desktop's Storage", () => {
     expect(byName.get(CLONE)).toMatchObject({ madeByLoxaic: true, abandoned: true, git: true, work: { work: "none" } });
     expect(byName.get(USED)).toMatchObject({ abandoned: false, usedBy: [{ conversationId: used, title: "local" }], work: { work: "notGit" } });
     expect(byName.get(DIRTY)).toMatchObject({ abandoned: true, work: { work: "notGit" } });
-    expect(byName.get("my-project")).toMatchObject({ madeByLoxaic: false, work: { work: "none" } });
+    // The person's own: git never runs in it.
+    expect(byName.get("my-project")).toMatchObject({ madeByLoxaic: false, work: { work: "unknown", detail: "not checked" } });
   });
 
   it("cleans up only what is abandoned and holds nothing, then everything Loxaic made that holds nothing; never the person's own", async () => {
@@ -707,6 +740,23 @@ describe("a desktop's Storage", () => {
     rmSync(path.join(folder, "late.txt"));
     expect((await removeConversationFolder(row.id, workspace))?.removed).toEqual([toWirePath(folder)]);
     expect(existsSync(folder)).toBe(false);
+  });
+
+  it("counts a clone's worktree chats, named from its real path, when the desktop announced its Loxaic folder through a link", async () => {
+    const loxaic = path.join(root, "Loxaic");
+    mkdirSync(path.join(loxaic, CLONE), { recursive: true });
+    const announced = path.join(root, "Announced");
+    symlinkSync(loxaic, announced);
+    const inner = inProcessExecutor("laptop-storage-link", ownerId, () => [announced]);
+    unregister = registerExecutor({ ...inner, capabilities: { direct: true, container: false, storage: true }, defaultRoot: announced });
+    // The clone's own chat named it as announced; a worktree chat from the real path.
+    const workspace = { kind: "local" as const, executorId: "laptop-storage-link", executorName: "Casey's laptop", path: path.join(announced, CLONE), isolation: "direct" as const, newFolder: true as const };
+    const [row] = await db.insert(conversations).values({ ownerId, title: "clone", kind: "agent", workspace }).returning();
+    await localConversation("laptop-storage-link", path.join(loxaic, CLONE, ".loxaic", "worktrees", "2026-12-10-wt000020"));
+
+    expect(await conversationFolder(row.id, workspace, "Casey's laptop")).toMatchObject({ state: "shared", chats: 1 });
+    expect(await removeConversationFolder(row.id, workspace)).toEqual({ removed: [], kept: [{ path: workspace.path, reason: "Another chat works in it." }] });
+    expect(existsSync(path.join(loxaic, CLONE))).toBe(true);
   });
 
   it("is refused by a desktop too old to list its folder", async () => {

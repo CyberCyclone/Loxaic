@@ -38,6 +38,7 @@ const WORK_LINE: Record<StorageEntry['work']['work'], string> = {
   none: '',
   uncommitted: 'Has changes that are not committed, so a clean-up keeps it.',
   unpushed: 'Has commits that are not on GitHub, so a clean-up keeps it.',
+  stashed: 'Has stashed changes, so a clean-up keeps it.',
   notGit: 'Has files that are not in git, so a clean-up keeps it.',
   unknown: "Couldn't be checked for work, so a clean-up keeps it.",
 }
@@ -155,7 +156,10 @@ export function cleanupLabel(mode: CleanupMode, choice: CleanupChoice): string {
 
 /** What the clean-up question says beneath its buttons. */
 export function cleanupNote(abandoned: CleanupChoice, all: CleanupChoice): string {
-  const parts = ['Folders you put there yourself are never removed. Anything with work that is nowhere else stays.']
+  const parts = [
+    'Folders you put there yourself are never removed. Anything with work that is nowhere else stays.',
+    "Files git ignores (.env, node_modules, build output) don't count as work and go with their folder.",
+  ]
   if (all.chats > 0) {
     parts.push(
       `Removing everything takes the folders of ${all.chats === 1 ? '1 chat' : `${String(all.chats)} chats`} still using them; ` +

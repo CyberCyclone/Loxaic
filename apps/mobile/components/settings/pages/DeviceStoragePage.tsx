@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ScrollView } from 'react-native';
 import {
   cleanUpExecutorStorage,
@@ -22,6 +22,7 @@ import { WarningConfirmModal } from '@/components/sandbox/WarningConfirmModal';
 import { DisconnectedNote } from '@/components/shell/DisconnectedNote';
 import { describeRequestError, useServerReachable } from '@/lib/connection';
 import { TRUNCATE_TEXT } from '@/lib/truncate';
+import { asksAgainOnReconnect } from '@/lib/deviceRepo';
 import {
   cleanupChoice,
   cleanupLabel,
@@ -55,19 +56,29 @@ export function DeviceStoragePage() {
   const [askingCleanup, setAskingCleanup] = useState(false);
   const [removing, setRemoving] = useState<StorageRow | null>(null);
 
-  const load = useCallback(async () => {
+  /** True when the machine answered. */
+  const load = useCallback(async (): Promise<boolean> => {
     setLoading(true);
     try {
       setStorage(await getExecutorStorage(executorId));
       setLoadError(null);
+      return true;
     } catch (err) {
       setLoadError(describeRequestError(err, `Couldn't ask ${machine} what is in its Loxaic folder.`));
+      return false;
     } finally {
       setLoading(false);
     }
   }, [executorId, machine]);
 
   useEffect(() => { void load(); }, [load]);
+
+  // What could not be asked is asked again when the server is back.
+  const wasReachable = useRef(reachable);
+  useEffect(() => {
+    if (asksAgainOnReconnect(wasReachable.current, reachable, loadError !== null)) void load();
+    wasReachable.current = reachable;
+  }, [reachable, loadError, load]);
 
   const act = async (run: () => Promise<StorageRemoval>) => {
     const rowsBefore = storage ? storageRows(storage) : [];
@@ -84,10 +95,11 @@ export function DeviceStoragePage() {
 
   // Asked again first: the question's counts are what the machine holds now,
   // which is what the server will act on.
+  // A failed reload asks nothing: the old counts are not what the server
+  // would act on, and the error says why.
   const askCleanup = async () => {
     setResult(null);
-    await load();
-    setAskingCleanup(true);
+    if (await load()) setAskingCleanup(true);
   };
 
   const cleanUp = (mode: CleanupMode) => {
@@ -125,6 +137,11 @@ export function DeviceStoragePage() {
     const total = storageTotal(storage);
     return (
       <VStack space="md" className="p-4">
+        {loadError !== null && (
+          <Text testID="storage.loadError" size="sm" className="text-warning">
+            {`${loadError} What is shown is from before.`}
+          </Text>
+        )}
         <VStack space="xs">
           <Text testID="storage.root" size="sm" className="text-foreground" numberOfLines={1} style={TRUNCATE_TEXT}>
             {storage.root}

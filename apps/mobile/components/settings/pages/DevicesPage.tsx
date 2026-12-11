@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ScrollView } from 'react-native';
 import { Box } from '@/components/ui/box';
 import { HStack } from '@/components/ui/hstack';
@@ -27,6 +27,7 @@ import {
 } from '@/lib/devices';
 import { getExecutors, type DeviceView, type ExecutorView } from '@loxaic/api-client';
 import { storageMachine } from '@/lib/deviceStorage';
+import { asksAgainOnReconnect } from '@/lib/deviceRepo';
 import { describeRequestError } from '@/lib/connection';
 
 /**
@@ -325,6 +326,7 @@ export function DevicesPage({ view }: { view: 'account' | 'host' }) {
 function useConnectedMachines(enabled: boolean) {
   const [list, setList] = useState<ExecutorView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const reachable = useServerReachable();
   const refresh = useCallback(async () => {
     try {
       setList(await getExecutors());
@@ -336,5 +338,11 @@ function useConnectedMachines(enabled: boolean) {
   useEffect(() => {
     if (enabled) void refresh();
   }, [enabled, refresh]);
+  // What could not be asked is asked again when the server is back.
+  const wasReachable = useRef(reachable);
+  useEffect(() => {
+    if (enabled && asksAgainOnReconnect(wasReachable.current, reachable, error !== null)) void refresh();
+    wasReachable.current = reachable;
+  }, [enabled, reachable, error, refresh]);
   return { list, error, refresh };
 }
