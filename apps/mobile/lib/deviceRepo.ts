@@ -1,4 +1,5 @@
-import type { DeviceRepo } from '@loxaic/api-client';
+import type { DeviceRepo, GithubRepo } from '@loxaic/api-client';
+import type { PickerItem } from './pickList';
 import type { WorkspaceChoice } from './types';
 
 /** Where a GitHub repository on one of the person's machines goes: a new
@@ -19,6 +20,83 @@ export function copiesOf(list: DeviceRepo[], repo: string): DeviceRepo[] {
 export function initialTarget(copies: DeviceRepo[]): RepoTarget {
   const first = copies.at(0);
   return first ? { worktree: first.path } : 'new';
+}
+
+/** What the chooser knows of the clones in a machine's Loxaic folder. The
+ * last answer is kept while the machine is asked again (on each repository
+ * picked, on "Try again", when the server is back), so the list never
+ * vanishes under a finger; it is for one machine only. */
+export interface MachineRepos {
+  executor: string | null;
+  /** The last answer, null until the first. */
+  last: DeviceRepo[] | null;
+  asking: boolean;
+  /** The last ask failed. */
+  failed: boolean;
+}
+
+export const MACHINE_UNASKED: MachineRepos = { executor: null, last: null, asking: false, failed: false };
+
+/** Asking `executor` (again): another machine's answer is never kept. */
+export function askMachine(s: MachineRepos, executor: string): MachineRepos {
+  return s.executor === executor ? { ...s, asking: true } : { executor, last: null, asking: true, failed: false };
+}
+
+export function machineAnswered(list: DeviceRepo[]): Pick<MachineRepos, 'last' | 'asking' | 'failed'> {
+  return { last: list, asking: false, failed: false };
+}
+
+/** How long the repository list waits for the machine's first answer before
+ * it is shown anyway; the server gives the machine up to 30 s. */
+export const MACHINE_WAIT_MS = 3_000;
+
+/** One empty list, so a memo keyed on it holds. */
+const NONE: DeviceRepo[] = [];
+
+export interface MachineRepoView {
+  /** The repository list can be shown: the machine has answered or failed
+   * once, or it has been waited for long enough (`waitedOut`). Until then a
+   * row could move under a finger about to tap it, when the clones there
+   * are pinned first. */
+  listReady: boolean;
+  /** The clones there, from the last answer. */
+  onMachine: DeviceRepo[];
+  /** The chosen repository's copies there; null until the machine has
+   * answered since it was chosen. */
+  copies: DeviceRepo[] | null;
+  /** What is preselected for the chosen repository; null until known. */
+  target: RepoTarget | null;
+  /** The machine could not be asked. Said so, with a way to ask again:
+   * never taken as "none there", though a new clone stays possible. */
+  failed: boolean;
+  /** Its first answer is still awaited: said beside the list. */
+  checking: boolean;
+}
+
+/** What the chooser makes of the machine's answer, for a repository on one
+ * of the person's machines (`onMachine`) or on the server. */
+export function machineRepoView(args: { onMachine: boolean; state: MachineRepos; repo: string | null; waitedOut: boolean }): MachineRepoView {
+  const { onMachine, state, repo } = args;
+  if (!onMachine) return { listReady: true, onMachine: NONE, copies: null, target: null, failed: false, checking: false };
+  const failed = state.failed && !state.asking;
+  const listReady = state.last !== null || failed || args.waitedOut;
+  const checking = state.last === null && !failed;
+  const known = repo !== null && !state.asking && (failed || state.last !== null);
+  const copies = known ? (failed ? [] : copiesOf(state.last ?? NONE, repo)) : null;
+  return { listReady, onMachine: state.last ?? NONE, copies, target: copies ? initialTarget(copies) : null, failed, checking };
+}
+
+/** The clones the open repository list puts first. A list already showing
+ * keeps the order it was shown in until it is closed (`shownWith`, null
+ * when it has not been shown since it opened); a later answer reorders it
+ * at the next opening, never under a finger. */
+export function listPins(args: { open: boolean; shownWith: DeviceRepo[] | null; answer: DeviceRepo[] }): DeviceRepo[] {
+  return args.open && args.shownWith !== null ? args.shownWith : args.answer;
+}
+
+/** Whether a failed ask is made again: when the server has just come back. */
+export function asksAgainOnReconnect(was: boolean, now: boolean, failed: boolean): boolean {
+  return failed && now && !was;
 }
 
 /** Whether the target takes the base branch and the new branch's name. */
@@ -100,4 +178,30 @@ function branchReason(s: ChooserState): string | null {
   if (s.baseBranch === '') return 'Choose a branch to start from.';
   if (s.branch.trim() === '') return 'Name the new branch to work on.';
   return null;
+}
+
+/** The repository picker's rows: those with a clone on the chosen machine
+ * say so, and those in `pins` come first; the rest in GitHub's order (most
+ * recently pushed). */
+export function repoPickerItems(repos: GithubRepo[], onMachine: DeviceRepo[], pins: DeviceRepo[] = onMachine): PickerItem[] {
+  const names = (list: DeviceRepo[]) => new Set(list.flatMap((c) => (c.repo ? [c.repo.toLowerCase()] : [])));
+  const here = names(onMachine);
+  const first = names(pins);
+  return repos.map((r) => {
+    const name = r.full_name.toLowerCase();
+    return {
+      key: String(r.id),
+      title: r.full_name,
+      detail: `${here.has(name) ? 'On this machine · ' : ''}${r.private ? 'private' : 'public'} · default ${r.default_branch}`,
+      testID: `agent.workspace.repo.${String(r.id)}`,
+      pinned: first.has(name),
+    };
+  });
+}
+
+/** The base-branch picker's rows: the repository's default first, and there
+ * even when GitHub's list stopped before it (the server reads ten pages). */
+export function branchPickerItems(branches: string[], defaultBranch: string | null): PickerItem[] {
+  const names = defaultBranch !== null && !branches.includes(defaultBranch) ? [defaultBranch, ...branches] : branches;
+  return names.map((b) => ({ key: b, title: b, testID: `agent.workspace.base.${b}`, pinned: b === defaultBranch }));
 }
