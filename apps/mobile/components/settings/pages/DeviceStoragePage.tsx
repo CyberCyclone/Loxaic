@@ -3,6 +3,7 @@ import { ScrollView } from 'react-native';
 import {
   cleanUpExecutorStorage,
   getExecutorStorage,
+  isUnreachableError,
   removeExecutorFolder,
   type ExecutorStorage,
   type StorageRemoval,
@@ -28,6 +29,7 @@ import {
   cleanupLabel,
   cleanupNote,
   removalLine,
+  staleListingNote,
   sizeLabel,
   storageRows,
   storageTotal,
@@ -50,6 +52,8 @@ export function DeviceStoragePage() {
   const reachable = useServerReachable();
   const [storage, setStorage] = useState<ExecutorStorage | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  /** Said above a listing from before, when a reload failed. */
+  const [staleNote, setStaleNote] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<string | null>(null);
@@ -62,9 +66,11 @@ export function DeviceStoragePage() {
     try {
       setStorage(await getExecutorStorage(executorId));
       setLoadError(null);
+      setStaleNote(null);
       return true;
     } catch (err) {
       setLoadError(describeRequestError(err, `Couldn't ask ${machine} what is in its Loxaic folder.`));
+      setStaleNote(staleListingNote(machine, err instanceof Error && err.message ? err.message : null, isUnreachableError(err)));
       return false;
     } finally {
       setLoading(false);
@@ -137,9 +143,9 @@ export function DeviceStoragePage() {
     const total = storageTotal(storage);
     return (
       <VStack space="md" className="p-4">
-        {loadError !== null && (
+        {staleNote !== null && (
           <Text testID="storage.loadError" size="sm" className="text-warning">
-            {`Couldn't ask ${machine} again: ${loadError.replace(/\.$/, '')}. What is shown is from before.`}
+            {staleNote}
           </Text>
         )}
         <VStack space="xs">

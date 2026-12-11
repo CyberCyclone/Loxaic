@@ -1767,16 +1767,18 @@ export async function deleteConversation(id: string, opts?: { removeFolder?: boo
 }
 
 /** What a folder holds that is nowhere else; anything but `none` keeps it
- * out of a clean-up. `unknown`'s `detail` says why it could not be checked. */
+ * out of a clean-up. `unknown`'s `detail` says why it could not be checked.
+ * `unchecked`: not reached in time; a clean-up checks it first. */
 export interface FolderWorkAnswer {
-  work: "none" | "uncommitted" | "unpushed" | "stashed" | "notGit" | "unknown";
+  work: "none" | "uncommitted" | "unpushed" | "stashed" | "notGit" | "unknown" | "unchecked";
   detail?: string;
 }
 
 /** The folder Loxaic made for a chat on its owner's machine, and whether
  * deleting the chat can take it too. */
 export type ConversationFolder = { path: string; kind: "folder" | "worktree"; machine: string } & (
-  | { state: "removable" }
+  /** `git`: a clone or worktree, so what git ignores there goes with it. */
+  | { state: "removable"; git: boolean }
   | { state: "offline" }
   | { state: "tooOld" }
   | { state: "shared"; chats: number }

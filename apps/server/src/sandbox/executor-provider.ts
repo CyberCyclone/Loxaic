@@ -440,7 +440,8 @@ export async function folderWork(executorId: string, folder: string, kind: "fold
  * for exactly this worktree and a remote holds it, or the person said to
  * remove it anyway (`force`). Unless forced, git's own refusal of a worktree
  * with changes is the last guard: anything written since the work check
- * keeps it, and the reason is returned.
+ * keeps it, and the reason is returned. (A clean worktree git refuses only
+ * for its submodules is forced after one more status check.)
  *
  * Returns why it was kept, or null when it went.
  */
@@ -457,8 +458,15 @@ export async function removeLoxaicFolder(executorId: string, folder: string, kin
       const marked = branch !== "" && (await git(["config", "--local", "--get", `branch.${branch}.${MARKER}`])).stdout.trim() === folder;
       const removed = await git(["worktree", "remove", ...(opts.force ? ["--force"] : []), folder]);
       let registered = false;
-      if (removed.exitCode !== 0) {
-        if (!opts.force) return `git kept it: ${lastLines(removed)}`;
+      if (removed.exitCode !== 0 && !opts.force) {
+        // git refuses a worktree with a submodule in it however clean, and
+        // nothing else would remove it. Forced only if it is clean right now,
+        // submodules included: anything written since the work check keeps it.
+        const now = await git(["-C", folder, "status", "--porcelain", "--ignore-submodules=none"]);
+        if (now.exitCode !== 0 || now.stdout.trim() !== "") return `git kept it: ${lastLines(removed)}`;
+        const forced = await git(["worktree", "remove", "--force", folder]);
+        if (forced.exitCode !== 0) return `git kept it: ${lastLines(forced)}`;
+      } else if (removed.exitCode !== 0) {
         await callExecutor(executorId, "removeFolder", { path: folder });
         // Its folder gone, git takes the registration out; an older git may
         // not, and then the branch stays checked out there and is kept.

@@ -41,6 +41,7 @@ const WORK_LINE: Record<StorageEntry['work']['work'], string> = {
   stashed: 'Has stashed changes, so a clean-up keeps it.',
   notGit: 'Has files that are not in git, so a clean-up keeps it.',
   unknown: "Couldn't be checked for work, so a clean-up keeps it.",
+  unchecked: 'Not checked for work yet: a clean-up checks it first, and keeps it if it holds any.',
 }
 
 /** An origin that is not on GitHub, shown as host and path. */
@@ -120,20 +121,24 @@ export interface CleanupChoice {
   partial: boolean
   /** Kept for their work. */
   kept: number
+  /** Counted in `count` but not yet checked for work: the clean-up checks
+   * them first, so fewer may go. */
+  unchecked: number
   /** Chats whose folder goes (everything only). */
   chats: number
 }
 
 export function cleanupChoice(storage: ExecutorStorage, mode: CleanupMode): CleanupChoice {
-  const choice: CleanupChoice = { count: 0, bytes: 0, partial: false, kept: 0, chats: 0 }
+  const choice: CleanupChoice = { count: 0, bytes: 0, partial: false, kept: 0, unchecked: 0, chats: 0 }
   const chats = new Set<string>()
   for (const e of targets(storage, mode)) {
     // A folder goes only if neither it nor a worktree in it holds work.
-    if (e.work.work !== 'none') {
+    if (e.work.work !== 'none' && e.work.work !== 'unchecked') {
       choice.kept++
       continue
     }
     choice.count++
+    if (e.work.work === 'unchecked') choice.unchecked++
     for (const part of [e, ...e.worktrees]) {
       if (part.sizeBytes === null) choice.partial = true
       else choice.bytes += part.sizeBytes
@@ -151,7 +156,8 @@ function folders(n: number): string {
 /** A clean-up button's label: what it removes and how much. */
 export function cleanupLabel(mode: CleanupMode, choice: CleanupChoice): string {
   const what = mode === 'abandoned' ? 'Remove abandoned' : 'Remove everything Loxaic made'
-  return `${what} (${folders(choice.count)}, ${choice.partial ? 'at least ' : ''}${formatBytes(choice.bytes)})`
+  const upTo = choice.unchecked > 0 ? 'up to ' : ''
+  return `${what} (${upTo}${folders(choice.count)}, ${upTo || (choice.partial ? 'at least ' : '')}${formatBytes(choice.bytes)})`
 }
 
 /** What the clean-up question says beneath its buttons. */
@@ -166,8 +172,27 @@ export function cleanupNote(abandoned: CleanupChoice, all: CleanupChoice): strin
         'their next run starts with a fresh one.',
     )
   }
+  const unchecked = Math.max(abandoned.unchecked, all.unchecked)
+  if (unchecked > 0) {
+    parts.push(
+      `${unchecked === 1 ? '1 folder was' : `${String(unchecked)} folders were`} not checked for work in time; ` +
+        'the clean-up checks first and keeps any that hold work.',
+    )
+  }
   if (abandoned.count === 0 && all.count === 0) parts.push('There is nothing to remove right now.')
   return parts.join(' ')
+}
+
+/** Said above a listing a reload could not replace: why (the error's own
+ * message, or null when it has none), unless the server could not be reached. */
+export function staleListingNote(machine: string, reason: string | null, unreachable = false): string {
+  const asked =
+    unreachable
+      ? `Can't reach your server, so ${machine} wasn't asked again.`
+      : reason
+        ? `Couldn't ask ${machine} again: ${reason.replace(/\.$/, '')}.`
+        : `Couldn't ask ${machine} again.`
+  return `${asked} What is shown is from before.`
 }
 
 /** What came of a clean-up or a "Remove anyway". */

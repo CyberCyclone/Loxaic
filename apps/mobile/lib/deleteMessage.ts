@@ -91,11 +91,13 @@ export type FolderAnswer =
   | 'failed'
   | null
   | ({ path: string; kind: 'folder' | 'worktree'; machine: string } & (
-      | { state: 'removable' }
+      // `git` (absent from an older server): a clone or worktree, so what git
+      // ignores there goes with it.
+      | { state: 'removable'; git?: boolean }
       | { state: 'offline' }
       | { state: 'tooOld' }
       | { state: 'shared'; chats: number }
-      | { state: 'work'; work: { work: 'none' | 'uncommitted' | 'unpushed' | 'stashed' | 'notGit' | 'unknown'; detail?: string } }
+      | { state: 'work'; work: { work: 'none' | 'uncommitted' | 'unpushed' | 'stashed' | 'notGit' | 'unknown' | 'unchecked'; detail?: string } }
     ))
 
 export interface FolderChoice {
@@ -113,6 +115,8 @@ const WORK_REASON = {
   stashed: 'has stashed changes',
   notGit: 'has files that are not in git',
   unknown: "couldn't be checked for work",
+  // Only Storage says this, but the answer's type allows it.
+  unchecked: "couldn't be checked for work",
 } as const
 
 /** Said wherever a folder can be removed: the work check counts nothing git
@@ -137,7 +141,7 @@ export function folderChoice(answer: FolderAnswer): FolderChoice {
   const removeLabel = `Delete the run and its ${noun}`
   switch (answer.state) {
     case 'removable':
-      return { offerRemove: true, removeLabel, note: IGNORED_GO }
+      return { offerRemove: true, removeLabel, note: answer.git === false ? null : IGNORED_GO }
     case 'offline':
       return { offerRemove: false, removeLabel, note: `${answer.machine} is offline, so its ${noun} stays. ${later}` }
     case 'tooOld':

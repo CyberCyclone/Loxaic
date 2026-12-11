@@ -13,7 +13,7 @@ import { and, db, isNull, ne, sql } from "@loxaic/db";
 import { conversations } from "@loxaic/db/schema";
 import type { Workspace } from "@loxaic/types";
 import { callExecutor, getExecutor } from "../executor/registry.ts";
-import type { LocalFolderList } from "../executor/protocol.ts";
+import type { LocalFolder, LocalFolderList } from "../executor/protocol.ts";
 import { folderWork, removeLoxaicFolder } from "../sandbox/executor-provider.ts";
 import { isConversationBusy } from "../streams/registry.ts";
 import { destroyConversationSandboxes } from "./sandbox-manager.ts";
@@ -23,6 +23,7 @@ import {
   findEntry,
   keptBecause,
   otherChatsUsing,
+  relativeTo,
   workChecked,
   type ChatUse,
   type CleanupMode,
@@ -35,7 +36,7 @@ const LIST_FOLDERS_TIMEOUT_MS = 45_000;
 /** How many folders are checked for work at once. */
 const WORK_CHECKS_AT_ONCE = 4;
 /** How long opening Storage may spend checking for work; anything not
- * reached by then is shown as not checked, and a clean-up checks it again. */
+ * reached by then is shown as `unchecked`, and a clean-up checks it first. */
 const WORK_CHECK_BUDGET_MS = 60_000;
 /** The size-free listing that tells the real path of the Loxaic folder. */
 const ROOTS_TIMEOUT_MS = 15_000;
@@ -110,13 +111,15 @@ async function inBatches<T, R>(items: readonly T[], size: number, fn: (item: T) 
 }
 
 /** What is in the machine's Loxaic folder. Null when the machine is not connected. */
-export async function getStorage(executorId: string): Promise<StorageView | null> {
+export async function getStorage(executorId: string, opts: { workCheckBudgetMs?: number } = {}): Promise<StorageView | null> {
   const machine = storageMachine(executorId);
   if (!machine) return null;
   const { root, entries } = await classified(executorId, machine.defaultRoot);
-  const deadline = Date.now() + WORK_CHECK_BUDGET_MS;
+  const deadline = Date.now() + (opts.workCheckBudgetMs ?? WORK_CHECK_BUDGET_MS);
   const answers = await inBatches(workChecked(entries), WORK_CHECKS_AT_ONCE, async (e) => {
-    const work: FolderWorkAnswer = Date.now() > deadline ? { work: "unknown", detail: "not checked in time" } : await workOf(executorId, e);
+    // Not `unknown`: a clean-up removes it if its own check finds nothing,
+    // and the person is told so rather than that it stays.
+    const work: FolderWorkAnswer = Date.now() >= deadline ? { work: "unchecked" } : await workOf(executorId, e);
     return [e, work] as const;
   });
   const works = new Map(answers);
@@ -196,7 +199,8 @@ function madeFolderOf(workspace: Workspace | null | undefined) {
 }
 
 export type ConversationFolderState =
-  | { state: "removable" }
+  /** `git`: a clone or worktree, so what git ignores there goes with it. */
+  | { state: "removable"; git: boolean }
   | { state: "offline" }
   | { state: "tooOld" }
   | { state: "shared"; chats: number }
@@ -216,28 +220,34 @@ export async function conversationFolder(conversationId: string, workspace: Work
   const executor = getExecutor(made.executorId);
   if (!executor) return { ...base, state: "offline" };
   if (executor.capabilities.storage !== true) return { ...base, state: "tooOld" };
-  let others: number;
+  let others: Awaited<ReturnType<typeof otherChatsIn>>;
   try {
     others = await otherChatsIn(made.executorId, made.path, conversationId, executor.defaultRoot ?? null);
   } catch (err) {
     return { ...base, state: "work", work: { work: "unknown", detail: `couldn't ask which chats use it: ${err instanceof Error ? err.message : String(err)}` } };
   }
-  if (others > 0) return { ...base, state: "shared", chats: others };
+  if (others.chats > 0) return { ...base, state: "shared", chats: others.chats };
   const work = await workOf(made.executorId, made);
   if (work.work !== "none") return { ...base, state: "work", work };
-  return { ...base, state: "removable" };
+  // A new folder that is not a clone is removable only when empty. Not
+  // found in the listing: said as for a clone, the more cautious note.
+  return { ...base, state: "removable", git: made.kind === "worktree" || (others.listed?.git ?? true) };
 }
 
 /** How many other live chats work in `path` or a folder inside it, matched
  * against both spellings of the Loxaic folder: its real path comes from the
- * machine (a size-free listing). Throws when the machine can't be asked. */
-async function otherChatsIn(executorId: string, path: string, conversationId: string, defaultRoot: string | null): Promise<number> {
+ * machine (a size-free listing), which also gives `path`'s own entry when it
+ * sits directly in the Loxaic folder. Throws when the machine can't be asked. */
+async function otherChatsIn(executorId: string, path: string, conversationId: string, defaultRoot: string | null): Promise<{ chats: number; listed: LocalFolder | null }> {
   const roots = defaultRoot ? [defaultRoot] : [];
+  let listed: LocalFolder | null = null;
   if (defaultRoot) {
     const listing = await callExecutor<LocalFolderList>(executorId, "listFolders", { ref: defaultRoot, sizes: false }, { timeoutMs: ROOTS_TIMEOUT_MS });
     roots.unshift(listing.root);
+    const rel = relativeTo(roots, path);
+    listed = listing.folders.find((f) => f.name === rel) ?? null;
   }
-  return otherChatsUsing(await chatsOn(executorId), path, conversationId, roots);
+  return { chats: otherChatsUsing(await chatsOn(executorId), path, conversationId, roots), listed };
 }
 
 /**
@@ -252,7 +262,7 @@ export async function removeConversationFolder(conversationId: string, workspace
   const result: RemovalResult = { removed: [], kept: [] };
   let others: number;
   try {
-    others = await otherChatsIn(made.executorId, made.path, conversationId, executor.defaultRoot ?? null);
+    others = (await otherChatsIn(made.executorId, made.path, conversationId, executor.defaultRoot ?? null)).chats;
   } catch (err) {
     result.kept.push({ path: made.path, reason: `Couldn't ask which chats use it: ${err instanceof Error ? err.message : String(err)}` });
     return result;

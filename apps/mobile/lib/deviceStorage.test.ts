@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ExecutorStorage, StorageEntry } from '@loxaic/api-client'
-import { cleanupChoice, cleanupLabel, cleanupNote, removalLine, sizeLabel, storageMachine, storageRows, storageTotal } from './deviceStorage'
+import { cleanupChoice, cleanupLabel, cleanupNote, removalLine, sizeLabel, staleListingNote, storageMachine, storageRows, storageTotal } from './deviceStorage'
 
 const MB = 1024 ** 2
 
@@ -108,12 +108,24 @@ describe('sizes', () => {
 
 describe('cleanupChoice', () => {
   it('abandoned: what Loxaic made that no chat uses, minus what holds work', () => {
-    expect(cleanupChoice(storage(), 'abandoned')).toEqual({ count: 3, bytes: 6 * MB, partial: false, kept: 1, chats: 0 })
+    expect(cleanupChoice(storage(), 'abandoned')).toEqual({ count: 3, bytes: 6 * MB, partial: false, kept: 1, unchecked: 0, chats: 0 })
   })
 
   it('all: everything Loxaic made, a folder with its worktrees, and the chats whose folder goes', () => {
     // clone001 (+2 worktrees), plain001, wt000003; notes001 kept.
-    expect(cleanupChoice(storage(), 'all')).toEqual({ count: 3, bytes: 8 * MB, partial: false, kept: 1, chats: 1 })
+    expect(cleanupChoice(storage(), 'all')).toEqual({ count: 3, bytes: 8 * MB, partial: false, kept: 1, unchecked: 0, chats: 1 })
+  })
+
+  it('counts what was not checked in time as going, up to, since the clean-up checks it first', () => {
+    const s = storage()
+    s.entries[1] = { ...s.entries[1], work: { work: 'unchecked' } }
+    const abandoned = cleanupChoice(s, 'abandoned')
+    expect(abandoned).toEqual({ count: 3, bytes: 6 * MB, partial: false, kept: 1, unchecked: 1, chats: 0 })
+    expect(cleanupLabel('abandoned', abandoned)).toBe('Remove abandoned (up to 3 folders, up to 6 MB)')
+    expect(cleanupNote(abandoned, cleanupChoice(s, 'all'))).toMatch(/1 folder was not checked for work in time; the clean-up checks first and keeps any that hold work\./)
+    const row = storageRows(s).find((r) => r.name === '2026-12-03-plain001')
+    expect(row?.lines).toContain('Not checked for work yet: a clean-up checks it first, and keeps it if it holds any.')
+    expect(row?.lines.join(' ')).not.toMatch(/so a clean-up keeps it/)
   })
 
   it('labels each button with what it removes, and the question with what it never does', () => {
@@ -122,8 +134,20 @@ describe('cleanupChoice', () => {
     expect(cleanupLabel('abandoned', abandoned)).toBe('Remove abandoned (3 folders, 6 MB)')
     expect(cleanupLabel('all', { ...all, count: 1, partial: true })).toBe('Remove everything Loxaic made (1 folder, at least 8 MB)')
     expect(cleanupNote(abandoned, all)).toMatch(/never removed.*stays\. Files git ignores .* go with their folder\. Removing everything takes the folders of 1 chat still using them/)
-    const none = { count: 0, bytes: 0, partial: false, kept: 0, chats: 0 }
+    const none = { count: 0, bytes: 0, partial: false, kept: 0, unchecked: 0, chats: 0 }
     expect(cleanupNote(none, none)).toMatch(/nothing to remove right now/)
+    expect(cleanupNote(abandoned, all)).not.toMatch(/not checked/)
+  })
+})
+
+describe('staleListingNote', () => {
+  it('says why the listing could not be asked again, once, and that it is from before', () => {
+    expect(staleListingNote('Mac', "EACCES: permission denied, scandir '/L'")).toBe(
+      "Couldn't ask Mac again: EACCES: permission denied, scandir '/L'. What is shown is from before.",
+    )
+    expect(staleListingNote('Mac', 'Mac is not connected.')).toBe("Couldn't ask Mac again: Mac is not connected. What is shown is from before.")
+    expect(staleListingNote('Mac', null)).toBe("Couldn't ask Mac again. What is shown is from before.")
+    expect(staleListingNote('Mac', 'fetch failed', true)).toBe("Can't reach your server, so Mac wasn't asked again. What is shown is from before.")
   })
 })
 

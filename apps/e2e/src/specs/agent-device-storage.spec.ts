@@ -22,6 +22,7 @@ import { startDesktopExecutor, type DesktopExecutor } from '../helpers/desktopEx
 import { shot } from '../helpers/screenshot.ts';
 import {
   byTestId,
+  isDisabled,
   isVisible,
   platform,
   scrollTo,
@@ -283,7 +284,7 @@ describe('the folders Loxaic makes on one of your desktops', () => {
     rmSync(path.join(need.clone, 'notes.txt'));
     await waitForVisible('storage.cleanup');
     // Wait out the reload the last removal started.
-    await browser.waitUntil(async () => byTestId('storage.cleanup').isEnabled(), { timeout: 60_000 });
+    await browser.waitUntil(async () => !(await isDisabled('storage.cleanup')), { timeout: 60_000, timeoutMsg: 'Clean up stayed disabled' });
     await tapRow('storage.cleanup');
     await waitForVisible('storage.cleanupConfirm.dialog');
     await waitForFreshText('storage.cleanupConfirm.note', 'Removing everything takes the folders of 1 chat still using them');
@@ -295,10 +296,14 @@ describe('the folders Loxaic makes on one of your desktops', () => {
   });
 
   it('asks nothing about a clean-up when it cannot ask the desktop again, and says why', async function () {
-    // The failure is made by taking the folder's permissions away.
-    if (!CAN_LOCK_FOLDER) this.skip();
+    // The failure is made by taking the folder's permissions away. Skipped,
+    // it still closes Settings, which the case before left open for it.
+    if (!CAN_LOCK_FOLDER) {
+      await closeSettingsPanel();
+      this.skip();
+    }
     this.timeout(2 * 60_000);
-    await browser.waitUntil(async () => byTestId('storage.cleanup').isEnabled(), { timeout: 60_000 });
+    await browser.waitUntil(async () => !(await isDisabled('storage.cleanup')), { timeout: 60_000, timeoutMsg: 'Clean up stayed disabled' });
     const { mode } = statSync(loxaic);
     chmodSync(loxaic, 0o000);
     try {
@@ -311,7 +316,7 @@ describe('the folders Loxaic makes on one of your desktops', () => {
       chmodSync(loxaic, mode & 0o7777);
     }
     // Asked again, it answers, and the question comes.
-    await browser.waitUntil(async () => byTestId('storage.cleanup').isEnabled(), { timeout: 60_000 });
+    await browser.waitUntil(async () => !(await isDisabled('storage.cleanup')), { timeout: 60_000, timeoutMsg: 'Clean up stayed disabled' });
     await tapRow('storage.cleanup');
     await waitForVisible('storage.cleanupConfirm.dialog', 60_000);
     await waitForAbsent('storage.loadError');

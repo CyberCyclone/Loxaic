@@ -145,6 +145,9 @@ describe('folderChoice', () => {
     expect(folderChoice(answer({ state: 'removable' }))).toEqual({ offerRemove: true, removeLabel: 'Delete the run and its worktree', note: IGNORED_GO })
     expect(IGNORED_GO).toMatch(/git ignores.*\.env.*go with it/)
     expect(folderChoice({ ...base, kind: 'folder', state: 'removable' }).removeLabel).toBe('Delete the run and its folder')
+    // Not a clone (so empty): nothing git ignores is there to go.
+    expect(folderChoice({ ...base, kind: 'folder', state: 'removable', git: false })).toEqual({ offerRemove: true, removeLabel: 'Delete the run and its folder', note: null })
+    expect(folderChoice({ ...base, kind: 'folder', state: 'removable', git: true }).note).toBe(IGNORED_GO)
   })
 
   it('says why it stays, and where to remove it later', () => {

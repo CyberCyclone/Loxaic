@@ -11,8 +11,9 @@ import { LOXAIC_FOLDER_RE, type LocalFolder } from "../executor/protocol.ts";
 import { repoOfOrigin } from "../executor/origin.ts";
 
 /** What a folder holds that is nowhere else, as far as Loxaic can tell.
- * Anything but `none` keeps it out of a clean-up. */
-export type FolderWork = "none" | "uncommitted" | "unpushed" | "stashed" | "notGit" | "unknown";
+ * Anything but `none` keeps it out of a clean-up. `unchecked` is only ever
+ * shown: Storage ran out of time before it, and a clean-up checks it first. */
+export type FolderWork = "none" | "uncommitted" | "unpushed" | "stashed" | "notGit" | "unknown" | "unchecked";
 
 export interface FolderWorkAnswer {
   work: FolderWork;
@@ -151,6 +152,8 @@ export function keptBecause(answer: FolderWorkAnswer): string {
       return "It has stashed changes.";
     case "notGit":
       return "It has files that are not in git, so they are nowhere else.";
+    case "unchecked":
+      return "It was not checked for work.";
     case "unknown":
       return `Couldn't check it for work${answer.detail ? `: ${answer.detail}` : ""}.`;
     case "none":
