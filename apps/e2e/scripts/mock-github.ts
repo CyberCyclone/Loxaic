@@ -110,8 +110,9 @@ function repos(cloneUrlFor: (name: string) => string) {
     // list itself is longer than that too. Never cloned: no fixture behind it.
     // See agent-device-github.spec.ts.
     { id: 8, full_name: 'e2e/many-branches', private: false, default_branch: 'main', clone_url: cloneUrlFor('many-branches') },
-    // Its branches come only after SLOW_BRANCHES_MS, so a spec can pick another
-    // repository before they arrive. Never cloned. See agent-device-github.spec.ts.
+    // Its branches are held until a spec releases them (`/__e2e/release-slow-branches`),
+    // so it can pick another repository before they arrive. Never cloned.
+    // See agent-device-github.spec.ts.
     { id: 9, full_name: 'e2e/slow-branches', private: false, default_branch: 'main', clone_url: cloneUrlFor('slow-branches') },
   ]);
 }
@@ -133,8 +134,11 @@ const BRANCHES = new Map<string, string[]>([
   ['e2e/slow-branches', ['main', 'slow-only']],
 ]);
 
-/** How long `e2e/slow-branches` takes to list its branches. */
-export const SLOW_BRANCHES_MS = 15_000;
+/** Answers to `e2e/slow-branches`' branch list, held until released. Each
+ * also goes by itself after a minute, so a spec that never releases them
+ * cannot hang the server's request. */
+const heldBranches: (() => void)[] = [];
+const HOLD_AT_MOST_MS = 60_000;
 
 function json(res: import('node:http').ServerResponse, status: number, body: unknown, headers?: Record<string, string>): void {
   res.writeHead(status, { 'content-type': 'application/json', ...headers });
@@ -164,6 +168,12 @@ export async function startMockGithub(opts?: {
     // itself asking what was recorded, not a call GitHub would ever receive.
     if (url.pathname === '/__e2e/pulls') {
       json(res, 200, recordedPulls());
+      return;
+    }
+    if (url.pathname === '/__e2e/release-slow-branches' && req.method === 'POST') {
+      const held = heldBranches.splice(0);
+      for (const release of held) release();
+      json(res, 200, { released: held.length });
       return;
     }
 
@@ -221,7 +231,12 @@ export async function startMockGithub(opts?: {
       const fullName = `${branchesMatch[1]}/${branchesMatch[2]}`;
       const names = BRANCHES.get(fullName);
       if (!names) { json(res, 404, { message: 'Not Found' }); return; }
-      if (fullName === 'e2e/slow-branches') await new Promise((r) => setTimeout(r, SLOW_BRANCHES_MS));
+      if (fullName === 'e2e/slow-branches') {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, HOLD_AT_MOST_MS);
+          heldBranches.push(() => { clearTimeout(timer); resolve(); });
+        });
+      }
       json(res, 200, names.map((name) => ({ name })));
       return;
     }

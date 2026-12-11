@@ -14,8 +14,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSyn
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { GIT_SERVER_DIR } from '../../scripts/standup.ts';
-import { REPOS_DOWN_TOKEN, SLOW_BRANCHES_MS, VALID_TOKEN } from '../../scripts/mock-github.ts';
+import { GIT_SERVER_DIR, mockGithubUrl } from '../../scripts/standup.ts';
+import { REPOS_DOWN_TOKEN, VALID_TOKEN } from '../../scripts/mock-github.ts';
 import { pauseServer, resumeServer } from '../helpers/server.ts';
 import { toWirePath } from '../../../server/src/executor/paths.ts';
 import { apiToken, provisionUser, uniqueCreds } from '../helpers/auth.ts';
@@ -55,7 +55,7 @@ import {
 const BUGFIX_APP = 1;
 /** e2e/many-branches: 31 branches, its default listed last by GitHub. */
 const MANY_BRANCHES = 8;
-/** e2e/slow-branches: its branches come only after SLOW_BRANCHES_MS. */
+/** e2e/slow-branches: its branches are held until the spec releases them. */
 const SLOW_BRANCHES = 9;
 
 /** Whether the machine can be made unable to read its own folder by taking
@@ -405,22 +405,22 @@ describe('a GitHub repository on one of your desktops, started from another devi
     await tapRow(`agent.workspace.executor.${desktop.id}`);
     await tapRow('agent.workspace.deviceRepo');
     await searchIn('agent.workspace.repoSearch', 'slow');
-    const pickedSlow = Date.now();
     await tapRow(`agent.workspace.repo.${String(SLOW_BRANCHES)}`);
-    // Another, picked before the first one's branches have come.
+    // Another, picked while the first one's branches are still held.
     await tapRow('agent.workspace.repoPicker');
     await searchIn('agent.workspace.repoSearch', 'bugfix');
     await tapRow(`agent.workspace.repo.${String(BUGFIX_APP)}`);
-    expect(Date.now() - pickedSlow).toBeLessThan(SLOW_BRANCHES_MS);
-    // Until well after they have.
-    await browser.pause(Math.max(0, SLOW_BRANCHES_MS + 3_000 - (Date.now() - pickedSlow)));
+    const res = await fetch(`${mockGithubUrl()}/__e2e/release-slow-branches`, { method: 'POST' });
+    expect(((await res.json()) as { released: number }).released).toBeGreaterThan(0);
+    // Long enough for the late answer to land, if it were going to.
+    await browser.pause(3_000);
     await tapRow('agent.workspace.basePicker');
     await scrollToMiddle('agent.workspace.base.feature/one');
     expect(await isVisible('agent.workspace.base.slow-only')).toBe(false);
     expect(await isVisible('agent.workspace.basePicker.loading')).toBe(false);
     await tapRow('agent.workspace.basePicker');
     await tap('agent.workspace.confirm');
-    await waitForAbsent('agent.workspace.dialog');
+    await waitForTextIn('agent.workspace.button', 'new worktree of', 10_000);
   });
 
   it("says when GitHub couldn't list the repositories, and asks again when the server is back", async function () {
@@ -451,7 +451,7 @@ describe('a GitHub repository on one of your desktops, started from another devi
       await waitForAbsent('agent.workspace.reposLoadError');
       await tapRow(`agent.workspace.repo.${String(BUGFIX_APP)}`);
       await tap('agent.workspace.confirm');
-      await waitForAbsent('agent.workspace.dialog');
+      await waitForTextIn('agent.workspace.button', 'new worktree of', 10_000);
     } finally {
       resumeServer();
       await connectGithub(creds, VALID_TOKEN);
