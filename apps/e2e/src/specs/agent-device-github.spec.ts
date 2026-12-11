@@ -25,6 +25,7 @@ import {
   byTestId,
   closeKeyboard,
   fieldValue,
+  isDisabled,
   isSelected,
   isVisible,
   platform,
@@ -440,7 +441,7 @@ describe('a GitHub repository on one of your desktops, started from another devi
       // and says so by being off.
       await connectGithub(creds, VALID_TOKEN);
       pauseServer();
-      await browser.waitUntil(async () => !(await byTestId('agent.workspace.reposRetry').isEnabled()), {
+      await browser.waitUntil(() => isDisabled('agent.workspace.reposRetry'), {
         timeout: 60_000,
         timeoutMsg: 'Try again stayed on with the server gone',
       });

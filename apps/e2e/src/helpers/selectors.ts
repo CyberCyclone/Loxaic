@@ -483,6 +483,21 @@ export async function isSelected(id: string): Promise<boolean> {
   }
 }
 
+/** Whether the control carrying `id` is disabled. On the web a pressable is a
+ * `div`, which WebDriver always calls enabled: read `aria-disabled` there. */
+export async function isDisabled(id: string): Promise<boolean> {
+  const el = byTestId(id);
+  await el.waitForExist();
+  switch (platform()) {
+    case 'web':
+    case 'electron':
+      return (await el.getAttribute('aria-disabled')) === 'true';
+    case 'android':
+    case 'ios':
+      return !(await el.isEnabled());
+  }
+}
+
 /** Waits until the segment carrying `id` is the selected one. */
 export async function waitForSelected(id: string, timeout = 20_000): Promise<void> {
   await browser.waitUntil(() => isSelected(id), {
