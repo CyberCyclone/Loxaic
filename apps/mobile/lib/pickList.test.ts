@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PICK_LIMIT, pickList } from './pickList';
+import { PICK_LIMIT, pickList, pickerRows, type PickerItem } from './pickList';
 
 const text = (s: string) => s;
 const branches = (n: number) => Array.from({ length: n }, (_, i) => `feature/${String(i + 1).padStart(3, '0')}`);
@@ -50,5 +50,24 @@ describe('pickList', () => {
 
   it('ignores spaces around the query', () => {
     expect(pickList(['main', 'dev'], '  dev ', { text }).shown).toEqual(['dev']);
+  });
+});
+
+describe('pickerRows', () => {
+  const items: PickerItem[] = Array.from({ length: 31 }, (_, i) => ({
+    key: `b${String(i)}`,
+    title: `branch-${String(i).padStart(2, '0')}`,
+    testID: `t.${String(i)}`,
+    pinned: i === 0,
+  }));
+
+  it('keeps the chosen row in the open list, after the pinned ones', () => {
+    const shown = pickerRows(items, '', 'b27').shown.map((i) => i.key);
+    expect(shown).toHaveLength(PICK_LIMIT);
+    expect(shown.slice(0, 2)).toEqual(['b0', 'b27']);
+  });
+
+  it('ranks a search as usual: the chosen row is not shown unless it matches', () => {
+    expect(pickerRows(items, '03', 'b27').shown.map((i) => i.key)).toEqual(['b3']);
   });
 });

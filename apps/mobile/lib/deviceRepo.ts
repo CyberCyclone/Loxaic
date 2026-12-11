@@ -22,34 +22,81 @@ export function initialTarget(copies: DeviceRepo[]): RepoTarget {
   return first ? { worktree: first.path } : 'new';
 }
 
-/** The machine's answer to "which clones are in your Loxaic folder?". */
-export type MachineAnswer = 'asking' | 'failed' | DeviceRepo[];
+/** What the chooser knows of the clones in a machine's Loxaic folder. The
+ * last answer is kept while the machine is asked again (on each repository
+ * picked, on "Try again", when the server is back), so the list never
+ * vanishes under a finger; it is for one machine only. */
+export interface MachineRepos {
+  executor: string | null;
+  /** The last answer, null until the first. */
+  last: DeviceRepo[] | null;
+  asking: boolean;
+  /** The last ask failed. */
+  failed: boolean;
+}
+
+export const MACHINE_UNASKED: MachineRepos = { executor: null, last: null, asking: false, failed: false };
+
+/** Asking `executor` (again): another machine's answer is never kept. */
+export function askMachine(s: MachineRepos, executor: string): MachineRepos {
+  return s.executor === executor ? { ...s, asking: true } : { executor, last: null, asking: true, failed: false };
+}
+
+export function machineAnswered(list: DeviceRepo[]): Pick<MachineRepos, 'last' | 'asking' | 'failed'> {
+  return { last: list, asking: false, failed: false };
+}
+
+/** How long the repository list waits for the machine's first answer before
+ * it is shown anyway; the server gives the machine up to 30 s. */
+export const MACHINE_WAIT_MS = 3_000;
+
+/** One empty list, so a memo keyed on it holds. */
+const NONE: DeviceRepo[] = [];
 
 export interface MachineRepoView {
-  /** The repository list can be shown. On a machine, not until it has
-   * answered: the clones there are listed first, and rows that moved when the
-   * answer came would move under a finger about to tap one. */
+  /** The repository list can be shown: the machine has answered or failed
+   * once, or it has been waited for long enough (`waitedOut`). Until then a
+   * row could move under a finger about to tap it, when the clones there
+   * are pinned first. */
   listReady: boolean;
-  /** The clones to list first. */
+  /** The clones there, from the last answer. */
   onMachine: DeviceRepo[];
-  /** The chosen repository's copies there; null until that is known. */
+  /** The chosen repository's copies there; null until the machine has
+   * answered since it was chosen. */
   copies: DeviceRepo[] | null;
   /** What is preselected for the chosen repository; null until known. */
   target: RepoTarget | null;
   /** The machine could not be asked. Said so, with a way to ask again:
    * never taken as "none there", though a new clone stays possible. */
   failed: boolean;
+  /** Its first answer is still awaited: said beside the list. */
+  checking: boolean;
 }
 
 /** What the chooser makes of the machine's answer, for a repository on one
  * of the person's machines (`onMachine`) or on the server. */
-export function machineRepoView(args: { onMachine: boolean; answer: MachineAnswer; repo: string | null }): MachineRepoView {
-  const { onMachine, answer, repo } = args;
-  if (!onMachine) return { listReady: true, onMachine: [], copies: null, target: null, failed: false };
-  if (answer === 'asking') return { listReady: false, onMachine: [], copies: null, target: null, failed: false };
-  if (answer === 'failed') return { listReady: true, onMachine: [], copies: repo ? [] : null, target: repo ? 'new' : null, failed: true };
-  const copies = repo ? copiesOf(answer, repo) : null;
-  return { listReady: true, onMachine: answer, copies, target: copies ? initialTarget(copies) : null, failed: false };
+export function machineRepoView(args: { onMachine: boolean; state: MachineRepos; repo: string | null; waitedOut: boolean }): MachineRepoView {
+  const { onMachine, state, repo } = args;
+  if (!onMachine) return { listReady: true, onMachine: NONE, copies: null, target: null, failed: false, checking: false };
+  const failed = state.failed && !state.asking;
+  const listReady = state.last !== null || failed || args.waitedOut;
+  const checking = state.last === null && !failed;
+  const known = repo !== null && !state.asking && (failed || state.last !== null);
+  const copies = known ? (failed ? [] : copiesOf(state.last ?? NONE, repo)) : null;
+  return { listReady, onMachine: state.last ?? NONE, copies, target: copies ? initialTarget(copies) : null, failed, checking };
+}
+
+/** The clones the open repository list puts first. A list already showing
+ * keeps the order it was shown in until it is closed (`shownWith`, null
+ * when it has not been shown since it opened); a later answer reorders it
+ * at the next opening, never under a finger. */
+export function listPins(args: { open: boolean; shownWith: DeviceRepo[] | null; answer: DeviceRepo[] }): DeviceRepo[] {
+  return args.open && args.shownWith !== null ? args.shownWith : args.answer;
+}
+
+/** Whether a failed ask is made again: when the server has just come back. */
+export function asksAgainOnReconnect(was: boolean, now: boolean, failed: boolean): boolean {
+  return failed && now && !was;
 }
 
 /** Whether the target takes the base branch and the new branch's name. */
@@ -134,17 +181,20 @@ function branchReason(s: ChooserState): string | null {
 }
 
 /** The repository picker's rows: those with a clone on the chosen machine
- * first and saying so, the rest in GitHub's order (most recently pushed). */
-export function repoPickerItems(repos: GithubRepo[], onMachine: DeviceRepo[]): PickerItem[] {
-  const here = new Set(onMachine.flatMap((c) => (c.repo ? [c.repo.toLowerCase()] : [])));
+ * say so, and those in `pins` come first; the rest in GitHub's order (most
+ * recently pushed). */
+export function repoPickerItems(repos: GithubRepo[], onMachine: DeviceRepo[], pins: DeviceRepo[] = onMachine): PickerItem[] {
+  const names = (list: DeviceRepo[]) => new Set(list.flatMap((c) => (c.repo ? [c.repo.toLowerCase()] : [])));
+  const here = names(onMachine);
+  const first = names(pins);
   return repos.map((r) => {
-    const pinned = here.has(r.full_name.toLowerCase());
+    const name = r.full_name.toLowerCase();
     return {
       key: String(r.id),
       title: r.full_name,
-      detail: `${pinned ? 'On this machine · ' : ''}${r.private ? 'private' : 'public'} · default ${r.default_branch}`,
+      detail: `${here.has(name) ? 'On this machine · ' : ''}${r.private ? 'private' : 'public'} · default ${r.default_branch}`,
       testID: `agent.workspace.repo.${String(r.id)}`,
-      pinned,
+      pinned: first.has(name),
     };
   });
 }

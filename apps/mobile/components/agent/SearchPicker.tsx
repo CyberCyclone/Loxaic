@@ -7,7 +7,7 @@ import { Input, InputField } from '@/components/ui/input';
 import { Pressable } from '@/components/ui/pressable';
 import { Icon } from '@/components/ui/icon';
 import { Spinner } from '@/components/ui/spinner';
-import { pickList, type PickerItem } from '@/lib/pickList';
+import { pickerRows, type PickerItem } from '@/lib/pickList';
 import { TRUNCATE_TEXT } from '@/lib/truncate';
 
 /**
@@ -55,7 +55,7 @@ export function SearchPicker({
   }, [open]);
   const selected = items.find((i) => i.key === selectedKey) ?? null;
   const title = selected?.title ?? selectedTitle ?? null;
-  const list = pickList(items, query, { text: (i) => i.title, pinned: (i) => i.pinned === true });
+  const list = pickerRows(items, query, selectedKey);
 
   return (
     <VStack space="xs">

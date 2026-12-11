@@ -15,7 +15,7 @@
  * calls, plus `POST /graphql` for the operations `gh` sends to read and open
  * pull requests (answered by the server's own GhMock, so the server's tests
  * and this harness answer `gh` the same way). `gh` reaches it only through
- * the server's egress proxy, which adds the token. Anything that is not one of the two tokens below 401s, matching a
+ * the server's egress proxy, which adds the token. Anything that is not one of the tokens below 401s, matching a
  * real bad-credential response closely enough for the client's error handling
  * to be exercised honestly.
  *
@@ -42,6 +42,10 @@ export const VALID_TOKEN = 'e2e-github-token';
  * module comment: this is the token that connects successfully and still
  * cannot clone. */
 export const METADATA_ONLY_TOKEN = 'e2e-github-metadata-only';
+
+/** A token GitHub accepts whose repository list fails (a GitHub outage, as
+ * the server sees it): everything else answers as for `VALID_TOKEN`. */
+export const REPOS_DOWN_TOKEN = 'e2e-github-repos-down';
 
 interface RecordedPull {
   number: number;
@@ -106,6 +110,9 @@ function repos(cloneUrlFor: (name: string) => string) {
     // list itself is longer than that too. Never cloned: no fixture behind it.
     // See agent-device-github.spec.ts.
     { id: 8, full_name: 'e2e/many-branches', private: false, default_branch: 'main', clone_url: cloneUrlFor('many-branches') },
+    // Its branches come only after SLOW_BRANCHES_MS, so a spec can pick another
+    // repository before they arrive. Never cloned. See agent-device-github.spec.ts.
+    { id: 9, full_name: 'e2e/slow-branches', private: false, default_branch: 'main', clone_url: cloneUrlFor('slow-branches') },
   ]);
 }
 
@@ -123,7 +130,11 @@ const BRANCHES = new Map<string, string[]>([
   ['e2e/gh-app', ['main']],
   ['e2e/skills-app', ['main']],
   ['e2e/many-branches', ['release/old', ...Array.from({ length: 29 }, (_, i) => `feature/${String(i + 1).padStart(3, '0')}`), 'main']],
+  ['e2e/slow-branches', ['main', 'slow-only']],
 ]);
+
+/** How long `e2e/slow-branches` takes to list its branches. */
+export const SLOW_BRANCHES_MS = 15_000;
 
 function json(res: import('node:http').ServerResponse, status: number, body: unknown, headers?: Record<string, string>): void {
   res.writeHead(status, { 'content-type': 'application/json', ...headers });
@@ -160,7 +171,7 @@ export async function startMockGithub(opts?: {
     // from the egress proxy.
     const auth = req.headers.authorization ?? '';
     const token = auth.replace(/^(?:Bearer|token) /, '');
-    if (token !== VALID_TOKEN && token !== METADATA_ONLY_TOKEN) {
+    if (token !== VALID_TOKEN && token !== METADATA_ONLY_TOKEN && token !== REPOS_DOWN_TOKEN) {
       json(res, 401, { message: 'Bad credentials' });
       return;
     }
@@ -192,6 +203,7 @@ export async function startMockGithub(opts?: {
       return;
     }
     if (url.pathname === '/user/repos') {
+      if (token === REPOS_DOWN_TOKEN) { json(res, 502, { message: 'Server Error' }); return; }
       json(res, 200, REPOS);
       return;
     }
@@ -209,6 +221,7 @@ export async function startMockGithub(opts?: {
       const fullName = `${branchesMatch[1]}/${branchesMatch[2]}`;
       const names = BRANCHES.get(fullName);
       if (!names) { json(res, 404, { message: 'Not Found' }); return; }
+      if (fullName === 'e2e/slow-branches') await new Promise((r) => setTimeout(r, SLOW_BRANCHES_MS));
       json(res, 200, names.map((name) => ({ name })));
       return;
     }

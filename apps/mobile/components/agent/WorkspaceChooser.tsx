@@ -3,15 +3,23 @@ import { useShell } from '@/components/shell/AppShell';
 import { getExecutorRepos } from '@loxaic/api-client';
 import { SearchPicker } from '@/components/agent/SearchPicker';
 import {
+  askMachine,
+  asksAgainOnReconnect,
   branchPickerItems,
   confirmBlockedReason,
   deviceRepoWorkspace,
+  listPins,
+  MACHINE_UNASKED,
+  MACHINE_WAIT_MS,
+  machineAnswered,
   machineRepoView,
   makesBranch,
-  type MachineAnswer,
+  type MachineRepos,
   repoPickerItems,
   type RepoTarget,
 } from '@/lib/deviceRepo';
+import type { DeviceRepo } from '@loxaic/api-client';
+import { describeRequestError, useServerReachable } from '@/lib/connection';
 import { Check, Server, Laptop, Monitor, FolderGit2, FolderOpen, FolderPlus, ShieldOff, Container, Layers, X } from 'lucide-react-native';
 import {
   Modal,
@@ -100,6 +108,10 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
   const [connected, setConnected] = useState<boolean | null>(null);
   const [repos, setRepos] = useState<GithubRepo[]>([]);
   const [reposLoading, setReposLoading] = useState(false);
+  // Why the repositories could not be listed; null when they were (or are
+  // being). Never shown as "none found".
+  const [reposError, setReposError] = useState<string | null>(null);
+  const [reposAsk, setReposAsk] = useState(0);
   const [repo, setRepo] = useState<GithubRepo | null>(null);
   const [branches, setBranches] = useState<string[]>([]);
   const [branchError, setBranchError] = useState<string | null>(null);
@@ -114,10 +126,13 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
   // clone, a new worktree of a clone already there, or that clone as it is.
   const [deviceRepo, setDeviceRepo] = useState(value.kind === 'local' && value.github !== undefined);
   // The clones in that machine's Loxaic folder, asked once the repository
-  // option is chosen, and again on "Try again" or a new repository after a
-  // failed ask (`machineAsk`).
-  const [machineRepos, setMachineRepos] = useState<MachineAnswer>('asking');
+  // option is chosen, and again on each repository picked, on "Try again"
+  // and when the server is back after a failed ask (`machineAsk`).
+  const [machineRepos, setMachineRepos] = useState<MachineRepos>(MACHINE_UNASKED);
   const [machineAsk, setMachineAsk] = useState(0);
+  // The first answer has been waited for long enough: the list shows anyway.
+  const [machineWaitedOut, setMachineWaitedOut] = useState(false);
+  const reachable = useServerReachable();
   const [branchesLoading, setBranchesLoading] = useState(false);
   // The repository and branch pickers: open shows their search and list.
   const [repoPickerOpen, setRepoPickerOpen] = useState(true);
@@ -176,7 +191,7 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
     // for again like a remote one: confirming without it would quietly turn
     // the clone into an empty folder.
     setDeviceRepo(value.kind === 'local' && value.github !== undefined);
-    setMachineRepos('asking');
+    setMachineRepos(MACHINE_UNASKED);
     setRepoTarget(null);
     setImageId(value.kind !== 'local' ? (value.image?.id ?? null) : null);
     getCluster()
@@ -222,37 +237,61 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
   useEffect(() => {
     const wantsRepos = (where === 'remote' && source === 'github') || (where === 'local' && deviceRepo);
     if (!open || !wantsRepos || !connected) return;
+    let current = true;
     setReposLoading(true);
+    setReposError(null);
     getGithubRepos()
-      .then(setRepos)
-      .catch(() => { setRepos([]); })
-      .finally(() => { setReposLoading(false); });
-  }, [open, where, source, connected, deviceRepo]);
+      .then((list) => { if (current) setRepos(list); })
+      .catch((err: unknown) => {
+        if (!current) return;
+        setRepos([]);
+        setReposError(describeRequestError(err, 'GitHub did not answer.'));
+      })
+      .finally(() => { if (current) setReposLoading(false); });
+    return () => { current = false; };
+  }, [open, where, source, connected, deviceRepo, reposAsk]);
 
   // A repository for one of the person's machines: which are already there?
   // Asked of the machine once the option is chosen, so those can be listed
-  // first; until it answers, nothing can be confirmed.
+  // first, and again for each repository picked, so what is preselected is
+  // never from an answer that is minutes old; until it answers, nothing can
+  // be confirmed. Asking again keeps the last answer: the list stays.
+  const executorForAsk = where === 'local' && deviceRepo ? executorId : null;
   useEffect(() => {
-    if (!open || where !== 'local' || !deviceRepo || !executorId) return;
+    if (!open || !executorForAsk) return;
     let current = true;
-    setMachineRepos('asking');
-    getExecutorRepos(executorId)
-      .then((list) => { if (current) setMachineRepos(list); })
-      .catch(() => { if (current) setMachineRepos('failed'); });
+    setMachineRepos((s) => askMachine(s, executorForAsk));
+    getExecutorRepos(executorForAsk)
+      .then((list) => { if (current) setMachineRepos((s) => ({ ...s, ...machineAnswered(list) })); })
+      .catch(() => { if (current) setMachineRepos((s) => ({ ...s, asking: false, failed: true })); });
     return () => { current = false; };
-  }, [open, where, deviceRepo, executorId, machineAsk]);
+  }, [open, executorForAsk, machineAsk, repo]);
 
-  // A failed ask is asked again when another repository is chosen: a blip
-  // must not decide every pick after it.
-  const machineFailedRef = useRef(false);
-  machineFailedRef.current = machineRepos === 'failed';
+  // The first answer is waited for a little, then the list shows anyway: a
+  // slow machine must not hold back a list that is already here.
   useEffect(() => {
-    if (repo && machineFailedRef.current) setMachineAsk((n) => n + 1);
-  }, [repo]);
+    setMachineWaitedOut(false);
+    if (!open || !executorForAsk) return;
+    const timer = setTimeout(() => { setMachineWaitedOut(true); }, MACHINE_WAIT_MS);
+    return () => { clearTimeout(timer); };
+  }, [open, executorForAsk]);
+
+  // What could not be asked is asked again when the server is back.
+  const wasReachable = useRef(reachable);
+  useEffect(() => {
+    if (asksAgainOnReconnect(wasReachable.current, reachable, machineRepos.failed && !machineRepos.asking)) setMachineAsk((n) => n + 1);
+    if (asksAgainOnReconnect(wasReachable.current, reachable, reposError !== null)) setReposAsk((n) => n + 1);
+    wasReachable.current = reachable;
+  }, [reachable, machineRepos.failed, machineRepos.asking, reposError]);
 
   // What the machine's answer means here (lib/deviceRepo.ts), and what is
   // preselected for the chosen repository.
-  const machineView = machineRepoView({ onMachine: where === 'local' && deviceRepo, answer: machineRepos, repo: repo?.full_name ?? null });
+  const machineView = machineRepoView({
+    onMachine: executorForAsk !== null,
+    state: machineRepos,
+    repo: repo?.full_name ?? null,
+    waitedOut: machineWaitedOut,
+  });
   const copies = machineView.copies;
   const preselect = machineView.target;
   useEffect(() => {
@@ -274,9 +313,17 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
     setBranchError(null);
     setBranches([]);
     setBranchesLoading(true);
+    // A repository picked before the last one's branches came: those never
+    // land under this one.
+    let current = true;
     getGithubBranches(owner, name)
-      .then((b) => { setBranches(b.branches); setBranchError(null); })
+      .then((b) => {
+        if (!current) return;
+        setBranches(b.branches);
+        setBranchError(null);
+      })
       .catch((err: unknown) => {
+        if (!current) return;
         // Listing branches is the first thing here that needs `Contents: read`,
         // so this is the earliest a token that cannot reach the repo's code can
         // possibly say so. Swallowing it silently and showing the default
@@ -287,7 +334,8 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
         setBranches([repo.default_branch]);
         setBranchError(err instanceof Error ? err.message : 'Could not list branches for this repository.');
       })
-      .finally(() => { setBranchesLoading(false); });
+      .finally(() => { if (current) setBranchesLoading(false); });
+    return () => { current = false; };
   }, [repo]);
 
   // Default the machine to this one when it is connected, else the first.
@@ -303,10 +351,15 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
     if (!mine?.capabilities.container) setIsolation('direct');
   }, [executors, executorId, local.executorId]);
 
-  // Repositories already on the chosen machine come first in its list.
+  // Repositories already on the chosen machine come first in its list, in
+  // the order the open list was first shown in (listPins).
+  const pinsShownWith = useRef<DeviceRepo[] | null>(null);
+  const pins = listPins({ open: repoPickerOpen, shownWith: pinsShownWith.current, answer: machineView.onMachine });
+  const repoListShown = repoPickerOpen && machineView.listReady && !reposLoading && repos.length > 0;
+  pinsShownWith.current = repoListShown ? pins : null;
   const repoItems = useMemo(
-    () => repoPickerItems(repos, machineView.onMachine),
-    [repos, machineView.onMachine],
+    () => repoPickerItems(repos, machineView.onMachine, pins),
+    [repos, machineView.onMachine, pins],
   );
   const branchItems = useMemo(() => branchPickerItems(branches, repo?.default_branch ?? null), [branches, repo]);
 
@@ -726,12 +779,21 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
                     <Text testID="agent.workspace.repoCheckFailed" size="xs" className="text-warning">
                       {`Couldn't ask ${selectedExecutor?.name ?? 'that machine'} which repositories it already has, so a new clone would be made.`}
                     </Text>
-                    <Pressable testID="agent.workspace.repoCheckRetry" onPress={() => { setMachineAsk((n) => n + 1); }}>
-                      <Text size="xs" className="text-primary">
+                    <Pressable
+                      testID="agent.workspace.repoCheckRetry"
+                      disabled={!reachable}
+                      onPress={() => { setMachineAsk((n) => n + 1); }}
+                    >
+                      <Text size="xs" className={reachable ? 'text-primary' : 'text-muted-foreground'}>
                         Try again
                       </Text>
                     </Pressable>
                   </VStack>
+                )}
+                {machineView.checking && machineView.listReady && (
+                  <Text testID="agent.workspace.repoChecking" size="xs" className="text-muted-foreground">
+                    {`Still checking which are already on ${selectedExecutor?.name ?? 'that machine'}…`}
+                  </Text>
                 )}
                 {reposLoading || !machineView.listReady ? (
                   <HStack space="sm" className="items-center justify-center py-4">
@@ -742,6 +804,21 @@ export function WorkspaceChooser({ open, onClose, value, onChange, config, token
                       </Text>
                     )}
                   </HStack>
+                ) : reposError !== null ? (
+                  <VStack space="xs">
+                    <Text testID="agent.workspace.reposLoadError" size="xs" className="text-warning">
+                      {`Couldn't load your repositories. ${reposError}`}
+                    </Text>
+                    <Pressable
+                      testID="agent.workspace.reposRetry"
+                      disabled={!reachable}
+                      onPress={() => { setReposAsk((n) => n + 1); }}
+                    >
+                      <Text size="xs" className={reachable ? 'text-primary' : 'text-muted-foreground'}>
+                        Try again
+                      </Text>
+                    </Pressable>
+                  </VStack>
                 ) : repos.length === 0 ? (
                   <Text size="xs" className="text-muted-foreground">
                     No repositories found for this token.

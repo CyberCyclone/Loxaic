@@ -67,3 +67,9 @@ function rankOf(text: string, q: string): number {
   if (text.includes(q)) return 2;
   return 3;
 }
+
+/** A picker's rows for a query: `pickList` over its items, with the chosen
+ * one pinned too, so an open list always shows what is chosen. */
+export function pickerRows(items: PickerItem[], query: string, selectedKey: string | null): PickList<PickerItem> {
+  return pickList(items, query, { text: (i) => i.title, pinned: (i) => i.pinned === true || i.key === selectedKey });
+}

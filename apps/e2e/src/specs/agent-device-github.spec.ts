@@ -10,12 +10,13 @@
  * again") are all real; what is asserted is read from the desktop's disk.
  */
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { GIT_SERVER_DIR } from '../../scripts/standup.ts';
-import { VALID_TOKEN } from '../../scripts/mock-github.ts';
+import { REPOS_DOWN_TOKEN, SLOW_BRANCHES_MS, VALID_TOKEN } from '../../scripts/mock-github.ts';
+import { pauseServer, resumeServer } from '../helpers/server.ts';
 import { toWirePath } from '../../../server/src/executor/paths.ts';
 import { apiToken, provisionUser, uniqueCreds } from '../helpers/auth.ts';
 import { startDesktopExecutor, type DesktopExecutor } from '../helpers/desktopExecutor.ts';
@@ -53,6 +54,24 @@ import {
 const BUGFIX_APP = 1;
 /** e2e/many-branches: 31 branches, its default listed last by GitHub. */
 const MANY_BRANCHES = 8;
+/** e2e/slow-branches: its branches come only after SLOW_BRANCHES_MS. */
+const SLOW_BRANCHES = 9;
+
+/** Whether the machine can be made unable to read its own folder by taking
+ * away its permissions: not on Windows (chmod there only sets read-only),
+ * and not as root, who reads it anyway. */
+const CAN_LOCK_FOLDER = process.platform !== 'win32' && process.getuid?.() !== 0;
+
+/** Runs `fn` while `dir` cannot be read, then puts its permissions back. */
+async function withFolderLocked(dir: string, fn: () => Promise<void>): Promise<void> {
+  const { mode } = statSync(dir);
+  chmodSync(dir, 0o000);
+  try {
+    await fn();
+  } finally {
+    chmodSync(dir, mode & 0o7777);
+  }
+}
 
 /** Taps a row of the chooser, scrolling it on screen first: on a phone most
  * of the dialog is below its fold, where nothing counts as displayed. A row
@@ -291,7 +310,7 @@ describe('a GitHub repository on one of your desktops, started from another devi
     await tapRow('agent.workspace.deviceRepo');
     // A few repositories at a time, saying how many there are.
     await scrollToMiddle('agent.workspace.repoPicker.note');
-    await waitForFreshText('agent.workspace.repoPicker.note', 'Showing 6 of 8. Type to narrow.');
+    await waitForFreshText('agent.workspace.repoPicker.note', 'Showing 6 of 9. Type to narrow.');
     expect(await isVisible(`agent.workspace.repo.${String(MANY_BRANCHES)}`)).toBe(false);
     await shot('agent-device-repo-repo-picker');
     await searchIn('agent.workspace.repoSearch', 'many');
@@ -313,6 +332,12 @@ describe('a GitHub repository on one of your desktops, started from another devi
     await waitForFreshText('agent.workspace.basePicker.value', 'feature/027');
     await waitForAbsent('agent.workspace.baseSearch');
     await shot('agent-device-repo-pickers-chosen');
+    // Opened again with nothing typed, what is chosen is among the rows shown.
+    await tapRow('agent.workspace.basePicker');
+    await scrollToMiddle('agent.workspace.base.feature/027');
+    expect(await isSelected('agent.workspace.base.feature/027')).toBe(true);
+    await tapRow('agent.workspace.basePicker');
+    await waitForAbsent('agent.workspace.baseSearch');
     await tap('agent.workspace.confirm');
     await waitForTextIn('agent.workspace.button', 'new folder in', 10_000);
   });
@@ -342,6 +367,8 @@ describe('a GitHub repository on one of your desktops, started from another devi
   });
 
   it('says when it could not ask the machine which repositories it has, and asks again', async function () {
+    // The failure is made by taking the folder's permissions away.
+    if (!CAN_LOCK_FOLDER) this.skip();
     this.timeout(3 * 60_000);
     const { clone } = theClone();
     await startNewAgentRun();
@@ -351,15 +378,12 @@ describe('a GitHub repository on one of your desktops, started from another devi
     await tapRow(`agent.workspace.executor.${desktop.id}`);
     // The machine cannot read its own Loxaic folder: its answer is a failure,
     // never "nothing there".
-    chmodSync(loxaic, 0o000);
-    try {
+    await withFolderLocked(loxaic, async () => {
       await tapRow('agent.workspace.deviceRepo');
       await scrollToMiddle('agent.workspace.repoCheckFailed');
       await waitForFreshText('agent.workspace.repoCheckFailed', "Couldn't ask E2E Workstation which repositories it already has");
       await shot('agent-device-repo-check-failed');
-    } finally {
-      chmodSync(loxaic, 0o755);
-    }
+    });
     await tapRow('agent.workspace.repoCheckRetry');
     await waitForAbsent('agent.workspace.repoCheckFailed');
     await tapRow(`agent.workspace.repo.${String(BUGFIX_APP)}`);
@@ -369,6 +393,68 @@ describe('a GitHub repository on one of your desktops, started from another devi
     expect(await isSelected(worktreeRow)).toBe(true);
     await tap('agent.workspace.confirm');
     await waitForTextIn('agent.workspace.button', 'new worktree of', 10_000);
+  });
+
+  it("never lists one repository's branches under the next one picked", async function () {
+    this.timeout(3 * 60_000);
+    await startNewAgentRun();
+    await tap('agent.workspace.button');
+    await waitForVisible('agent.workspace.dialog');
+    await tapRow('agent.workspace.local');
+    await tapRow(`agent.workspace.executor.${desktop.id}`);
+    await tapRow('agent.workspace.deviceRepo');
+    await searchIn('agent.workspace.repoSearch', 'slow');
+    const pickedSlow = Date.now();
+    await tapRow(`agent.workspace.repo.${String(SLOW_BRANCHES)}`);
+    // Another, picked before the first one's branches have come.
+    await tapRow('agent.workspace.repoPicker');
+    await searchIn('agent.workspace.repoSearch', 'bugfix');
+    await tapRow(`agent.workspace.repo.${String(BUGFIX_APP)}`);
+    expect(Date.now() - pickedSlow).toBeLessThan(SLOW_BRANCHES_MS);
+    // Until well after they have.
+    await browser.pause(Math.max(0, SLOW_BRANCHES_MS + 3_000 - (Date.now() - pickedSlow)));
+    await tapRow('agent.workspace.basePicker');
+    await scrollToMiddle('agent.workspace.base.feature/one');
+    expect(await isVisible('agent.workspace.base.slow-only')).toBe(false);
+    expect(await isVisible('agent.workspace.basePicker.loading')).toBe(false);
+    await tapRow('agent.workspace.basePicker');
+    await tap('agent.workspace.confirm');
+    await waitForAbsent('agent.workspace.dialog');
+  });
+
+  it("says when GitHub couldn't list the repositories, and asks again when the server is back", async function () {
+    this.timeout(3 * 60_000);
+    await connectGithub(creds, REPOS_DOWN_TOKEN);
+    try {
+      await startNewAgentRun();
+      await tap('agent.workspace.button');
+      await waitForVisible('agent.workspace.dialog');
+      await tapRow('agent.workspace.local');
+      await tapRow(`agent.workspace.executor.${desktop.id}`);
+      await tapRow('agent.workspace.deviceRepo');
+      // Never "No repositories found for this token".
+      await scrollToMiddle('agent.workspace.reposLoadError');
+      await waitForFreshText('agent.workspace.reposLoadError', "Couldn't load your repositories.");
+      await shot('agent-device-repo-list-failed');
+      // GitHub is fine again, but the server is gone: Try again cannot work,
+      // and says so by being off.
+      await connectGithub(creds, VALID_TOKEN);
+      pauseServer();
+      await browser.waitUntil(async () => !(await byTestId('agent.workspace.reposRetry').isEnabled()), {
+        timeout: 60_000,
+        timeoutMsg: 'Try again stayed on with the server gone',
+      });
+      resumeServer();
+      // Back, it asks again by itself.
+      await scrollTo(`agent.workspace.repo.${String(BUGFIX_APP)}`, 60_000);
+      await waitForAbsent('agent.workspace.reposLoadError');
+      await tapRow(`agent.workspace.repo.${String(BUGFIX_APP)}`);
+      await tap('agent.workspace.confirm');
+      await waitForAbsent('agent.workspace.dialog');
+    } finally {
+      resumeServer();
+      await connectGithub(creds, VALID_TOKEN);
+    }
   });
 });
 
