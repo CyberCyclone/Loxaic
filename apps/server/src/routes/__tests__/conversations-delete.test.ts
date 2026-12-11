@@ -317,6 +317,8 @@ describe("the folder Loxaic made for a chat on the owner's machine", () => {
       await app.inject({ method: "DELETE", url: `/v1/conversations/${kept}` });
       const removed = await makeConversation({ workspace: newFolder });
       await app.inject({ method: "DELETE", url: `/v1/conversations/${removed}?folder=remove` });
+      // The clean-up is detached: waited for, so a slow one can't land in the next case.
+      await vi.waitFor(() => expect(removeConversationFolder).toHaveBeenCalled());
       await settle();
       expect(removeConversationFolder.mock.calls).toEqual([[removed, newFolder]]);
       removeConversationFolder.mockClear();
@@ -328,8 +330,13 @@ describe("the folder Loxaic made for a chat on the owner's machine", () => {
     await db.insert(conversationShares).values({ conversationId: convId, userId: editor, role: "editor", createdBy: owner });
     as(editor);
     await app.inject({ method: "DELETE", url: `/v1/conversations/${convId}?folder=remove` });
+    // The owner's own, after it: once that has come, the editor's would have too.
+    as(owner);
+    const own = await makeConversation({ workspace: newFolder });
+    await app.inject({ method: "DELETE", url: `/v1/conversations/${own}?folder=remove` });
+    await vi.waitFor(() => expect(removeConversationFolder).toHaveBeenCalled());
     await settle();
-    expect(removeConversationFolder).not.toHaveBeenCalled();
+    expect(removeConversationFolder.mock.calls).toEqual([[own, newFolder]]);
   });
 
   it("is described to the owner for the delete dialog, and to nobody else", async () => {
