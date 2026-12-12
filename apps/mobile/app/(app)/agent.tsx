@@ -309,9 +309,9 @@ export default function AgentScreen() {
     conversationId: activeId && isServerConvId(activeId) ? activeId : null,
     messages: activeRun?.msgs,
     enabled: readOnlyReason === null,
-    retry: (restoreFiles) => {
+    retry: () => {
       bumpRecentModel(selectedModel);
-      return handleRetry(selectedModel, mode, { restoreFiles });
+      return handleRetry(selectedModel, mode);
     },
     continueRun: () => {
       bumpRecentModel(selectedModel);

@@ -17,7 +17,14 @@
 import { v4 as uuid } from "uuid";
 import { db, and, desc, eq, gt, gte, inArray, isNull, ne, sql } from "@loxaic/db";
 import { attachments, conversations, messages, sandboxes, usageRecords } from "@loxaic/db/schema";
-import { isServerNote, type AttachmentRef, type ContentBlock } from "@loxaic/types";
+import {
+  isRetryNote,
+  isServerNote,
+  RUN_ANSWER_AGAIN_NUDGE,
+  RUN_CONTINUE_NUDGE,
+  type AttachmentRef,
+  type ContentBlock,
+} from "@loxaic/types";
 import { getConversationSettings } from "../settings.ts";
 import { assertConversationAccess, NotFoundError } from "../streams/authz.ts";
 import { getStreamBroker, hasStreamBroker } from "../streams/index.ts";
@@ -27,6 +34,7 @@ import { checkpointsSince, dropTurns, hasCheckpointsSince, restoreCheckpoints, t
 import { attachActiveSandbox, attachRunningSandbox } from "../agent/sandbox-manager.ts";
 import type { SandboxHandle } from "../sandbox/provider.ts";
 import { eraseRunReviews, removeRunReviewsSince } from "../streams/runs/run-reviews.ts";
+import { monotonicLamport } from "../streams/runs/engine.ts";
 
 /** What a rewind does: the conversation and the files the agent edited (the
  * default), the conversation alone, or the files alone. */
@@ -39,7 +47,7 @@ export function isRewindScope(value: unknown): value is RewindScope {
 /** A rewind or retry that cannot be done, with the reason the person sees. */
 export class RewindError extends Error {
   constructor(
-    readonly code: "not_rewindable" | "nothing_to_retry",
+    readonly code: "not_rewindable" | "nothing_to_retry" | "not_retryable",
     message: string,
   ) {
     super(message);
@@ -163,11 +171,173 @@ export async function retryFileCount(convId: string): Promise<number> {
   return row ? hasCheckpointsSince(convId, row.createdAt, false) : 0;
 }
 
+/** What a retry answers. */
+export interface RetryPoint {
+  /** The newest typed message again, or a note after the steps kept. A note
+   * has no author: the run's `message.start` says so (start-run.ts). */
+  row: AnsweredRow & { authorUserId?: null };
+  /** The typed message whose turn the run carries on, when steps were kept:
+   * its file checkpoints stay that turn's, so a later rewind or retry of it
+   * still puts back the files from before the first attempt. Null when the
+   * typed message itself is answered, which is its own turn already. */
+  turnMessageId: string | null;
+  /** What putting files back did; null when none were asked for. */
+  files: RestoreReport | null;
+}
+
+/** A row of the turn being retried, as `retryPlan` reads it. */
+export interface TurnTail {
+  authorType: string;
+  authorUserId: string | null;
+  status: string;
+  errorCode?: string | null;
+  content: ContentBlock[];
+}
+
+/** Said when a retry would only fail the same way: the steps it keeps no
+ * longer fit the model's context, and nothing more could make room. */
+export const RETRY_CANNOT_FIT =
+  "This reply failed because the conversation is too long for the model, so retrying its last step would fail the same way. Compact the conversation, or edit the message to start over.";
+/** Said to a client from before Retry kept steps that asks to put files back:
+ * they were changed by steps a retry now keeps. */
+export const RETRY_KEEPS_FILES =
+  "Retry now keeps the steps this reply finished, and the files they changed. Keep the files to retry, or rewind to your message to put them back.";
+
+/** What a retry does with the turn of the newest typed message. */
+export type RetryPlan =
+  /** No step finished: the reply goes and the typed message is answered. */
+  | { kind: "again" }
+  /** Steps finished, and stay. `remove`: the newest row goes (the step that
+   * broke, or the final answer). The run answers `note`: a new row, or with
+   * `reuse` the retry note left newest, rather than a second one under it. */
+  | { kind: "resume"; remove: boolean; note: string; reuse: boolean }
+  /** Not done: `reason` says why, and nothing is changed. */
+  | { kind: "refuse"; reason: string };
+
 /**
- * For a retry, whose caller already holds the conversation's claim: removes
- * everything after the newest message someone typed, and returns that
- * message, which stays and is answered again. Only the newest can be retried,
- * so there is nothing to choose.
+ * Retry never removes a step the run finished: a tool call whose result is
+ * stored, with whatever it did to the files. Before the first one, there is
+ * nothing to keep and the message is answered again. After it, only the
+ * newest row can go, and only if it is the model's: a reply that failed, was
+ * stopped or is still marked streaming, one whose tool calls never returned
+ * (the step that broke), or a final answer (the one asked for again).
+ * Anything else newest (a tool's result, a progress note) is kept.
+ *
+ * Refused, changing nothing: a reply too long for the model's context, which
+ * the same steps would fail again; and a request to put files back, which
+ * kept steps changed (an older client's "Put files back and answer again").
+ */
+export function retryPlan(turn: {
+  finishedStep: boolean;
+  newest: TurnTail | undefined;
+  /** The row before the newest, which stays newest when that one goes. */
+  previous: TurnTail | undefined;
+  restoreFiles?: boolean;
+}): RetryPlan {
+  const { finishedStep, newest, previous } = turn;
+  if (!finishedStep || !newest) return { kind: "again" };
+  if (newest.errorCode === "context_cannot_fit" || newest.errorCode === "context_overflow") return { kind: "refuse", reason: RETRY_CANNOT_FIT };
+  if (turn.restoreFiles) return { kind: "refuse", reason: RETRY_KEEPS_FILES };
+  const remove = newest.authorType === "assistant";
+  const stays = remove ? previous : newest;
+  if (stays && isRetryNoteRow(stays)) return { kind: "resume", remove, note: textOf(stays.content), reuse: true };
+  const answered = remove && newest.status === "complete" && !hasToolCall(newest.content);
+  return { kind: "resume", remove, note: answered ? RUN_ANSWER_AGAIN_NUDGE : RUN_CONTINUE_NUDGE, reuse: false };
+}
+
+function isRetryNoteRow(row: TurnTail): boolean {
+  return row.authorType === "user" && row.authorUserId === null && isRetryNote(textOf(row.content));
+}
+
+function hasToolCall(blocks: ContentBlock[]): boolean {
+  return blocks.some((b) => b.kind === "tool_call");
+}
+
+/**
+ * For a retry, whose caller already holds the conversation's claim: finds
+ * what the new run answers (`retryPlan`), and removes what it replaces.
+ * Throws `RewindError` for a retry refused, having changed nothing.
+ */
+export async function retryPoint(
+  convId: string,
+  opts: { restoreFiles?: boolean; signal?: AbortSignal } = {},
+): Promise<RetryPoint> {
+  const typed = await newestTyped(convId);
+  if (!typed) throw new RewindError("nothing_to_retry", "There is no message to answer again.");
+  // The turn is what was written after the typed message — by `created_at`,
+  // as a rewind reads it, so a summary a run wrote mid-turn (placed below the
+  // message by its lamport) belongs to it.
+  const after = gt(messages.createdAt, sql`(SELECT m2.created_at FROM messages m2 WHERE m2.id = ${typed.id})`);
+  const inTurn = and(eq(messages.conversationId, convId), isNull(messages.deletedAt), after);
+  // A step has finished once a tool's result is stored: the assistant row is
+  // marked complete before its calls run.
+  const finished = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(and(inTurn, eq(messages.authorType, "tool")))
+    .limit(1);
+  const newestRows = await db
+    .select({
+      id: messages.id,
+      lamport: messages.lamport,
+      parentId: messages.parentId,
+      createdAt: messages.createdAt,
+      authorType: messages.authorType,
+      authorUserId: messages.authorUserId,
+      status: messages.status,
+      errorCode: messages.errorCode,
+      content: messages.content,
+    })
+    .from(messages)
+    .where(inTurn)
+    .orderBy(desc(messages.lamport), desc(messages.createdAt), desc(messages.id))
+    .limit(2);
+  const tail = newestRows.map((r) => ({ ...r, content: r.content as ContentBlock[] }));
+  const [newest, previous] = [tail.at(0), tail.at(1)];
+  const plan = retryPlan({ finishedStep: finished.length > 0, newest, previous, restoreFiles: opts.restoreFiles });
+  if (plan.kind === "refuse") throw new RewindError("not_retryable", plan.reason);
+  if (plan.kind === "again" || !newest) {
+    const row = await removeAfterForRetry(convId, opts);
+    return { row, turnMessageId: null, files: row.files };
+  }
+  if (plan.remove) await removeSuffix(convId, { id: newest.id, createdAt: newest.createdAt }, { inclusive: true, reason: "retry" });
+  // The row that stays newest: the one before the removed one, or the newest.
+  const stays = plan.remove ? previous : newest;
+  if (plan.reuse && stays) {
+    return {
+      row: { id: stays.id, lamport: stays.lamport, parentId: stays.parentId, text: plan.note, attachments: [], authorUserId: null },
+      turnMessageId: typed.id,
+      files: null,
+    };
+  }
+  const parent = stays?.id ?? typed.id;
+  const id = uuid();
+  // After every row the turn wrote, the removed one included, whatever the
+  // clock says now.
+  const lamport = monotonicLamport(newest.lamport);
+  await db.insert(messages).values({
+    id,
+    conversationId: convId,
+    parentId: parent,
+    authorType: "user",
+    authorUserId: null,
+    origin: "server",
+    lamport,
+    content: [{ kind: "text", text: plan.note }] as ContentBlock[],
+    status: "complete",
+    createdAt: new Date(),
+  });
+  return {
+    row: { id, lamport, parentId: parent, text: plan.note, attachments: [], authorUserId: null },
+    turnMessageId: typed.id,
+    files: null,
+  };
+}
+
+/**
+ * Removes everything after the newest message someone typed, and returns that
+ * message, which stays and is answered again: a retry before any step
+ * finished (`retryPoint`). The caller holds the conversation's claim.
  */
 export async function removeAfterForRetry(
   convId: string,
@@ -188,8 +358,8 @@ const TYPED_PAGE = 50;
 
 /**
  * The newest user row a person typed, skipping notes the server wrote (a
- * progress review's, a compaction's or a Continue's). Read page by page until
- * one is found: every Continue and every review adds a note, so no fixed
+ * progress review's, a compaction's or a retry's). Read page by page until
+ * one is found: every retry and every review adds a note, so no fixed
  * number of rows is sure to reach it.
  */
 export async function newestTyped(convId: string) {

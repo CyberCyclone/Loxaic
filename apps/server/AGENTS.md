@@ -81,10 +81,10 @@ The Fastify API, WebSockets, run engine, sandboxes and llama.cpp runtime. These 
 
 ### Rewind and retry
 
-- `rewind.ts` is the only code that removes part of a conversation. Rewind removes a message and everything after; retry removes everything after the newest typed message and answers that row again.
+- `rewind.ts` is the only code that removes part of a conversation. Rewind removes a message and everything after.
+- Retry never removes a step the run finished (one whose tool result is stored): `retryPlan` decides. Before one exists it removes everything after the newest typed message and answers that row again (`restoreFiles` applies only here). After, it removes at most the newest row, and only an assistant one, then answers a `RUN_CONTINUE_NUDGE` or `RUN_ANSWER_AGAIN_NUDGE` note (null author; reuse one left newest, never stack two) keeping the typed message's `checkpointTurn`. It refuses, changing nothing, a context failure and a `restoreFiles` request. `chat.continue`/`agent.continue` are retries without files.
 - A rewind removes the `run_reviews` rows that started at or after the pivot's `created_at` (after it, for a retry), stamping them instead under audit retention; read the pivot's time before its row goes (`removeRunReviewsSince`).
 - Return a rewound message's attachments only to their uploader, refreshing `created_at` so the reaper's grace restarts.
-- Continue (`continue.ts`) removes nothing: only while the newest row is a failed reply, it writes `RUN_CONTINUE_NUDGE` (null author) after it, and the run keeps the typed message's `checkpointTurn`.
 
 ### Elsewhere, about conversation rows
 
