@@ -48,13 +48,7 @@ export function canRewind(msg: Message): boolean {
  * none (nothing answered yet, or the newest thing is a message still waiting).
  */
 export function retryIndex(msgs: Message[]): number {
-  let typed = -1;
-  for (let i = msgs.length - 1; i >= 0; i--) {
-    if (canRewind(msgs[i])) {
-      typed = i;
-      break;
-    }
-  }
+  const typed = newestTypedIndex(msgs);
   if (typed < 0) return -1;
   for (let i = msgs.length - 1; i > typed; i--) {
     const m = msgs[i];
@@ -63,16 +57,26 @@ export function retryIndex(msgs: Message[]): number {
   return -1;
 }
 
+function newestTypedIndex(msgs: Message[]): number {
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (canRewind(msgs[i])) return i;
+  }
+  return -1;
+}
+
 /**
- * Whether the reply at `retryAt` (`retryIndex`) also offers Continue: it
- * failed, and it is the newest thing in the thread, as the server requires.
- * Not a reply that could not fit, which would only fail the same way again
- * ("Edit message" is offered instead), and not a stopped one: a stop was
- * someone's choice.
+ * Whether Retry is sent as `*.continue` rather than `*.retry`: the newest
+ * reply failed (not for want of room in the context) and is the newest thing
+ * in the thread. A current server answers both the same way, keeping the
+ * steps the run finished (`retryPlan`). A server from before that removes
+ * them on `*.retry`, but carries on after a failed reply on `*.continue`,
+ * refusing it anywhere else — so this sends it exactly where such a server
+ * takes it.
  */
-export function canContinue(msgs: Message[], retryAt: number): boolean {
-  if (retryAt < 0 || retryAt !== msgs.length - 1) return false;
-  const m = msgs[retryAt];
+export function retryAsContinue(msgs: Message[]): boolean {
+  const at = retryIndex(msgs);
+  if (at < 0 || at !== msgs.length - 1) return false;
+  const m = msgs[at];
   return m.error === true && !isContextFailure(m);
 }
 
@@ -106,12 +110,9 @@ export function rewindMessage(preview: RewindPreview): string {
   return `${what}${others}${kept}`;
 }
 
-/** The files line, when there are any to offer. */
-export function filesMessage(files: number, action: 'rewind' | 'retry'): string {
-  const n = files === 1 ? '1 file' : `${String(files)} files`;
-  return action === 'retry'
-    ? `The agent changed ${n} in this reply. Put ${files === 1 ? 'it' : 'them'} back before answering again?`
-    : `The agent changed ${n} from here on.`;
+/** The rewind dialog's files line, when there are any to offer. */
+export function filesMessage(files: number): string {
+  return `The agent changed ${files === 1 ? '1 file' : `${String(files)} files`} from here on.`;
 }
 
 /** The toast after a files restore, or null when there was nothing to say. */

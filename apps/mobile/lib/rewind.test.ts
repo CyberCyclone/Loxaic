@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CHECKIN_ANSWER_NUDGE, progressNoteText } from '@loxaic/api-client';
-import { RUN_CONTINUE_NUDGE } from '@loxaic/types';
-import { applyRewound, canContinue, canRewind, filesMessage, isContextFailure, PendingSeeds, rewindClearsLiveRun, restoreReportLine, retryIndex, rewindMessage, type Rewound } from './rewind';
+import { RUN_ANSWER_AGAIN_NUDGE, RUN_CONTINUE_NUDGE } from '@loxaic/types';
+import { applyRewound, canRewind, filesMessage, isContextFailure, PendingSeeds, rewindClearsLiveRun, restoreReportLine, retryAsContinue, retryIndex, rewindMessage, type Rewound } from './rewind';
 import type { Message } from './types';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -54,9 +54,11 @@ describe('canRewind and retryIndex', () => {
     expect(canRewind({ ...user(5), text: noteText, authorUserId: null })).toBe(false);
     expect(canRewind({ ...user(6), text: noteText, authorUserId: 'u1' })).toBe(true);
     expect(canRewind({ ...user(4), fromAgent: true })).toBe(false);
-    // A Continue's note likewise: the server's only with no author.
+    // A retry's notes likewise: the server's only with no author.
     expect(canRewind({ ...user(7), text: RUN_CONTINUE_NUDGE, authorUserId: null })).toBe(false);
     expect(canRewind({ ...user(8), text: RUN_CONTINUE_NUDGE, authorUserId: 'u1' })).toBe(true);
+    expect(canRewind({ ...user(9), text: RUN_ANSWER_AGAIN_NUDGE, authorUserId: null })).toBe(false);
+    expect(canRewind({ ...user(10), text: RUN_ANSWER_AGAIN_NUDGE, authorUserId: 'u1' })).toBe(true);
   });
 
   it('puts retry on the newest reply to the newest typed message', () => {
@@ -71,28 +73,34 @@ describe('canRewind and retryIndex', () => {
   });
 });
 
-describe('canContinue', () => {
+describe('retryAsContinue', () => {
+  const step = (n: number): Message => ({
+    ...reply(n),
+    tools: [{ tool: 'fs_write', summary: 'a.txt', args: {}, result: 'ok', callId: `c${String(n)}` }],
+  });
   const failed = (n: number): Message => ({ ...reply(n), error: true });
-  const offered = (msgs: Message[]) => canContinue(msgs, retryIndex(msgs));
+  const retryNote = (n: number): Message => ({ ...user(n), text: RUN_CONTINUE_NUDGE, authorUserId: null });
 
-  it('is offered on the failed newest reply, beside Retry', () => {
-    expect(offered([user(1), reply(2), failed(3)])).toBe(true);
-    // After an earlier continue's note, which nobody typed.
-    expect(offered([user(1), failed(2), { ...user(3), text: RUN_CONTINUE_NUDGE, authorUserId: null }, failed(4)])).toBe(true);
+  it('is a failed newest reply: what a server from before Retry kept steps carries on from', () => {
+    // A machine dropping mid-run leaves this.
+    expect(retryAsContinue([user(1), step(2), failed(3)])).toBe(true);
+    expect(retryAsContinue([user(1), failed(2)])).toBe(true);
+    // Past an earlier retry's note, which nobody typed.
+    expect(retryAsContinue([user(1), step(2), retryNote(3), failed(4)])).toBe(true);
   });
 
-  it('is not offered on a reply that finished, was stopped, or could not fit', () => {
-    expect(offered([user(1), reply(2)])).toBe(false);
-    expect(offered([user(1), { ...reply(2), stopped: true }])).toBe(false);
-    expect(offered([user(1), { ...failed(2), errorCode: 'context_cannot_fit' }])).toBe(false);
-    expect(offered([user(1), { ...failed(2), errorCode: 'context_overflow' }])).toBe(false);
-  });
-
-  it('is not offered when the failed reply is not the newest thing in the thread', () => {
-    // Something came after it: the server would refuse.
-    expect(offered([user(1), failed(2), { ...user(3), text: CHECKIN_ANSWER_NUDGE }])).toBe(false);
-    expect(offered([user(1), failed(2), reply(3)])).toBe(false);
-    expect(canContinue([user(1), failed(2)], -1)).toBe(false);
+  it('is not anything such a server would refuse as a continue', () => {
+    // A reply that finished, or was stopped: a current server keeps the steps
+    // on a plain retry too.
+    expect(retryAsContinue([user(1), step(2), reply(3)])).toBe(false);
+    expect(retryAsContinue([user(1), step(2), { ...reply(3), stopped: true }])).toBe(false);
+    // Too long for the model: refused either way, and "Edit message" is offered.
+    expect(retryAsContinue([user(1), step(2), { ...failed(3), errorCode: 'context_cannot_fit' }])).toBe(false);
+    expect(retryAsContinue([user(1), { ...failed(2), errorCode: 'context_overflow' }])).toBe(false);
+    // Not the newest thing in the thread, or nothing to retry.
+    expect(retryAsContinue([user(1), failed(2), { ...user(3), text: CHECKIN_ANSWER_NUDGE }])).toBe(false);
+    expect(retryAsContinue([user(1)])).toBe(false);
+    expect(retryAsContinue([])).toBe(false);
   });
 });
 
@@ -109,8 +117,8 @@ describe('what the dialog says', () => {
   });
 
   it('asks about files in the words of the action', () => {
-    expect(filesMessage(1, 'retry')).toBe('The agent changed 1 file in this reply. Put it back before answering again?');
-    expect(filesMessage(3, 'rewind')).toBe('The agent changed 3 files from here on.');
+    expect(filesMessage(1)).toBe('The agent changed 1 file from here on.');
+    expect(filesMessage(3)).toBe('The agent changed 3 files from here on.');
   });
 
   it('reports a restore, naming the first file it could not put back', () => {

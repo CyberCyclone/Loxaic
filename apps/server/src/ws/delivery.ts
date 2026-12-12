@@ -6,6 +6,7 @@ import { getRunByConversation, listBusyRuns, runActivityOf } from "../streams/re
 import { watchConversation, watchConversationEvents, watchRunActivity } from "../streams/watchers.ts";
 import { followStream } from "../streams/device-presence.ts";
 import { eventForReader, snapshotForReader } from "../streams/for-reader.ts";
+import { withoutRemovedMessages } from "../streams/removed-messages.ts";
 
 const BACKPRESSURE_BYTES = 512 * 1024;
 
@@ -155,13 +156,15 @@ export function createDelivery(
           }))(folded);
 
     if (currentSeq > cursor || forceSync) {
+      // A finished run's reply that a retry has since removed stays removed.
+      const current = status === "active" ? snapshot : await withoutRemovedMessages(snapshot);
       send({
         type: "stream.sync",
         stream_id: streamId,
         conversation_id: conversationId,
         seq: currentSeq,
         status,
-        snapshot: snapshotForReader(snapshot, userId),
+        snapshot: snapshotForReader(current, userId),
         // A pending wait's `expires_at` is on the server's clock. With this a
         // client can count down on its own clock without trusting the two to
         // agree — a phone a minute fast would otherwise show a minute too few.
