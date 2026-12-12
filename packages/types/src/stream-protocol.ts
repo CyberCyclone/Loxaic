@@ -226,14 +226,22 @@ export const COMPACTION_CONTINUE_NUDGE =
   "The conversation above was compacted into the summary. Continue the task from where it left off.";
 
 /**
- * Persisted as a user row when someone presses Continue under a reply that
- * failed (`chat.continue` / `agent.continue`): the steps the run finished stay,
- * and a new run picks the task up from them. Fixed text, never interpolated,
- * so the next turn replays it byte for byte and the client can show it as a
- * notice. Its row's author is null: nobody typed it.
+ * Persisted as a user row when someone retries a reply that failed or was
+ * stopped after its run had finished steps (`chat.retry` / `agent.retry`, or
+ * an older client's `chat.continue` / `agent.continue`): those steps stay, the
+ * unfinished one goes, and a new run picks the task up from them. Fixed text,
+ * never interpolated, so the next turn replays it byte for byte and the client
+ * can show it as a notice. Its row's author is null: nobody typed it.
  */
 export const RUN_CONTINUE_NUDGE =
   "The previous reply was interrupted before it finished. Continue the task from where it left off.";
+
+/**
+ * Persisted as a user row when someone retries a reply that finished after
+ * its run had done steps: the steps stay, only the final answer goes, and a
+ * new run writes it again. Fixed and author-less, as `RUN_CONTINUE_NUDGE`.
+ */
+export const RUN_ANSWER_AGAIN_NUDGE = "Give your final answer again, from the work above.";
 
 /**
  * Whether a user row's text is one the server wrote rather than a person:
@@ -248,6 +256,7 @@ export function isNudgeText(text: string): boolean {
     text === PLAN_REQUIRED_NUDGE ||
     text === COMPACTION_CONTINUE_NUDGE ||
     text === RUN_CONTINUE_NUDGE ||
+    text === RUN_ANSWER_AGAIN_NUDGE ||
     parseProgressNote(text) !== null
   );
 }
@@ -257,14 +266,20 @@ export function isNudgeText(text: string): boolean {
  * it. Use this wherever the author is at hand; `isNudgeText` is for the places
  * that have only the words.
  *
- * A progress note and a Continue's note are only ever written with no author,
+ * A progress note and a retry's notes are only ever written with no author,
  * so their text under anyone's name is that person's message: typed by them,
  * shown as theirs, and theirs to rewind to. The older nudges are matched on
  * their text alone, because an answered check-in's carries the id of whoever
  * pressed the button.
  */
 export function isServerNote(text: string, authorUserId: string | null | undefined): boolean {
-  return parseProgressNote(text) !== null || text === RUN_CONTINUE_NUDGE ? authorUserId === null : isNudgeText(text);
+  return parseProgressNote(text) !== null || isRetryNote(text) ? authorUserId === null : isNudgeText(text);
+}
+
+/** The words of a note a retry writes before its run (`RUN_CONTINUE_NUDGE`,
+ * `RUN_ANSWER_AGAIN_NUDGE`). A note only with no author: see `isServerNote`. */
+export function isRetryNote(text: string): boolean {
+  return text === RUN_CONTINUE_NUDGE || text === RUN_ANSWER_AGAIN_NUDGE;
 }
 
 /**
@@ -1259,11 +1274,14 @@ export type ClientMessage =
       local_time?: ClientLocalTime;
     }
   /**
-   * Answer the conversation's newest message again: the reply to it (and
-   * anything after it) is removed and a new run starts on the same message,
-   * on `model` — the composer's choice, so retrying on another model is a
-   * model switch and then Retry. Only the newest message can be retried.
-   * `client_ref` works as on a send (`send.status` included).
+   * Retry the newest reply's last step, on `model` — the composer's choice, so
+   * retrying on another model is a model switch and then Retry. A step the
+   * run finished (a tool call that ran) is never removed. Once the reply has
+   * one, only its unfinished last step or its final answer goes, a
+   * `RUN_CONTINUE_NUDGE` or `RUN_ANSWER_AGAIN_NUDGE` row follows, and a new
+   * run answers that row. Before then the reply goes and the newest message
+   * someone typed is answered again. `client_ref` works as on a send
+   * (`send.status` included).
    */
   | {
       type: "chat.retry";
@@ -1271,7 +1289,8 @@ export type ClientMessage =
       model?: string;
       client_ref?: string;
       thinking_level?: ThinkingLevel;
-      /** Put back the files the reply's turn edited before answering again. */
+      /** Put back the files the reply's turn edited before answering again.
+       * Ignored when the retry keeps the reply's steps, whose edits stay. */
       restore_files?: boolean;
     }
   | {
@@ -1285,10 +1304,8 @@ export type ClientMessage =
       restore_files?: boolean;
     }
   /**
-   * Pick up a reply that failed where it stopped: nothing is removed. Allowed
-   * only while the conversation's newest message is that failed reply. A
-   * `RUN_CONTINUE_NUDGE` row is written after it and a new run answers that
-   * row, on `model` like a retry. `client_ref` works as on a send.
+   * What a client sent for Continue before Retry kept a reply's steps. Now
+   * answered as a retry that puts no files back; kept for those clients.
    */
   | {
       type: "chat.continue";

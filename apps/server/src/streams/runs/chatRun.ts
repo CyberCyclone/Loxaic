@@ -12,8 +12,7 @@ import {
 import { claimConversation, unregisterRun, type RunHandle } from "../registry.ts";
 import { hasNoMessages } from "./stageRun.ts";
 import { startRunOnRow, type RunSettled, type StartedRun } from "./start-run.ts";
-import { removeAfterForRetry } from "../../conversations/rewind.ts";
-import { writeContinueNote } from "../../conversations/continue.ts";
+import { retryPoint } from "../../conversations/rewind.ts";
 import { assertModelUsable } from "../../inference/providers.ts";
 import { recordModelUse } from "../../inference/recent-models.ts";
 import { rememberTimeZone, sentAtBlock, type SentFrom } from "./local-time.ts";
@@ -221,17 +220,20 @@ export async function startChatRun(input: {
 }
 
 /**
- * Answers a chat conversation's newest message again (`chat.retry`): the
- * reply and anything after it are removed, and a new run starts on the same
- * stored message. On `model` — the composer's current choice — except in a
- * routine's conversation, which only ever runs on its routine's model.
+ * Retries a chat conversation's newest reply (`chat.retry`, and an older
+ * client's `chat.continue`): its last step again, keeping every step the run
+ * finished (`retryPoint`, conversations/rewind.ts), or before any finished,
+ * the newest message answered again. On `model` — the composer's current
+ * choice — except in a routine's conversation, which only ever runs on its
+ * routine's model.
  */
 export async function retryChatRun(input: {
   userId: string;
   conversationId: string;
   model: string;
   thinkingLevel?: ThinkingLevel;
-  /** Put back the files the replaced turn's edit tools changed first. */
+  /** Put back the files the replaced turn's edit tools changed first: only
+   * when the message is answered again (see `retryPoint`). */
   restoreFiles?: boolean;
 }): Promise<StartChatRunResult & { restoredFiles: FileRestoreReport | null }> {
   const { userId, conversationId: convId } = input;
@@ -251,72 +253,24 @@ export async function retryChatRun(input: {
   };
   claimConversation(claim);
   try {
-    const row = await removeAfterForRetry(convId, { restoreFiles: input.restoreFiles, signal: claim.abort.signal });
+    const point = await retryPoint(convId, { restoreFiles: input.restoreFiles, signal: claim.abort.signal });
     await recordModelUse(userId, model);
     const started = await startRunOnRow({
       claim,
       surface: "chat",
-      row,
+      row: point.row,
       loop: () => ({
         model,
         mode: "manual",
         basePrompt: chatSystemPrompt(),
         thinkingLevel: input.thinkingLevel,
         ...(routine ? { subagents: { routine: true } } : {}),
+        // Kept steps: still the typed message's turn, so a later rewind or
+        // retry of it puts back the files as they were before the first try.
+        ...(point.turnMessageId ? { checkpointTurn: { conversationId: convId, turnMessageId: point.turnMessageId } } : {}),
       }),
     });
-    return { ...started, restoredFiles: row.files };
-  } catch (err) {
-    unregisterRun(claim.streamId);
-    throw err;
-  }
-}
-
-/**
- * Picks up a chat conversation's failed reply where it stopped
- * (`chat.continue`, conversations/continue.ts): nothing is removed, and the
- * new run answers a continue note. On `model`, except in a routine's
- * conversation, as a retry.
- */
-export async function continueChatRun(input: {
-  userId: string;
-  conversationId: string;
-  model: string;
-  thinkingLevel?: ThinkingLevel;
-}): Promise<StartChatRunResult> {
-  const { userId, conversationId: convId } = input;
-  const grant = await assertConversationAccess(userId, convId, "editor");
-  if (grant.kind !== "chat" && grant.kind !== "routine") throw new NotFoundError();
-  const routine = grant.kind === "routine";
-  const model = routine ? ((await routineModelFor(convId)) ?? input.model) : input.model;
-  await assertModelUsable(model, { userId });
-
-  const claim: RunHandle = {
-    streamId: uuid(),
-    conversationId: convId,
-    userId,
-    abort: new AbortController(),
-    approvals: new Map(),
-    model,
-  };
-  claimConversation(claim);
-  try {
-    const { row, turnMessageId } = await writeContinueNote(convId);
-    await recordModelUse(userId, model);
-    return await startRunOnRow({
-      claim,
-      surface: "chat",
-      row,
-      loop: () => ({
-        model,
-        mode: "manual",
-        basePrompt: chatSystemPrompt(),
-        thinkingLevel: input.thinkingLevel,
-        ...(routine ? { subagents: { routine: true } } : {}),
-        // See continueAgentRun.
-        checkpointTurn: { conversationId: convId, turnMessageId },
-      }),
-    });
+    return { ...started, restoredFiles: point.files };
   } catch (err) {
     unregisterRun(claim.streamId);
     throw err;

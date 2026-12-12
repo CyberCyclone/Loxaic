@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { resolveSessionFromToken } from "../auth/middleware";
 import { isThinkingLevel, normalizeClientLocalTime, normalizeMcpOverrides, normalizeRunLimits, validateSendAttachments, type ClientMessage, type ServerMessage } from "@loxaic/types";
-import { continueAgentRun, retryAgentRun, startAgentRun } from "../streams/runs/agentRun.ts";
+import { retryAgentRun, startAgentRun } from "../streams/runs/agentRun.ts";
 import { startCompactRun } from "../streams/runs/compactRun.ts";
 import { resolveCommandSkill } from "../skills/resolve.ts";
 import { recordSkillUse } from "../skills/usage.ts";
@@ -167,7 +167,9 @@ export function agentWsHandler(app: FastifyInstance) {
           await delivery.autoSubscribe(result.streamId, result.conversationId);
         } else if (msg.type === "agent.continue") {
           const ref = clientRefOf(msg);
-          const run = continueAgentRun({
+          // What an older client sends for Continue: a retry, which keeps the
+          // reply's finished steps, with no files to put back.
+          const run = retryAgentRun({
             userId,
             conversationId: msg.conversation_id,
             model: msg.model ?? "default",

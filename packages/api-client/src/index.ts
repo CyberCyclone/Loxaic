@@ -3398,8 +3398,11 @@ export function sendRetry(
   });
 }
 
-/** Pick up the conversation's failed reply where it stopped, removing
- * nothing (`chat.continue` / `agent.continue`). */
+/** Retry the newest reply's last step, keeping the steps its run finished
+ * (`chat.continue` / `agent.continue`). A current server answers it as a
+ * retry that puts no files back; one from before Retry kept steps carries on
+ * after a failed reply and refuses anything else, where its retry would
+ * remove the whole reply. So a client sends this when the reply has steps. */
 export function sendContinue(
   ws: WebSocket,
   surface: "chat" | "agent",

@@ -408,24 +408,26 @@ describe("a rewind with the agent's real edits", () => {
     expect(existsSync(path.join(workdir, "child.txt"))).toBe(false);
   });
 
-  it("a retry that asks for it puts the turn's edits back before answering again", async () => {
+  it("a retry keeps the step that edited the files, even asked to put them back, and the turn's checkpoints stay its own", async () => {
     const { convId, userMessageId, workdir } = await editTurn();
     writeFileSync(path.join(workdir, "app.js"), "edited by hand after the turn\n");
+    // What a client from before this asked for: the step is kept, so nothing is.
     const retried = await retryAgentRun({
       userId, conversationId: convId, model: "llama-3.1-8b-instruct", mode: "auto", restoreFiles: true,
     });
-    expect(retried.userMessageId).toBe(userMessageId);
-    // Put back to before the turn — the file did not exist — then made again
-    // by the new run.
-    expect(retried.restoredFiles).toEqual({ restored: [path.join(workdir, "app.js")], skipped: [] });
+    expect(retried.userMessageId).not.toBe(userMessageId);
+    expect(retried.restoredFiles).toBeNull();
     const deadline = Date.now() + 20_000;
     while (getRunByConversation(convId)) {
       if (Date.now() > deadline) throw new Error("timed out waiting for the run");
       await new Promise((r) => setTimeout(r, 25));
     }
-    expect(readFileSync(path.join(workdir, "app.js"), "utf8")).toBe("const answer = 42;\n");
-    // The turn's checkpoint still records the state before it.
+    expect(readFileSync(path.join(workdir, "app.js"), "utf8")).toBe("edited by hand after the turn\n");
+    // Still the typed message's turn: rewinding it puts back the state from
+    // before the first attempt.
     const records = await db.select().from(checkpointFiles).where(eq(checkpointFiles.conversationId, convId));
-    expect(records.map((r) => [path.basename(r.path), r.state])).toEqual([["app.js", "missing"]]);
+    expect(records.map((r) => [path.basename(r.path), r.state, r.turnMessageId])).toEqual([["app.js", "missing", userMessageId]]);
+    await rewindConversation({ userId, conversationId: convId, messageId: userMessageId, scope: "both" });
+    expect(existsSync(path.join(workdir, "app.js"))).toBe(false);
   });
 });

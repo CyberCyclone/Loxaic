@@ -4,7 +4,8 @@
  *
  * A rewind removes the message and everything after it, and puts the message —
  * its image included — back in the composer to edit and send again. A retry
- * replaces the newest reply and keeps the message it answers. Both reach a
+ * of a reply with no finished step replaces it and keeps the message it
+ * answers (one with steps keeps them: retry-step.spec.ts). Both reach a
  * page that only watches the conversation, and a reload does not bring
  * anything back: the removed runs' stream logs go with them, so a resync has
  * nothing to replay.
@@ -422,9 +423,8 @@ describe('rewinding and retrying', () => {
     await waitForRunDone(alice, a);
     const aRows = await rowsOf(alice, a);
 
-    // A retry pressed in B, whose answer to "are there files to ask about?"
-    // lands once A is open: sent for neither — not for A, which nobody asked
-    // to answer again.
+    // A retry pressed in B, reaching the server only once A is open: it is
+    // B's, and A, which nobody asked to answer again, is left alone.
     await selectThread(b);
     await waitForTextIn('chat.messageList', 'a question in thread B', 15_000);
     pauseServer();
@@ -432,8 +432,12 @@ describe('rewinding and retrying', () => {
     await selectThread(a);
     resumeServer();
     await waitForTextIn('chat.messageList', 'a question in thread A', 15_000);
-    await browser.pause(3000);
+    await browser.waitUntil(async () => (await rowsOf(alice, b)).at(-1)?.id !== bRows.at(-1)?.id, {
+      timeout: 30_000,
+      timeoutMsg: "the retry pressed in B did not answer B's message again",
+    });
+    await waitForRunDone(alice, b);
+    expect((await rowsOf(alice, b))[0].id).toBe(bRows[0].id);
     expect((await rowsOf(alice, a)).map((r) => r.id)).toEqual(aRows.map((r) => r.id));
-    expect((await rowsOf(alice, b)).map((r) => r.id)).toEqual(bRows.map((r) => r.id));
   });
 });

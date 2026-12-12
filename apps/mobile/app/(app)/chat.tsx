@@ -186,9 +186,9 @@ export default function ChatScreen() {
     conversationId: activeId && isServerConvId(activeId) ? activeId : null,
     messages: activeConv?.msgs,
     enabled: readOnlyReason === null,
-    retry: (restoreFiles) => {
+    retry: () => {
       bumpRecentModel(selectedModel);
-      return handleRetry(selectedModel, { restoreFiles });
+      return handleRetry(selectedModel);
     },
     continueRun: () => {
       bumpRecentModel(selectedModel);

@@ -48,13 +48,7 @@ export function canRewind(msg: Message): boolean {
  * none (nothing answered yet, or the newest thing is a message still waiting).
  */
 export function retryIndex(msgs: Message[]): number {
-  let typed = -1;
-  for (let i = msgs.length - 1; i >= 0; i--) {
-    if (canRewind(msgs[i])) {
-      typed = i;
-      break;
-    }
-  }
+  const typed = newestTypedIndex(msgs);
   if (typed < 0) return -1;
   for (let i = msgs.length - 1; i > typed; i--) {
     const m = msgs[i];
@@ -63,17 +57,26 @@ export function retryIndex(msgs: Message[]): number {
   return -1;
 }
 
+function newestTypedIndex(msgs: Message[]): number {
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (canRewind(msgs[i])) return i;
+  }
+  return -1;
+}
+
 /**
- * Whether the reply at `retryAt` (`retryIndex`) also offers Continue: it
- * failed, and it is the newest thing in the thread, as the server requires.
- * Not a reply that could not fit, which would only fail the same way again
- * ("Edit message" is offered instead), and not a stopped one: a stop was
- * someone's choice.
+ * Whether Retry keeps the reply's steps, as the server decides it
+ * (`retryPlan`): the reply to the newest typed message has a step that
+ * finished, a tool call that ran. Then Retry redoes only the last step,
+ * and the steps, with whatever they did to the files, stay. Before one, no
+ * tool has run, and Retry answers the message again.
  */
-export function canContinue(msgs: Message[], retryAt: number): boolean {
-  if (retryAt < 0 || retryAt !== msgs.length - 1) return false;
-  const m = msgs[retryAt];
-  return m.error === true && !isContextFailure(m);
+export function retryKeepsSteps(msgs: Message[]): boolean {
+  const typed = newestTypedIndex(msgs);
+  if (typed < 0) return false;
+  return msgs
+    .slice(typed + 1)
+    .some((m) => m.role === 'assistant' && isStored(m) && m.error !== true && m.stopped !== true && (m.tools?.length ?? 0) > 0);
 }
 
 /** A reply that failed because its request could not fit the model's context
@@ -106,12 +109,9 @@ export function rewindMessage(preview: RewindPreview): string {
   return `${what}${others}${kept}`;
 }
 
-/** The files line, when there are any to offer. */
-export function filesMessage(files: number, action: 'rewind' | 'retry'): string {
-  const n = files === 1 ? '1 file' : `${String(files)} files`;
-  return action === 'retry'
-    ? `The agent changed ${n} in this reply. Put ${files === 1 ? 'it' : 'them'} back before answering again?`
-    : `The agent changed ${n} from here on.`;
+/** The rewind dialog's files line, when there are any to offer. */
+export function filesMessage(files: number): string {
+  return `The agent changed ${files === 1 ? '1 file' : `${String(files)} files`} from here on.`;
 }
 
 /** The toast after a files restore, or null when there was nothing to say. */

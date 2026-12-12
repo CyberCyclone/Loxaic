@@ -1227,11 +1227,12 @@ export function useChatSession(
    * (`conversation.rewound`), on every device at once. False when it could not
    * be sent, which has already been said.
    *
-   * With `continue`, picks up the newest reply where it failed instead,
-   * removing nothing (`chat.continue`).
+   * With `continue`, retries only the reply's last step, keeping the steps
+   * its run finished (`chat.continue`, which no server answers by removing
+   * them: see sendContinue).
    */
   const handleRetry = useCallback(
-    (model: string, opts: { restoreFiles?: boolean; continue?: boolean } = {}): boolean => {
+    (model: string, opts: { continue?: boolean } = {}): boolean => {
       const id = activeIdRef.current;
       if (!wsRef.current || !id || !isServerConvId(id)) return false;
       if (isOffline()) {
@@ -1244,13 +1245,7 @@ export function useChatSession(
       sendsRef.current.remember(clientRef, retrySend(clientRef));
       const sent = opts.continue
         ? sendContinue(wsRef.current, 'chat', { conversationId: id, model, clientRef, thinkingLevel: thinking?.current })
-        : sendRetry(wsRef.current, 'chat', {
-            conversationId: id,
-            model,
-            clientRef,
-            thinkingLevel: thinking?.current,
-            restoreFiles: opts.restoreFiles,
-          });
+        : sendRetry(wsRef.current, 'chat', { conversationId: id, model, clientRef, thinkingLevel: thinking?.current });
       if (!sent) showToast(NOT_SENT_RECONNECTING);
       else dismissStageCard(id);
       return sent;

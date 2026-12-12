@@ -17,7 +17,14 @@
 import { v4 as uuid } from "uuid";
 import { db, and, desc, eq, gt, gte, inArray, isNull, ne, sql } from "@loxaic/db";
 import { attachments, conversations, messages, sandboxes, usageRecords } from "@loxaic/db/schema";
-import { isServerNote, type AttachmentRef, type ContentBlock } from "@loxaic/types";
+import {
+  isRetryNote,
+  isServerNote,
+  RUN_ANSWER_AGAIN_NUDGE,
+  RUN_CONTINUE_NUDGE,
+  type AttachmentRef,
+  type ContentBlock,
+} from "@loxaic/types";
 import { getConversationSettings } from "../settings.ts";
 import { assertConversationAccess, NotFoundError } from "../streams/authz.ts";
 import { getStreamBroker, hasStreamBroker } from "../streams/index.ts";
@@ -27,6 +34,7 @@ import { checkpointsSince, dropTurns, hasCheckpointsSince, restoreCheckpoints, t
 import { attachActiveSandbox, attachRunningSandbox } from "../agent/sandbox-manager.ts";
 import type { SandboxHandle } from "../sandbox/provider.ts";
 import { eraseRunReviews, removeRunReviewsSince } from "../streams/runs/run-reviews.ts";
+import { monotonicLamport } from "../streams/runs/engine.ts";
 
 /** What a rewind does: the conversation and the files the agent edited (the
  * default), the conversation alone, or the files alone. */
@@ -163,11 +171,158 @@ export async function retryFileCount(convId: string): Promise<number> {
   return row ? hasCheckpointsSince(convId, row.createdAt, false) : 0;
 }
 
+/** What a retry answers. */
+export interface RetryPoint {
+  /** The newest typed message again, or a note after the steps kept. A note
+   * has no author: the run's `message.start` says so (start-run.ts). */
+  row: AnsweredRow & { authorUserId?: null };
+  /** The typed message whose turn the run carries on, when steps were kept:
+   * its file checkpoints stay that turn's, so a later rewind or retry of it
+   * still puts back the files from before the first attempt. Null when the
+   * typed message itself is answered, which is its own turn already. */
+  turnMessageId: string | null;
+  /** What putting files back did; null when none were asked for, or when the
+   * steps that edited them were kept. */
+  files: RestoreReport | null;
+}
+
+/** The newest row after the typed message, as `retryPlan` reads it. */
+export interface TurnTail {
+  authorType: string;
+  authorUserId: string | null;
+  status: string;
+  content: ContentBlock[];
+}
+
+/** What a retry does with the turn of the newest typed message. */
+export type RetryPlan =
+  /** No step finished: the reply goes and the typed message is answered. */
+  | { kind: "again" }
+  /** Steps finished, and stay. `remove`: the newest row goes too (an
+   * unfinished step, or the final answer). `note`: the run answers this text,
+   * written as a new row unless `reuse`, when the newest row already is it. */
+  | { kind: "resume"; remove: boolean; note: string; reuse: boolean };
+
 /**
- * For a retry, whose caller already holds the conversation's claim: removes
- * everything after the newest message someone typed, and returns that
- * message, which stays and is answered again. Only the newest can be retried,
- * so there is nothing to choose.
+ * Retry never removes a step the run finished: a tool call that ran, with
+ * whatever it did to the files. Before the first one, there is nothing to
+ * keep and the message is answered again. After it, only the newest row can
+ * go: a reply that failed, was stopped or is still marked streaming (the step
+ * that broke), or a finished final answer (the one being asked for again).
+ * Anything else newest (a tool's result, a progress note) is kept and the run
+ * carries on after it.
+ */
+export function retryPlan(turn: { finishedStep: boolean; newest: TurnTail | undefined }): RetryPlan {
+  const { finishedStep, newest } = turn;
+  if (!finishedStep || !newest) return { kind: "again" };
+  if (newest.authorType === "user" && newest.authorUserId === null) {
+    const text = textOf(newest.content);
+    // A retry's note that no run answered (it failed to start): answered now,
+    // rather than a second copy under it.
+    if (isRetryNote(text)) return { kind: "resume", remove: false, note: text, reuse: true };
+  }
+  if (newest.authorType !== "assistant") return { kind: "resume", remove: false, note: RUN_CONTINUE_NUDGE, reuse: false };
+  if (newest.status === "complete" && hasToolCall(newest.content)) {
+    return { kind: "resume", remove: false, note: RUN_CONTINUE_NUDGE, reuse: false };
+  }
+  return { kind: "resume", remove: true, note: newest.status === "complete" ? RUN_ANSWER_AGAIN_NUDGE : RUN_CONTINUE_NUDGE, reuse: false };
+}
+
+function hasToolCall(blocks: ContentBlock[]): boolean {
+  return blocks.some((b) => b.kind === "tool_call");
+}
+
+/**
+ * For a retry, whose caller already holds the conversation's claim: finds
+ * what the new run answers (`retryPlan`), and removes what it replaces.
+ * `restoreFiles` is honoured only when the typed message is answered again:
+ * a kept step's edits are part of what is kept.
+ */
+export async function retryPoint(
+  convId: string,
+  opts: { restoreFiles?: boolean; signal?: AbortSignal } = {},
+): Promise<RetryPoint> {
+  const typed = await newestTyped(convId);
+  if (!typed) throw new RewindError("nothing_to_retry", "There is no message to answer again.");
+  // The turn is what was written after the typed message — by `created_at`,
+  // as a rewind reads it, so a summary a run wrote mid-turn (placed below the
+  // message by its lamport) belongs to it.
+  const after = gt(messages.createdAt, sql`(SELECT m2.created_at FROM messages m2 WHERE m2.id = ${typed.id})`);
+  const inTurn = and(eq(messages.conversationId, convId), isNull(messages.deletedAt), after);
+  const finished = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(
+      and(
+        inTurn,
+        eq(messages.authorType, "assistant"),
+        eq(messages.status, "complete"),
+        sql`${messages.content} @> '[{"kind":"tool_call"}]'::jsonb`,
+      ),
+    )
+    .limit(1);
+  const newestRows = await db
+    .select({
+      id: messages.id,
+      lamport: messages.lamport,
+      parentId: messages.parentId,
+      createdAt: messages.createdAt,
+      authorType: messages.authorType,
+      authorUserId: messages.authorUserId,
+      status: messages.status,
+      content: messages.content,
+    })
+    .from(messages)
+    .where(inTurn)
+    .orderBy(desc(messages.lamport), desc(messages.createdAt), desc(messages.id))
+    .limit(2);
+  const newest = newestRows.at(0);
+  const plan = retryPlan({
+    finishedStep: finished.length > 0,
+    newest: newest && { ...newest, content: newest.content as ContentBlock[] },
+  });
+  if (plan.kind === "again" || !newest) {
+    const row = await removeAfterForRetry(convId, opts);
+    return { row, turnMessageId: null, files: row.files };
+  }
+  if (plan.reuse) {
+    return {
+      row: { id: newest.id, lamport: newest.lamport, parentId: newest.parentId, text: plan.note, attachments: [], authorUserId: null },
+      turnMessageId: typed.id,
+      files: null,
+    };
+  }
+  // Under the row that stays newest: the one before the removed one, or the
+  // newest itself.
+  const parent = plan.remove ? (newestRows.at(1)?.id ?? typed.id) : newest.id;
+  if (plan.remove) await removeSuffix(convId, { id: newest.id, createdAt: newest.createdAt }, { inclusive: true, reason: "retry" });
+  const id = uuid();
+  // After every row the turn wrote, the removed one included, whatever the
+  // clock says now.
+  const lamport = monotonicLamport(newest.lamport);
+  await db.insert(messages).values({
+    id,
+    conversationId: convId,
+    parentId: parent,
+    authorType: "user",
+    authorUserId: null,
+    origin: "server",
+    lamport,
+    content: [{ kind: "text", text: plan.note }] as ContentBlock[],
+    status: "complete",
+    createdAt: new Date(),
+  });
+  return {
+    row: { id, lamport, parentId: parent, text: plan.note, attachments: [], authorUserId: null },
+    turnMessageId: typed.id,
+    files: null,
+  };
+}
+
+/**
+ * Removes everything after the newest message someone typed, and returns that
+ * message, which stays and is answered again: a retry before any step
+ * finished (`retryPoint`). The caller holds the conversation's claim.
  */
 export async function removeAfterForRetry(
   convId: string,
@@ -188,8 +343,8 @@ const TYPED_PAGE = 50;
 
 /**
  * The newest user row a person typed, skipping notes the server wrote (a
- * progress review's, a compaction's or a Continue's). Read page by page until
- * one is found: every Continue and every review adds a note, so no fixed
+ * progress review's, a compaction's or a retry's). Read page by page until
+ * one is found: every retry and every review adds a note, so no fixed
  * number of rows is sure to reach it.
  */
 export async function newestTyped(convId: string) {
