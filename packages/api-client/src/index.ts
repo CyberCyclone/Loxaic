@@ -3383,7 +3383,8 @@ export function sendRetry(
     mode?: import("@loxaic/types").PermissionMode;
     clientRef?: string;
     thinkingLevel?: import("@loxaic/types").ThinkingLevel;
-    /** Put back the files the reply's turn edited first. */
+    /** Put back the files the reply's turn edited first. A current server
+     * refuses it once a step has finished: those steps, and their files, stay. */
     restoreFiles?: boolean;
   },
 ): boolean {
@@ -3398,11 +3399,10 @@ export function sendRetry(
   });
 }
 
-/** Retry the newest reply's last step, keeping the steps its run finished
- * (`chat.continue` / `agent.continue`). A current server answers it as a
- * retry that puts no files back; one from before Retry kept steps carries on
- * after a failed reply and refuses anything else, where its retry would
- * remove the whole reply. So a client sends this when the reply has steps. */
+/** Retry a failed newest reply as `chat.continue` / `agent.continue`. A
+ * current server answers it as a retry that puts no files back. One from
+ * before Retry kept a reply's steps carries on after the failed reply, where
+ * its retry would remove them all, and refuses it anywhere else. */
 export function sendContinue(
   ws: WebSocket,
   surface: "chat" | "agent",

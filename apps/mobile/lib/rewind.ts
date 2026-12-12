@@ -65,18 +65,19 @@ function newestTypedIndex(msgs: Message[]): number {
 }
 
 /**
- * Whether Retry keeps the reply's steps, as the server decides it
- * (`retryPlan`): the reply to the newest typed message has a step that
- * finished, a tool call that ran. Then Retry redoes only the last step,
- * and the steps, with whatever they did to the files, stay. Before one, no
- * tool has run, and Retry answers the message again.
+ * Whether Retry is sent as `*.continue` rather than `*.retry`: the newest
+ * reply failed (not for want of room in the context) and is the newest thing
+ * in the thread. A current server answers both the same way, keeping the
+ * steps the run finished (`retryPlan`). A server from before that removes
+ * them on `*.retry`, but carries on after a failed reply on `*.continue`,
+ * refusing it anywhere else — so this sends it exactly where such a server
+ * takes it.
  */
-export function retryKeepsSteps(msgs: Message[]): boolean {
-  const typed = newestTypedIndex(msgs);
-  if (typed < 0) return false;
-  return msgs
-    .slice(typed + 1)
-    .some((m) => m.role === 'assistant' && isStored(m) && m.error !== true && m.stopped !== true && (m.tools?.length ?? 0) > 0);
+export function retryAsContinue(msgs: Message[]): boolean {
+  const at = retryIndex(msgs);
+  if (at < 0 || at !== msgs.length - 1) return false;
+  const m = msgs[at];
+  return m.error === true && !isContextFailure(m);
 }
 
 /** A reply that failed because its request could not fit the model's context

@@ -8,7 +8,7 @@ import { claimConversation, ConversationBusyError, getRunByConversation, unregis
 import { retryChatRun } from "../chatRun.ts";
 import { retryAgentRun } from "../agentRun.ts";
 import { loadHistory } from "../engine.ts";
-import { retryPlan, retryPoint } from "../../../conversations/rewind.ts";
+import { RETRY_CANNOT_FIT, RETRY_KEEPS_FILES, RewindError, retryPlan, retryPoint, type TurnTail } from "../../../conversations/rewind.ts";
 import { withoutRemovedMessages } from "../../removed-messages.ts";
 import { NotFoundError } from "../../authz.ts";
 import { beginSendFor } from "../../../ws/send-outcomes.ts";
@@ -120,7 +120,7 @@ describe("retrying a reply whose run finished steps", () => {
       const { convId, ids, callIds } = await turn(ending);
       const before = await loadHistory(convId);
 
-      const started = await retryChatRun({ userId, conversationId: convId, model: MODEL, restoreFiles: true });
+      const started = await retryChatRun({ userId, conversationId: convId, model: MODEL });
       await waitForRun(convId);
 
       const rows = await rowsOf(convId);
@@ -134,7 +134,7 @@ describe("retrying a reply whose run finished steps", () => {
       // The new run's reply follows it, finished.
       expect(rows).toHaveLength(7);
       expect(rows[6]).toMatchObject({ authorType: "assistant", status: "complete" });
-      // No files were put back: the steps that edited them stayed.
+      // Nothing was asked to be put back, and nothing was.
       expect(started.restoredFiles).toBeNull();
 
       // The model is shown what it was shown before, then the note: the
@@ -325,6 +325,78 @@ describe("retrying a reply whose run finished steps", () => {
     await waitForRun(convId);
   });
 
+  it("answers the note again when a retried answer is retried, rather than stacking a second", async () => {
+    const { convId, ids } = await turn("answered");
+    const first = await retryChatRun({ userId, conversationId: convId, model: MODEL });
+    await waitForRun(convId);
+    const second = await retryChatRun({ userId, conversationId: convId, model: MODEL });
+    await waitForRun(convId);
+    // The same note answered again: never two notes in a row in the prompt.
+    expect(second.userMessageId).toBe(first.userMessageId);
+    const rows = await rowsOf(convId);
+    expect(rows.slice(0, 5).map((r) => r.id)).toEqual(kept(ids));
+    expect(rows.slice(5).map((r) => [r.authorType, r.authorUserId])).toEqual([["user", null], ["assistant", null]]);
+  });
+
+  it("is refused, changing nothing, under a reply too long for the model, which the kept steps would fail again", async () => {
+    for (const code of ["context_cannot_fit", "context_overflow"]) {
+      const { convId, ids } = await turn("failed");
+      await db.update(messages).set({ errorCode: code }).where(eq(messages.id, ids.last));
+      const before = await rowsOf(convId);
+      await expect(retryChatRun({ userId, conversationId: convId, model: MODEL })).rejects.toThrow(RETRY_CANNOT_FIT);
+      expect((await rowsOf(convId)).map((r) => r.id)).toEqual(before.map((r) => r.id));
+      expect(getRunByConversation(convId)).toBeUndefined();
+    }
+  });
+
+  it("refuses an older client's 'put files back' once a step has finished, changing nothing", async () => {
+    const { convId } = await turn("failed", "agent");
+    const before = await rowsOf(convId);
+    const refused = retryAgentRun({ userId, conversationId: convId, model: MODEL, mode: "auto", restoreFiles: true });
+    await expect(refused).rejects.toBeInstanceOf(RewindError);
+    await expect(refused).rejects.toThrow(RETRY_KEEPS_FILES);
+    expect((await rowsOf(convId)).map((r) => r.id)).toEqual(before.map((r) => r.id));
+    // Nor is the mode it was sent in recorded: a refused retry changes nothing.
+    const [conv] = await db.select({ mode: conversations.permissionMode }).from(conversations).where(eq(conversations.id, convId));
+    expect(conv.mode).toBeNull();
+  });
+
+  it("redoes a step whose tool calls never returned, and counts no step finished before a result is stored", async () => {
+    // The run died while its last step's tool ran: the call's row is complete,
+    // and no result follows it.
+    const { convId, ids } = await turn("between");
+    const hung = uuid();
+    await db.insert(messages).values({
+      id: hung,
+      conversationId: convId,
+      authorType: "assistant",
+      origin: "server",
+      lamport: Date.now(),
+      content: [{ kind: "tool_call", call_id: "hung", tool: "todo_write", args: { todos: [] } }] as ContentBlock[],
+      status: "complete",
+      createdAt: new Date(),
+    });
+    const started = await retryChatRun({ userId, conversationId: convId, model: MODEL });
+    await waitForRun(convId);
+    const rows = await rowsOf(convId);
+    expect(rows.slice(0, 5).map((r) => r.id)).toEqual(kept(ids));
+    expect(rows.some((r) => r.id === hung)).toBe(false);
+    expect(rows[5]).toMatchObject({ id: started.userMessageId, parentId: ids.result2, content: [{ kind: "text", text: RUN_CONTINUE_NUDGE }] });
+
+    // The same call as the turn's only step: nothing finished, so the message
+    // is answered again.
+    const [conv] = await db.insert(conversations).values({ ownerId: userId, title: "hung first step" }).returning();
+    convIds.push(conv.id);
+    const typed = uuid();
+    const at = Date.now() - 10_000;
+    await db.insert(messages).values([
+      { id: typed, conversationId: conv.id, authorType: "user", authorUserId: userId, origin: "server", lamport: at, content: [{ kind: "text", text: "how long is a day on mars" }] as ContentBlock[], status: "complete", createdAt: new Date(at) },
+      { id: uuid(), conversationId: conv.id, authorType: "assistant", origin: "server", lamport: at + 1, content: [{ kind: "tool_call", call_id: "h1", tool: "todo_write", args: {} }] as ContentBlock[], status: "complete", createdAt: new Date(at + 1) },
+    ]);
+    expect((await retryChatRun({ userId, conversationId: conv.id, model: MODEL })).userMessageId).toBe(typed);
+    await waitForRun(conv.id);
+  });
+
   it("leaves out of a finished run's snapshot the reply a retry removed", async () => {
     const { convId, ids } = await turn("failed");
     const snapshot = {
@@ -345,32 +417,45 @@ describe("retrying a reply whose run finished steps", () => {
 });
 
 describe("retryPlan", () => {
-  const assistant = (status: string, content: ContentBlock[] = [{ kind: "text", text: "x" }]) => ({ authorType: "assistant", authorUserId: null, status, content });
+  const assistant = (status: string, content: ContentBlock[] = [{ kind: "text", text: "x" }], errorCode: string | null = null) => ({ authorType: "assistant", authorUserId: null, status, content, errorCode });
   const call: ContentBlock[] = [{ kind: "tool_call", call_id: "c", tool: "t", args: {} }];
+  const result = { authorType: "tool", authorUserId: null, status: "complete", content: [] as ContentBlock[] };
+  const note = (text: string, authorUserId: string | null = null) => ({ authorType: "user", authorUserId, status: "complete", content: [{ kind: "text", text }] as ContentBlock[] });
+  const plan = (newest: TurnTail | undefined, previous: TurnTail | undefined = result, restoreFiles = false) =>
+    retryPlan({ finishedStep: true, newest, previous, restoreFiles });
 
   it("answers again before any step finished", () => {
-    expect(retryPlan({ finishedStep: false, newest: assistant("error") })).toEqual({ kind: "again" });
-    expect(retryPlan({ finishedStep: false, newest: assistant("complete") })).toEqual({ kind: "again" });
-    expect(retryPlan({ finishedStep: true, newest: undefined })).toEqual({ kind: "again" });
+    expect(retryPlan({ finishedStep: false, newest: assistant("error"), previous: undefined })).toEqual({ kind: "again" });
+    expect(retryPlan({ finishedStep: false, newest: assistant("complete"), previous: undefined, restoreFiles: true })).toEqual({ kind: "again" });
+    expect(plan(undefined)).toEqual({ kind: "again" });
   });
 
-  it("removes only an unfinished last step or the final answer", () => {
+  it("removes the newest row when it is the model's: the step that broke, or the final answer", () => {
     for (const status of ["error", "cancelled", "streaming"]) {
-      expect(retryPlan({ finishedStep: true, newest: assistant(status) })).toEqual({ kind: "resume", remove: true, note: RUN_CONTINUE_NUDGE, reuse: false });
+      expect(plan(assistant(status))).toEqual({ kind: "resume", remove: true, note: RUN_CONTINUE_NUDGE, reuse: false });
     }
-    // An unfinished step that had asked for a tool: the call never ran.
-    expect(retryPlan({ finishedStep: true, newest: assistant("error", call) })).toMatchObject({ remove: true });
-    expect(retryPlan({ finishedStep: true, newest: assistant("complete") })).toEqual({ kind: "resume", remove: true, note: RUN_ANSWER_AGAIN_NUDGE, reuse: false });
+    // Complete, but its calls never returned: no result follows it.
+    expect(plan(assistant("complete", call))).toEqual({ kind: "resume", remove: true, note: RUN_CONTINUE_NUDGE, reuse: false });
+    expect(plan(assistant("complete"))).toEqual({ kind: "resume", remove: true, note: RUN_ANSWER_AGAIN_NUDGE, reuse: false });
   });
 
-  it("never removes a finished step, a result or a note", () => {
-    expect(retryPlan({ finishedStep: true, newest: assistant("complete", call) })).toEqual({ kind: "resume", remove: false, note: RUN_CONTINUE_NUDGE, reuse: false });
-    expect(retryPlan({ finishedStep: true, newest: { authorType: "tool", authorUserId: null, status: "complete", content: [] } })).toMatchObject({ remove: false });
-    const progress = { authorType: "user", authorUserId: null, status: "complete", content: [{ kind: "text", text: "a progress note" }] as ContentBlock[] };
-    expect(retryPlan({ finishedStep: true, newest: progress })).toEqual({ kind: "resume", remove: false, note: RUN_CONTINUE_NUDGE, reuse: false });
-    const note = { ...progress, content: [{ kind: "text", text: RUN_ANSWER_AGAIN_NUDGE }] as ContentBlock[] };
-    expect(retryPlan({ finishedStep: true, newest: note })).toEqual({ kind: "resume", remove: false, note: RUN_ANSWER_AGAIN_NUDGE, reuse: true });
-    // The same words under a person's name are not the server's note.
-    expect(retryPlan({ finishedStep: true, newest: { ...note, authorUserId: "u" } })).toMatchObject({ reuse: false });
+  it("never removes a result or a note", () => {
+    expect(plan(result)).toEqual({ kind: "resume", remove: false, note: RUN_CONTINUE_NUDGE, reuse: false });
+    expect(plan(note("a progress note"))).toEqual({ kind: "resume", remove: false, note: RUN_CONTINUE_NUDGE, reuse: false });
+  });
+
+  it("answers a retry's note left newest instead of writing a second under it", () => {
+    // No run answered it.
+    expect(plan(note(RUN_CONTINUE_NUDGE))).toEqual({ kind: "resume", remove: false, note: RUN_CONTINUE_NUDGE, reuse: true });
+    // Its answer is the one being retried.
+    expect(plan(assistant("complete"), note(RUN_ANSWER_AGAIN_NUDGE))).toEqual({ kind: "resume", remove: true, note: RUN_ANSWER_AGAIN_NUDGE, reuse: true });
+    // The same words under a person's name are their message, not a note.
+    expect(plan(assistant("complete"), note(RUN_ANSWER_AGAIN_NUDGE, "u"))).toMatchObject({ reuse: false });
+  });
+
+  it("refuses a reply too long for the model, and putting files back, once a step finished", () => {
+    expect(plan(assistant("error", [], "context_cannot_fit"))).toEqual({ kind: "refuse", reason: RETRY_CANNOT_FIT });
+    expect(plan(assistant("error", [], "context_overflow"))).toEqual({ kind: "refuse", reason: RETRY_CANNOT_FIT });
+    expect(plan(assistant("error"), result, true)).toEqual({ kind: "refuse", reason: RETRY_KEEPS_FILES });
   });
 });

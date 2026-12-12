@@ -47,7 +47,7 @@ export function isRewindScope(value: unknown): value is RewindScope {
 /** A rewind or retry that cannot be done, with the reason the person sees. */
 export class RewindError extends Error {
   constructor(
-    readonly code: "not_rewindable" | "nothing_to_retry",
+    readonly code: "not_rewindable" | "nothing_to_retry" | "not_retryable",
     message: string,
   ) {
     super(message);
@@ -181,51 +181,72 @@ export interface RetryPoint {
    * still puts back the files from before the first attempt. Null when the
    * typed message itself is answered, which is its own turn already. */
   turnMessageId: string | null;
-  /** What putting files back did; null when none were asked for, or when the
-   * steps that edited them were kept. */
+  /** What putting files back did; null when none were asked for. */
   files: RestoreReport | null;
 }
 
-/** The newest row after the typed message, as `retryPlan` reads it. */
+/** A row of the turn being retried, as `retryPlan` reads it. */
 export interface TurnTail {
   authorType: string;
   authorUserId: string | null;
   status: string;
+  errorCode?: string | null;
   content: ContentBlock[];
 }
+
+/** Said when a retry would only fail the same way: the steps it keeps no
+ * longer fit the model's context, and nothing more could make room. */
+export const RETRY_CANNOT_FIT =
+  "This reply failed because the conversation is too long for the model, so retrying its last step would fail the same way. Compact the conversation, or edit the message to start over.";
+/** Said to a client from before Retry kept steps that asks to put files back:
+ * they were changed by steps a retry now keeps. */
+export const RETRY_KEEPS_FILES =
+  "Retry now keeps the steps this reply finished, and the files they changed. Keep the files to retry, or rewind to your message to put them back.";
 
 /** What a retry does with the turn of the newest typed message. */
 export type RetryPlan =
   /** No step finished: the reply goes and the typed message is answered. */
   | { kind: "again" }
-  /** Steps finished, and stay. `remove`: the newest row goes too (an
-   * unfinished step, or the final answer). `note`: the run answers this text,
-   * written as a new row unless `reuse`, when the newest row already is it. */
-  | { kind: "resume"; remove: boolean; note: string; reuse: boolean };
+  /** Steps finished, and stay. `remove`: the newest row goes (the step that
+   * broke, or the final answer). The run answers `note`: a new row, or with
+   * `reuse` the retry note left newest, rather than a second one under it. */
+  | { kind: "resume"; remove: boolean; note: string; reuse: boolean }
+  /** Not done: `reason` says why, and nothing is changed. */
+  | { kind: "refuse"; reason: string };
 
 /**
- * Retry never removes a step the run finished: a tool call that ran, with
- * whatever it did to the files. Before the first one, there is nothing to
- * keep and the message is answered again. After it, only the newest row can
- * go: a reply that failed, was stopped or is still marked streaming (the step
- * that broke), or a finished final answer (the one being asked for again).
- * Anything else newest (a tool's result, a progress note) is kept and the run
- * carries on after it.
+ * Retry never removes a step the run finished: a tool call whose result is
+ * stored, with whatever it did to the files. Before the first one, there is
+ * nothing to keep and the message is answered again. After it, only the
+ * newest row can go, and only if it is the model's: a reply that failed, was
+ * stopped or is still marked streaming, one whose tool calls never returned
+ * (the step that broke), or a final answer (the one asked for again).
+ * Anything else newest (a tool's result, a progress note) is kept.
+ *
+ * Refused, changing nothing: a reply too long for the model's context, which
+ * the same steps would fail again; and a request to put files back, which
+ * kept steps changed (an older client's "Put files back and answer again").
  */
-export function retryPlan(turn: { finishedStep: boolean; newest: TurnTail | undefined }): RetryPlan {
-  const { finishedStep, newest } = turn;
+export function retryPlan(turn: {
+  finishedStep: boolean;
+  newest: TurnTail | undefined;
+  /** The row before the newest, which stays newest when that one goes. */
+  previous: TurnTail | undefined;
+  restoreFiles?: boolean;
+}): RetryPlan {
+  const { finishedStep, newest, previous } = turn;
   if (!finishedStep || !newest) return { kind: "again" };
-  if (newest.authorType === "user" && newest.authorUserId === null) {
-    const text = textOf(newest.content);
-    // A retry's note that no run answered (it failed to start): answered now,
-    // rather than a second copy under it.
-    if (isRetryNote(text)) return { kind: "resume", remove: false, note: text, reuse: true };
-  }
-  if (newest.authorType !== "assistant") return { kind: "resume", remove: false, note: RUN_CONTINUE_NUDGE, reuse: false };
-  if (newest.status === "complete" && hasToolCall(newest.content)) {
-    return { kind: "resume", remove: false, note: RUN_CONTINUE_NUDGE, reuse: false };
-  }
-  return { kind: "resume", remove: true, note: newest.status === "complete" ? RUN_ANSWER_AGAIN_NUDGE : RUN_CONTINUE_NUDGE, reuse: false };
+  if (newest.errorCode === "context_cannot_fit" || newest.errorCode === "context_overflow") return { kind: "refuse", reason: RETRY_CANNOT_FIT };
+  if (turn.restoreFiles) return { kind: "refuse", reason: RETRY_KEEPS_FILES };
+  const remove = newest.authorType === "assistant";
+  const stays = remove ? previous : newest;
+  if (stays && isRetryNoteRow(stays)) return { kind: "resume", remove, note: textOf(stays.content), reuse: true };
+  const answered = remove && newest.status === "complete" && !hasToolCall(newest.content);
+  return { kind: "resume", remove, note: answered ? RUN_ANSWER_AGAIN_NUDGE : RUN_CONTINUE_NUDGE, reuse: false };
+}
+
+function isRetryNoteRow(row: TurnTail): boolean {
+  return row.authorType === "user" && row.authorUserId === null && isRetryNote(textOf(row.content));
 }
 
 function hasToolCall(blocks: ContentBlock[]): boolean {
@@ -235,8 +256,7 @@ function hasToolCall(blocks: ContentBlock[]): boolean {
 /**
  * For a retry, whose caller already holds the conversation's claim: finds
  * what the new run answers (`retryPlan`), and removes what it replaces.
- * `restoreFiles` is honoured only when the typed message is answered again:
- * a kept step's edits are part of what is kept.
+ * Throws `RewindError` for a retry refused, having changed nothing.
  */
 export async function retryPoint(
   convId: string,
@@ -249,17 +269,12 @@ export async function retryPoint(
   // message by its lamport) belongs to it.
   const after = gt(messages.createdAt, sql`(SELECT m2.created_at FROM messages m2 WHERE m2.id = ${typed.id})`);
   const inTurn = and(eq(messages.conversationId, convId), isNull(messages.deletedAt), after);
+  // A step has finished once a tool's result is stored: the assistant row is
+  // marked complete before its calls run.
   const finished = await db
     .select({ id: messages.id })
     .from(messages)
-    .where(
-      and(
-        inTurn,
-        eq(messages.authorType, "assistant"),
-        eq(messages.status, "complete"),
-        sql`${messages.content} @> '[{"kind":"tool_call"}]'::jsonb`,
-      ),
-    )
+    .where(and(inTurn, eq(messages.authorType, "tool")))
     .limit(1);
   const newestRows = await db
     .select({
@@ -270,32 +285,32 @@ export async function retryPoint(
       authorType: messages.authorType,
       authorUserId: messages.authorUserId,
       status: messages.status,
+      errorCode: messages.errorCode,
       content: messages.content,
     })
     .from(messages)
     .where(inTurn)
     .orderBy(desc(messages.lamport), desc(messages.createdAt), desc(messages.id))
     .limit(2);
-  const newest = newestRows.at(0);
-  const plan = retryPlan({
-    finishedStep: finished.length > 0,
-    newest: newest && { ...newest, content: newest.content as ContentBlock[] },
-  });
+  const tail = newestRows.map((r) => ({ ...r, content: r.content as ContentBlock[] }));
+  const [newest, previous] = [tail.at(0), tail.at(1)];
+  const plan = retryPlan({ finishedStep: finished.length > 0, newest, previous, restoreFiles: opts.restoreFiles });
+  if (plan.kind === "refuse") throw new RewindError("not_retryable", plan.reason);
   if (plan.kind === "again" || !newest) {
     const row = await removeAfterForRetry(convId, opts);
     return { row, turnMessageId: null, files: row.files };
   }
-  if (plan.reuse) {
+  if (plan.remove) await removeSuffix(convId, { id: newest.id, createdAt: newest.createdAt }, { inclusive: true, reason: "retry" });
+  // The row that stays newest: the one before the removed one, or the newest.
+  const stays = plan.remove ? previous : newest;
+  if (plan.reuse && stays) {
     return {
-      row: { id: newest.id, lamport: newest.lamport, parentId: newest.parentId, text: plan.note, attachments: [], authorUserId: null },
+      row: { id: stays.id, lamport: stays.lamport, parentId: stays.parentId, text: plan.note, attachments: [], authorUserId: null },
       turnMessageId: typed.id,
       files: null,
     };
   }
-  // Under the row that stays newest: the one before the removed one, or the
-  // newest itself.
-  const parent = plan.remove ? (newestRows.at(1)?.id ?? typed.id) : newest.id;
-  if (plan.remove) await removeSuffix(convId, { id: newest.id, createdAt: newest.createdAt }, { inclusive: true, reason: "retry" });
+  const parent = stays?.id ?? typed.id;
   const id = uuid();
   // After every row the turn wrote, the removed one included, whatever the
   // clock says now.

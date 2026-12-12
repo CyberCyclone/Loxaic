@@ -4,7 +4,7 @@ import type { RewindDialog } from '@/components/chat/RewindModal';
 import type { MessageActions } from '@/components/chat/MessageList';
 import { useToastHelper } from '@/hooks/useToastHelper';
 import { describeRequestError } from '@/lib/connection';
-import { ATTACHMENTS_WITHHELD, PendingSeeds, restoreReportLine, retryKeepsSteps, type ComposerSeed } from '@/lib/rewind';
+import { ATTACHMENTS_WITHHELD, PendingSeeds, restoreReportLine, retryAsContinue, type ComposerSeed } from '@/lib/rewind';
 import type { Message } from '@/lib/types';
 
 export type { ComposerSeed };
@@ -23,11 +23,11 @@ export function useRewindRetry(opts: {
   messages: Message[] | undefined;
   /** Whether this person may act here at all (an editor, online). */
   enabled: boolean;
-  /** Sends a retry of a reply with no finished step, which answers the
-   * message again; false when it could not be sent (already said). */
+  /** Sends the retry (`*.retry`); false when it could not be sent (already
+   * said). */
   retry: () => boolean;
-  /** Sends a retry that keeps the reply's finished steps (`*.continue`, which
-   * no server answers by removing them); false as for `retry`. */
+  /** Sends it as `*.continue`, for a failed reply (`retryAsContinue`);
+   * false as for `retry`. */
   continueRun: () => boolean;
   applyLocalRewind: (convId: string, messageId: string, removedIds: string[]) => void;
   /** Puts a rewound message back in the composer. */
@@ -79,10 +79,12 @@ export function useRewindRetry(opts: {
   // Nothing to ask. Retry never removes a step the run finished, so never the
   // files its tools edited (putting those back is Rewind's): with a finished
   // step only the last step is redone, and before one no tool has run.
+  // Sent as `*.continue` where a server from before that would otherwise
+  // remove the steps (`retryAsContinue`).
   const onRetry = useCallback(() => {
     const { conversationId: convId, messages } = optsRef.current;
     if (!convId) return;
-    if (retryKeepsSteps(messages ?? [])) optsRef.current.continueRun();
+    if (retryAsContinue(messages ?? [])) optsRef.current.continueRun();
     else optsRef.current.retry();
   }, []);
 

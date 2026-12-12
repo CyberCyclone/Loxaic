@@ -297,11 +297,12 @@ export async function retryAgentRun(input: {
   };
   claimConversation(claim);
   try {
-    // The thread's mode is the one its owner last sent in (#311), recorded
-    // the moment the run holds the conversation: a pick made after this lands
-    // after it, so a Planning pick for the next message is never overwritten.
-    if (ownerId === userId) await recordPermissionMode(convId, mode);
     const point = await retryPoint(convId, { restoreFiles: input.restoreFiles, signal: claim.abort.signal });
+    // The thread's mode is the one its owner last sent in (#311). Recorded
+    // once the retry is going ahead, so a refused one changes nothing, and
+    // still under the claim, so a Planning pick for the next message lands
+    // after it and is never overwritten.
+    if (ownerId === userId) await recordPermissionMode(convId, mode);
     await recordModelUse(userId, model);
     const { row, turnMessageId } = point;
     const started = await startRunOnRow({

@@ -1043,8 +1043,8 @@ export function useAgentSession(
     [mode, handleModeChange, setActiveId, showToast, pendingMcp, pendingStage, thinking, runLimits, dismissStageCard],
   );
 
-  /** Answers the run's newest message again (#166), or with `continue` retries
-   * only its last step — see useChatSession. In `sendMode`, on `model`: the
+  /** Retries the run's newest reply (#166), with `continue` as
+   * `agent.continue` — see useChatSession. In `sendMode`, on `model`: the
    * composer's current choices. */
   const handleRetry = useCallback(
     (model: string, sendMode: PermissionMode, opts: { continue?: boolean } = {}): boolean => {

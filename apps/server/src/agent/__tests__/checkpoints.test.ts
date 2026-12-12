@@ -22,7 +22,7 @@ import { getRunByConversation } from "../../streams/registry.ts";
 import { retryAgentRun, startAgentRun } from "../../streams/runs/agentRun.ts";
 import { __resetMockScenariosForTest } from "../../inference/mock-scenarios.ts";
 import { destroyConversationSandboxes, getConversationSandbox } from "../sandbox-manager.ts";
-import { previewRewind, rewindConversation } from "../../conversations/rewind.ts";
+import { previewRewind, RETRY_KEEPS_FILES, rewindConversation } from "../../conversations/rewind.ts";
 import { getContainerProvider } from "../../sandbox/container-provider.ts";
 import { sandboxImageReady } from "../../sandbox/__tests__/docker-available.ts";
 
@@ -408,13 +408,16 @@ describe("a rewind with the agent's real edits", () => {
     expect(existsSync(path.join(workdir, "child.txt"))).toBe(false);
   });
 
-  it("a retry keeps the step that edited the files, even asked to put them back, and the turn's checkpoints stay its own", async () => {
+  it("a retry keeps the step that edited the files, refuses to put them back, and the turn's checkpoints stay its own", async () => {
     const { convId, userMessageId, workdir } = await editTurn();
     writeFileSync(path.join(workdir, "app.js"), "edited by hand after the turn\n");
-    // What a client from before this asked for: the step is kept, so nothing is.
-    const retried = await retryAgentRun({
+    // What a client from before this could ask for: refused, as the step that
+    // edited the file stays. Nothing is touched.
+    await expect(retryAgentRun({
       userId, conversationId: convId, model: "llama-3.1-8b-instruct", mode: "auto", restoreFiles: true,
-    });
+    })).rejects.toThrow(RETRY_KEEPS_FILES);
+    expect(readFileSync(path.join(workdir, "app.js"), "utf8")).toBe("edited by hand after the turn\n");
+    const retried = await retryAgentRun({ userId, conversationId: convId, model: "llama-3.1-8b-instruct", mode: "auto" });
     expect(retried.userMessageId).not.toBe(userMessageId);
     expect(retried.restoredFiles).toBeNull();
     const deadline = Date.now() + 20_000;

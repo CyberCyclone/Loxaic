@@ -1222,14 +1222,13 @@ export function useChatSession(
   );
 
   /**
-   * Answers the thread's newest message again (#166), on `model` — the
-   * composer's choice. The old reply leaves when the server says so
-   * (`conversation.rewound`), on every device at once. False when it could not
-   * be sent, which has already been said.
+   * Retries the thread's newest reply (#166), on `model` — the composer's
+   * choice. The server decides what goes (its last step, or before any step
+   * finished the whole reply), and what went leaves when it says so
+   * (`conversation.rewound`), on every device at once. False when it could
+   * not be sent, which has already been said.
    *
-   * With `continue`, retries only the reply's last step, keeping the steps
-   * its run finished (`chat.continue`, which no server answers by removing
-   * them: see sendContinue).
+   * With `continue`, sent as `chat.continue` (lib/rewind.ts, retryAsContinue).
    */
   const handleRetry = useCallback(
     (model: string, opts: { continue?: boolean } = {}): boolean => {
