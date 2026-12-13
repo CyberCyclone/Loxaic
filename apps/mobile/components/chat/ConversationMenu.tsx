@@ -1,4 +1,4 @@
-import { Bot, ClipboardList, EllipsisVertical, MessageCircleQuestion, SquareTerminal, Trash2 } from 'lucide-react-native';
+import { Bot, ClipboardList, EllipsisVertical, MessageCircleQuestion, Pencil, SquareTerminal, Trash2 } from 'lucide-react-native';
 import { Menu, MenuItem, MenuItemLabel } from '@/components/ui/menu';
 import { Pressable } from '@/components/ui/pressable';
 import { Icon } from '@/components/ui/icon';
@@ -7,6 +7,10 @@ interface ConversationMenuProps {
   /** testID namespace, and which word the delete item uses. `routineChat` is
    * a routine's chat screen, which has the menu for its sub-agents alone. */
   area: 'chat' | 'agent' | 'routineChat';
+  /** Opens the rename dialog for the open thread. Absent for anyone but the
+   * owner, and where the title is not theirs to choose — the server refuses
+   * both. */
+  onRename?: () => void;
   /** Absent for anyone but the owner — deleting is owner-only. */
   onDelete?: () => void;
   /** The newest plan or question set, and how to open it — absent when the
@@ -32,8 +36,8 @@ interface ConversationMenuProps {
  * dialog, so the sheet's Delete and this one say the same thing about what
  * this deployment does with a deleted conversation.
  */
-export function ConversationMenu({ area, onDelete, review, subAgents, terminal }: ConversationMenuProps) {
-  if (!onDelete && !review && !subAgents && !terminal) return null;
+export function ConversationMenu({ area, onRename, onDelete, review, subAgents, terminal }: ConversationMenuProps) {
+  if (!onRename && !onDelete && !review && !subAgents && !terminal) return null;
   const items = [];
   if (terminal) {
     const label = terminal.open ? 'Close terminal' : 'Open terminal';
@@ -63,6 +67,14 @@ export function ConversationMenu({ area, onDelete, review, subAgents, terminal }
       <MenuItem key="plan" textValue={label} testID={`${area}.header.viewPlan`} onPress={review.open} className="gap-2">
         <Icon as={review.kind === 'questions' ? MessageCircleQuestion : ClipboardList} size="sm" className="text-foreground" />
         <MenuItemLabel>{label}</MenuItemLabel>
+      </MenuItem>,
+    );
+  }
+  if (onRename) {
+    items.push(
+      <MenuItem key="rename" textValue="Rename" testID={`${area}.header.rename`} onPress={onRename} className="gap-2">
+        <Icon as={Pencil} size="sm" className="text-foreground" />
+        <MenuItemLabel>Rename</MenuItemLabel>
       </MenuItem>,
     );
   }

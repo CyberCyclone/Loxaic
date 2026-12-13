@@ -2,14 +2,14 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 import { eq, ne, and, isNull, desc, inArray, or, getTableColumns } from "@loxaic/db";
 import { db } from "@loxaic/db";
 import { conversationShares, conversations, usageRecords } from "@loxaic/db/schema";
-import { normalizeMcpOverrides, normalizeRunLimits, type ContextBreakdown, type Workspace, type WorkspaceImage } from "@loxaic/types";
+import { checkConversationTitle, normalizeMcpOverrides, normalizeRunLimits, type ContextBreakdown, type Workspace, type WorkspaceImage } from "@loxaic/types";
 import { authenticate, authenticateWithSession } from "../auth/middleware";
 import { detectForks } from "@loxaic/sync";
 import { deleteConversation } from "../conversations/delete.ts";
 import { conversationFolder } from "../agent/workspace-storage.ts";
 import { isRewindScope, previewRewind, rewindConversation, RewindError } from "../conversations/rewind.ts";
 import { claimConversation, ConversationBusyError, listChildRuns, unregisterRun } from "../streams/registry.ts";
-import { announceConversationEvent } from "../streams/watchers.ts";
+import { announceConversationEvent, announceConversationRenamed } from "../streams/watchers.ts";
 import { replaceConversationSandbox, SandboxLimitError } from "../agent/sandbox-manager.ts";
 import { sandboxLimitBody } from "./errors.ts";
 import { randomUUID } from "node:crypto";
@@ -262,13 +262,14 @@ export function conversationRoutes(app: FastifyInstance) {
     return publicConversation(row);
   });
 
-  // Update conversation (per-conversation model preference / MCP overrides)
+  // Update conversation (its title, per-conversation model preference / MCP overrides)
   app.patch<{ Params: { id: string } }>("/v1/conversations/:id", async (request, reply) => {
     const userId = await authenticate(request, reply);
-    const { model_pref, mcp_overrides, progress_review_off } = request.body as {
+    const { model_pref, mcp_overrides, progress_review_off, title } = request.body as {
       model_pref?: { model?: string };
       mcp_overrides?: unknown;
       progress_review_off?: unknown;
+      title?: unknown;
     };
     // Anything that is not an object clears both lists, as a malformed body
     // always has; a server named in both lists is kept only as disabled.
@@ -279,7 +280,9 @@ export function conversationRoutes(app: FastifyInstance) {
     // Drizzle's `.returning()` type doesn't reflect that a non-matching
     // WHERE yields zero rows — cast to what actually comes back at runtime.
     // Owner-only: model and MCP preferences reconfigure the conversation for
-    // everyone in it, which is not something a guest editor should do.
+    // everyone in it, which is not something a guest editor should do. A title
+    // is the same kind of change: the row is what every other device of the
+    // owner's lists, so an editor renaming it would rewrite their sidebar.
     if (!(await hasRole(userId, request.params.id, "owner"))) {
       reply.code(404);
       return { error: "Not found" };
@@ -290,31 +293,56 @@ export function conversationRoutes(app: FastifyInstance) {
       reply.code(400);
       return { error: "progress_review_off is true or false" };
     }
+    const parsedTitle = title === undefined ? undefined : checkConversationTitle(title);
+    if (parsedTitle && "error" in parsedTitle) {
+      reply.code(400);
+      return { error: parsedTitle.error };
+    }
     const limits = normalizeRunLimits({ progress_review_off });
     // What keeps an unattended routine bounded is not its owner's to turn off
     // from a chat, and a sub-agent is always reviewed: the kind is checked in
     // the write itself, so nothing can change it between a check and the write.
+    // A title is bounded the same way: no UI offers Rename for a routine's
+    // chats (the routine names them after itself) or a sub-agent's, so the
+    // write keeps to the kinds a person names — and a PATCH aimed at any
+    // other kind answers the same 404 as one aimed at nothing.
+    const kindBounded = limits !== undefined || parsedTitle !== undefined;
     const idMatches = eq(conversations.id, request.params.id);
     const [row] = (await db
       .update(conversations)
       .set({
+        ...(parsedTitle ? { title: parsedTitle.title } : {}),
         ...(model_pref !== undefined ? { modelPref: model_pref } : {}),
         ...(mcpOverrides !== undefined ? { mcpOverrides } : {}),
         ...runLimitColumns(limits),
-        updatedAt: new Date(),
+        // A rename on its own leaves `updatedAt` alone, deliberately: it is
+        // what this list is ordered by and what the offline cache sorts and
+        // evicts on, so bumping it shuffled a thread to the top of every
+        // device's sidebar because someone changed a label — and evicted an
+        // older thread to make room. Anything else in the patch is activity
+        // and bumps as it always has, a rename alongside it included.
+        ...(parsedTitle && model_pref === undefined && mcp_overrides === undefined && limits === undefined
+          ? {}
+          : { updatedAt: new Date() }),
       })
-      .where(limits ? and(idMatches, inArray(conversations.kind, ["chat", "agent"])) : idMatches)
+      .where(kindBounded ? and(idMatches, inArray(conversations.kind, ["chat", "agent"])) : idMatches)
       // The summary, not the snapshot — see the GET above.
       .returning({ ...getTableColumns(conversations), instructions: INSTRUCTIONS_SUMMARY_COLUMN })) as (
       | typeof conversations.$inferSelect
       | undefined
     )[];
     if (!row) {
-      // The owner check above found it, so with limits asked for, it is the kind.
+      // The owner check above found it, so with limits or a title asked for,
+      // it is the kind. A title on a kind this PATCH does not name answers the
+      // same bytes as a row that is not there at all.
       reply.code(limits ? 400 : 404);
       return { error: limits ? "only chats and agent threads can turn the progress review off" : "Not found" };
     }
     if (limits) applyRunLimits(userId, row.id, { progressReviewOff: row.progressReviewOff });
+    // Every device that lists this row follows the new name
+    // (`ws/delivery.ts`). Announced only when a write stored one, so an
+    // unrelated or refused patch says nothing.
+    if (parsedTitle) announceConversationRenamed({ type: "conversation.renamed", conversation_id: row.id, title: row.title });
     return publicConversation(row);
   });
 

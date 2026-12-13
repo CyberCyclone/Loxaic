@@ -457,6 +457,8 @@ export * from "./thinking";
 export * from "./devices";
 export * from "./subagents";
 export * from "./favourites";
+export * from "./conversation-title";
+export * from "./text";
 export * from "./local-time";
 export * from "./location";
 

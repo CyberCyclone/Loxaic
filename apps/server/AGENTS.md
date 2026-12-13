@@ -89,6 +89,7 @@ The Fastify API, WebSockets, run engine, sandboxes and llama.cpp runtime. These 
 ### Elsewhere, about conversation rows
 
 - Listings and the admin list exclude `kind: "subagent"`; `/v1/stats/conversations` groups a child's usage under its parent (totals include children; `model`/`avgTtftMs` are the thread's own).
+- A person renames a conversation only through `PATCH /v1/conversations/:id {title}` (owner, `checkConversationTitle` in `@loxaic/types`, chats and agent threads only); a title-only patch leaves `updatedAt` alone, so the list keeps its order. The server names rows itself too — `conversationTitle` on a row a send inserts, `titleIfUnnamed` in `streams/runs/agentRun.ts` — and only that path announces `conversation.renamed` besides the PATCH.
 
 ## Routines (`src/routines/`)
 
