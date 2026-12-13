@@ -26,7 +26,7 @@ import type { McpOverrides, ThinkingLevel } from '@loxaic/types';
 import { useEndpoint, useServerKey } from './useEndpoint';
 import { NOT_SENT_RECONNECTING, describeRequestError, isOffline } from '@/lib/connection';
 import { onReconnectRequest, trackSocket, untrackSocket } from '@/lib/connectionMonitor';
-import { beginRename, mayRevertRename, noteRenameBroadcast, queueRenameForPromotion, takePendingRename, type PendingRename } from '@/lib/renameSync';
+import { beginRename, endRename, failedRenameOutcome, noteRenameBroadcast, queueRenameForPromotion, takePendingRename, type PendingRename } from '@/lib/renameSync';
 import { lastUserId, readCachedConversations, removeCachedConversation, writeCachedConversation, writeCachedList } from '@/lib/message-cache';
 import type { RunLimitsLink } from '@/lib/runLimits';
 import { useSession } from '@/lib/session';
@@ -1506,7 +1506,9 @@ export function useChatSession(
    * titles the row after its first message and the next fetch drops what was
    * chosen.
    *
-   * Resolves with the stored name; throws what to show when it was not stored. */
+   * Resolves when the server has the name — including when only its response
+   * was lost and the rename broadcast proved the write; throws what to show
+   * when it was not stored. */
   const handleRename = useCallback(
     async (id: string, name: string): Promise<void> => {
       const title = name.trim();
@@ -1517,23 +1519,26 @@ export function useChatSession(
       }
       // Decided from the ref, before the update: React may defer an updater.
       const previous = conversationsRef.current.find((c) => c.id === id)?.title;
-      beginRename(renameAttempts.current, id, title);
+      const attempt = beginRename(renameAttempts.current, id, title);
       try {
         await updateConversation(id, { title });
       } catch (err) {
-        // Revert only what is ours and still unconfirmed: a broadcast naming
-        // this attempt means the write landed and only its response was lost,
-        // and a rename from another device that landed meanwhile is the row's
-        // truth. Either way, putting the old name back here would be its own bug.
-        if (previous !== undefined && mayRevertRename(renameAttempts.current, id, title)) {
+        // A broadcast naming this attempt means the write landed and only its
+        // response was lost: the rename worked, so resolve rather than tell the
+        // person nothing changed. Otherwise revert only what is ours: a later
+        // Save owns the row now, and a rename from another device that landed
+        // meanwhile is the row's truth (the title check below).
+        const outcome = failedRenameOutcome(renameAttempts.current, attempt);
+        if (outcome === 'stored') return;
+        if (outcome === 'revert' && previous !== undefined) {
           setConversations((prev) =>
             prev.map((c) => (c.id === id && c.title === title ? { ...c, title: previous } : c)),
           );
         }
-        renameAttempts.current.delete(id);
         throw new Error(describeRequestError(err, 'Could not rename this conversation'));
+      } finally {
+        endRename(renameAttempts.current, attempt);
       }
-      renameAttempts.current.delete(id);
     },
     [],
   );

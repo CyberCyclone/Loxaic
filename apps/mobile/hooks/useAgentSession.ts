@@ -32,7 +32,7 @@ import { useLocalExecutor } from './useLocalExecutor';
 import { defaultWorkspaceChoice } from '@/lib/defaultWorkspace';
 import { NOT_SENT_RECONNECTING, connectionState, describeRequestError, disconnectedCopy, isOffline } from '@/lib/connection';
 import { onReconnectRequest, trackSocket, untrackSocket } from '@/lib/connectionMonitor';
-import { beginRename, mayRevertRename, noteRenameBroadcast, queueRenameForPromotion, takePendingRename, type PendingRename } from '@/lib/renameSync';
+import { beginRename, endRename, failedRenameOutcome, noteRenameBroadcast, queueRenameForPromotion, takePendingRename, type PendingRename } from '@/lib/renameSync';
 import type { RunLimitsLink } from '@/lib/runLimits';
 import type { Conversation, Message, ChangedFile, Workspace, WorkspaceChoice } from '@/lib/types';
 import { prependOlder, withNewestPage, type HistoryPaging } from '@/lib/historyPages';
@@ -1259,7 +1259,8 @@ export function useAgentSession(
   /** Renames a run: the server first, so the name is the row's and not this
    * device's. See `useChatSession`'s `handleRename` — same bug, same shape:
    * shown at once, put back if the server refused and only while nothing has
-   * confirmed the write, and thrown what to show. A run that never reached the
+   * confirmed the write, thrown what to show, and resolved when a broadcast
+   * proved a write whose response was lost. A run that never reached the
    * server keeps the local name and has it written to the real row once
    * `turn.started` promotes the id. */
   const handleRename = useCallback(async (id: string, name: string): Promise<void> => {
@@ -1270,20 +1271,22 @@ export function useAgentSession(
       return;
     }
     const previous = runsRef.current.find((r) => r.id === id)?.title;
-    beginRename(renameAttempts.current, id, title);
+    const attempt = beginRename(renameAttempts.current, id, title);
     try {
       await updateConversation(id, { title });
     } catch (err) {
-      // Only ours and still unconfirmed to revert: a broadcast naming this
-      // attempt means the write landed and only its response was lost, and a
-      // rename from another device that landed meanwhile is the row's truth.
-      if (previous !== undefined && mayRevertRename(renameAttempts.current, id, title)) {
+      // A broadcast naming this attempt proves the write landed and only its
+      // response was lost: resolve. Otherwise revert only ours: not a row a
+      // later Save owns, nor a name another device set meanwhile.
+      const outcome = failedRenameOutcome(renameAttempts.current, attempt);
+      if (outcome === 'stored') return;
+      if (outcome === 'revert' && previous !== undefined) {
         setRuns((prev) => prev.map((r) => (r.id === id && r.title === title ? { ...r, title: previous } : r)));
       }
-      renameAttempts.current.delete(id);
       throw new Error(describeRequestError(err, 'Could not rename this run'));
+    } finally {
+      endRename(renameAttempts.current, attempt);
     }
-    renameAttempts.current.delete(id);
   }, []);
 
   /** Shown at once, and put back if the server did not take it — see

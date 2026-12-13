@@ -32,10 +32,14 @@ export interface PendingRename {
   confirmed: boolean
 }
 
-/** Remembers an attempt. A row has one at a time: a second Save replaces the
- * first, and the first is no longer anything to revert or carry. */
-export function beginRename(pending: Map<string, PendingRename>, localId: string, title: string): void {
-  pending.set(localId, { localId, title, confirmed: false })
+/** Remembers an attempt and returns it: the caller settles and ends this exact
+ * attempt, never "whatever the row holds now". A row has one at a time: a
+ * second Save replaces the first, and the first is no longer anything to
+ * revert or carry. */
+export function beginRename(pending: Map<string, PendingRename>, localId: string, title: string): PendingRename {
+  const attempt: PendingRename = { localId, title, confirmed: false }
+  pending.set(localId, attempt)
+  return attempt
 }
 
 /** True when this broadcast confirms the row's in-flight attempt — the same
@@ -48,12 +52,28 @@ export function noteRenameBroadcast(pending: Map<string, PendingRename>, event: 
   return true
 }
 
-/** Whether a failed PATCH may still put the old name back: yes unless a
- * broadcast already confirmed this very attempt reached the server. */
-export function mayRevertRename(pending: Map<string, PendingRename>, localId: string, title: string): boolean {
-  const held = pending.get(localId)
-  if (!held) return true
-  return !(held.title === title && held.confirmed)
+/**
+ * What a failed PATCH means for this attempt:
+ * - `stored`: a broadcast confirmed it, so the server has the name and only
+ *   the response was lost. The rename succeeded; saying "nothing was changed"
+ *   would contradict the row this device and every other one now shows.
+ * - `superseded`: a later Save on the row replaced it. The row's title belongs
+ *   to that attempt, so this one puts nothing back — but it did fail.
+ * - `revert`: the row's current, unconfirmed attempt failed: put the old name
+ *   back (the caller still only touches a row carrying this attempt's name).
+ */
+export type FailedRename = 'stored' | 'superseded' | 'revert'
+
+export function failedRenameOutcome(pending: Map<string, PendingRename>, attempt: PendingRename): FailedRename {
+  if (attempt.confirmed) return 'stored'
+  return pending.get(attempt.localId) === attempt ? 'revert' : 'superseded'
+}
+
+/** Forgets the attempt once its request has settled — only if it is still the
+ * one stored. An earlier attempt finishing must not erase a later one's entry,
+ * or the later one's confirmation would have nowhere to land. */
+export function endRename(pending: Map<string, PendingRename>, attempt: PendingRename): void {
+  if (pending.get(attempt.localId) === attempt) pending.delete(attempt.localId)
 }
 
 /** A rename attempted on a row with no server id, kept for the moment the id

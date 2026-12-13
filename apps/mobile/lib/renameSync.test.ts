@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   beginRename,
-  mayRevertRename,
+  endRename,
+  failedRenameOutcome,
   noteRenameBroadcast,
   queueRenameForPromotion,
   takePendingRename,
@@ -16,54 +17,71 @@ const broadcast = (conversation_id: string, title: string): RenamedEvent => ({
 })
 
 describe('the in-flight rename tracker', () => {
-  it('lets a failed request revert while nothing has confirmed the attempt', () => {
+  it('reverts a failed request while nothing has confirmed the attempt', () => {
     const pending = new Map<string, PendingRename>()
-    beginRename(pending, 'a', 'Quarterly review')
-    expect(mayRevertRename(pending, 'a', 'Quarterly review')).toBe(true)
+    const attempt = beginRename(pending, 'a', 'Quarterly review')
+    expect(failedRenameOutcome(pending, attempt)).toBe('revert')
   })
 
-  it('refuses the revert once a broadcast confirms this attempt: the server has the name', () => {
+  it('counts the rename as stored once a broadcast confirms this attempt: no revert, no error', () => {
     // The PATCH wrote the row and its response died on the way back. The
     // broadcast (which this device's own socket follows) lands before the
-    // request's own failure; reverting then would put back a name the server
-    // holds and every other device already shows.
+    // request's own failure. Reverting would put back a name the server holds,
+    // and "nothing was changed" would contradict every device's list.
     const pending = new Map<string, PendingRename>()
-    beginRename(pending, 'a', 'Quarterly review')
+    const attempt = beginRename(pending, 'a', 'Quarterly review')
     expect(noteRenameBroadcast(pending, broadcast('a', 'Quarterly review'))).toBe(true)
-    expect(mayRevertRename(pending, 'a', 'Quarterly review')).toBe(false)
+    expect(failedRenameOutcome(pending, attempt)).toBe('stored')
   })
 
   it('still reverts when the failure is real: a broadcast for another name confirms nothing', () => {
     const pending = new Map<string, PendingRename>()
-    beginRename(pending, 'a', 'Quarterly review')
+    const attempt = beginRename(pending, 'a', 'Quarterly review')
     expect(noteRenameBroadcast(pending, broadcast('a', 'Named elsewhere'))).toBe(false)
-    expect(mayRevertRename(pending, 'a', 'Quarterly review')).toBe(true)
+    expect(failedRenameOutcome(pending, attempt)).toBe('revert')
   })
 
   it('confirms nothing for a row with no attempt, and nothing after the attempt is replaced', () => {
     const pending = new Map<string, PendingRename>()
     expect(noteRenameBroadcast(pending, broadcast('a', 'Any'))).toBe(false)
-    beginRename(pending, 'a', 'First')
-    beginRename(pending, 'a', 'Second')
+    const first = beginRename(pending, 'a', 'First')
+    const second = beginRename(pending, 'a', 'Second')
     // The first attempt's confirmation must not vouch for the second.
     expect(noteRenameBroadcast(pending, broadcast('a', 'First'))).toBe(false)
-    expect(mayRevertRename(pending, 'a', 'Second')).toBe(true)
+    expect(failedRenameOutcome(pending, second)).toBe('revert')
+    // And the replaced attempt, failing, puts nothing back: the row is the
+    // second Save's now.
+    expect(failedRenameOutcome(pending, first)).toBe('superseded')
   })
 
   it('tracks each row on its own', () => {
     const pending = new Map<string, PendingRename>()
-    beginRename(pending, 'a', 'Same words')
-    beginRename(pending, 'b', 'Same words')
+    const a = beginRename(pending, 'a', 'Same words')
+    const b = beginRename(pending, 'b', 'Same words')
     noteRenameBroadcast(pending, broadcast('a', 'Same words'))
-    expect(mayRevertRename(pending, 'a', 'Same words')).toBe(false)
-    expect(mayRevertRename(pending, 'b', 'Same words')).toBe(true)
+    expect(failedRenameOutcome(pending, a)).toBe('stored')
+    expect(failedRenameOutcome(pending, b)).toBe('revert')
   })
 
-  it('reverts for a row nothing was ever attempted on', () => {
-    // A revert is the caller's own question about its own attempt; an absent
-    // tracker entry says nothing ever confirmed it.
+  it('forgets a settled attempt, so a late broadcast vouches for nothing', () => {
     const pending = new Map<string, PendingRename>()
-    expect(mayRevertRename(pending, 'gone', 'Whatever')).toBe(true)
+    const attempt = beginRename(pending, 'a', 'Done')
+    endRename(pending, attempt)
+    expect(pending.has('a')).toBe(false)
+    expect(noteRenameBroadcast(pending, broadcast('a', 'Done'))).toBe(false)
+  })
+
+  it('an earlier attempt settling leaves a later one on the row in place, still confirmable', () => {
+    // Save, close the dialog mid-request, reopen it and Save again: the first
+    // request settling must not erase the second's entry, or the second's
+    // broadcast has nowhere to land and its lost response reverts a stored name.
+    const pending = new Map<string, PendingRename>()
+    const first = beginRename(pending, 'a', 'First')
+    const second = beginRename(pending, 'a', 'Second')
+    endRename(pending, first)
+    expect(pending.get('a')).toBe(second)
+    expect(noteRenameBroadcast(pending, broadcast('a', 'Second'))).toBe(true)
+    expect(failedRenameOutcome(pending, second)).toBe('stored')
   })
 })
 
