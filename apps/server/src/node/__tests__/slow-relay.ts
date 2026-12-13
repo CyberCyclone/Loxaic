@@ -4,9 +4,13 @@
  * bytes at a time — a device behind Tailscale's DERP relay, where a long
  * conversation's call takes longer to arrive than a heartbeat allows.
  *
- * `stallAfter(n)` lets `n` more bytes through towards the client, then none:
- * a path that died in the middle of a frame. Used by the node's own tests and
- * by the e2e device node (apps/e2e/src/helpers/deviceNode.ts).
+ * `stallAfter(n)` lets `n` more bytes through to each client connected now,
+ * then none: a path that died in the middle of a frame. Connections made
+ * later are not stalled. When the target closes, what it sent first still
+ * reaches the client, at the same pace, before the client is closed.
+ *
+ * Used by the node's own tests and by the e2e device node
+ * (apps/e2e/src/helpers/deviceNode.ts).
  */
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 
@@ -21,23 +25,37 @@ export interface SlowRelay {
   close(): Promise<void>;
 }
 
+interface Link {
+  budget: number;
+}
+
 export async function startSlowRelay(opts: { targetPort: number; targetHost?: string; bytesPerTick: number; tickMs: number }): Promise<SlowRelay> {
   const sockets = new Set<Socket>();
   const timers = new Set<NodeJS.Timeout>();
+  const links = new Set<Link>();
   let delivered = 0;
   let connections = 0;
-  let budget = Infinity;
 
   const server = createServer((client) => {
     connections += 1;
     const upstream = connect(opts.targetPort, opts.targetHost ?? "127.0.0.1");
     sockets.add(client);
     sockets.add(upstream);
+    const link: Link = { budget: Infinity };
+    links.add(link);
     const queue: Buffer[] = [];
-    client.on("data", (chunk) => { upstream.write(chunk); });
+    let upstreamDone = false;
+    const end = () => {
+      clearInterval(timer);
+      timers.delete(timer);
+      links.delete(link);
+      client.destroy();
+      upstream.destroy();
+    };
+    client.on("data", (chunk: Buffer) => { upstream.write(chunk); });
     upstream.on("data", (chunk: Buffer) => { queue.push(chunk); });
     const timer = setInterval(() => {
-      let room = Math.min(opts.bytesPerTick, budget);
+      let room = Math.min(opts.bytesPerTick, link.budget);
       while (room > 0 && queue.length > 0) {
         const head = queue[0];
         const piece = head.subarray(0, room);
@@ -46,20 +64,17 @@ export async function startSlowRelay(opts: { targetPort: number; targetHost?: st
         client.write(piece);
         room -= piece.length;
         delivered += piece.length;
-        budget -= piece.length;
+        link.budget -= piece.length;
       }
+      if (upstreamDone && queue.length === 0) client.end();
     }, opts.tickMs);
     timers.add(timer);
-    const end = () => {
-      clearInterval(timer);
-      timers.delete(timer);
-      client.destroy();
-      upstream.destroy();
-    };
+    // The target closing: let what it sent drain first (a close frame
+    // included), then close the client from the tick above.
+    upstream.on("close", () => { upstreamDone = true; });
+    upstream.on("error", () => { upstreamDone = true; });
     client.on("close", end);
-    upstream.on("close", end);
     client.on("error", end);
-    upstream.on("error", end);
   });
   await new Promise<void>((resolve) => { server.listen(0, "127.0.0.1", resolve); });
   return {
@@ -67,7 +82,7 @@ export async function startSlowRelay(opts: { targetPort: number; targetHost?: st
     delivered: () => delivered,
     connections: () => connections,
     stallAfter(bytes) {
-      budget = bytes;
+      for (const link of links) link.budget = bytes;
     },
     async close() {
       for (const timer of timers) clearInterval(timer);

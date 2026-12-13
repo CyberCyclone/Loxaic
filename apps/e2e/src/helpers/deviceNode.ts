@@ -75,6 +75,9 @@ export async function startDeviceNode(opts: {
   const url = new URL(DATABASE_URL);
   url.pathname = `/${dbName}`;
   const host = new URL(BASE_URL);
+  // The relay is plain TCP and the node dials it over http: it cannot stand in
+  // front of an https server.
+  if (opts.throttle && host.protocol !== 'http:') throw new Error(`a throttled device node needs an http server, not ${BASE_URL}`);
   const relay: SlowRelay | null = opts.throttle
     ? await startSlowRelay({ targetHost: host.hostname, targetPort: Number(host.port || 80), ...opts.throttle })
     : null;
