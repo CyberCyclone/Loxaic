@@ -32,6 +32,7 @@ import { useLocalExecutor } from './useLocalExecutor';
 import { defaultWorkspaceChoice } from '@/lib/defaultWorkspace';
 import { NOT_SENT_RECONNECTING, connectionState, describeRequestError, disconnectedCopy, isOffline } from '@/lib/connection';
 import { onReconnectRequest, trackSocket, untrackSocket } from '@/lib/connectionMonitor';
+import { beginRename, mayRevertRename, noteRenameBroadcast, queueRenameForPromotion, takePendingRename, type PendingRename } from '@/lib/renameSync';
 import type { RunLimitsLink } from '@/lib/runLimits';
 import type { Conversation, Message, ChangedFile, Workspace, WorkspaceChoice } from '@/lib/types';
 import { prependOlder, withNewestPage, type HistoryPaging } from '@/lib/historyPages';
@@ -117,6 +118,11 @@ export function useAgentSession(
   const [runs, setRuns] = useState<Conversation[]>([]);
   const runsRef = useRef(runs);
   runsRef.current = runs;
+  // A rename this device asked for, by the id its row had at the time: whether
+  // the server confirmed it (lib/renameSync.ts), and, for a row with no server
+  // id yet, the name owed to it when `turn.started` gives it one.
+  const renameAttempts = useRef(new Map<string, PendingRename>());
+  const renameCarry = useRef(new Map<string, string>());
   // Scroll-back through a run's history, a page at a time (#213).
   const applyOlder = useCallback((convId: string, older: Message[]) => {
     setRuns((prev) => prev.map((r) => (r.id === convId ? { ...r, msgs: prependOlder(r.msgs, older) } : r)));
@@ -586,6 +592,11 @@ export function useAgentSession(
             ...prev,
           ];
         });
+        // A name chosen while this row had no id (renamed offline) is owed to
+        // the row the server just made, whose insert named it after the first
+        // message. Best-effort like the model patch below: see useChatSession.
+        const owed = localId ? takePendingRename(renameCarry.current, localId) : null;
+        if (owed) updateConversation(realId, { title: owed }).catch(() => undefined);
         // The send made this socket watch the conversation (ws/delivery.ts's
         // autoSubscribe), so an automatic compaction after this turn reaches
         // it; opening the thread below must not subscribe a second time, which
@@ -774,6 +785,11 @@ export function useAgentSession(
       } else if (event.type === 'conversation.renamed') {
         // Its owner renamed it, here or on another device: the list row and the
         // open run's header both read the row's title, so one update moves both.
+        // A broadcast naming this device's in-flight attempt is its proof the
+        // write landed, kept even for the echo of our own Save: if the PATCH's
+        // response is the part that gets lost, the catch must not revert a
+        // name the server has.
+        noteRenameBroadcast(renameAttempts.current, event);
         setRuns((prev) =>
           prev.map((r) => (r.id === event.conversation_id && r.title !== event.title ? { ...r, title: event.title } : r)),
         );
@@ -1242,27 +1258,32 @@ export function useAgentSession(
 
   /** Renames a run: the server first, so the name is the row's and not this
    * device's. See `useChatSession`'s `handleRename` — same bug, same shape:
-   * shown at once, put back if the server refused, and thrown what to show.
-   * A run that never reached the server keeps the local name; there is no row
-   * to write yet. */
+   * shown at once, put back if the server refused and only while nothing has
+   * confirmed the write, and thrown what to show. A run that never reached the
+   * server keeps the local name and has it written to the real row once
+   * `turn.started` promotes the id. */
   const handleRename = useCallback(async (id: string, name: string): Promise<void> => {
     const title = name.trim();
+    setRuns((prev) => prev.map((r) => (r.id === id ? { ...r, title } : r)));
     if (!isServerConvId(id)) {
-      setRuns((prev) => prev.map((r) => (r.id === id ? { ...r, title } : r)));
+      queueRenameForPromotion(renameCarry.current, id, title);
       return;
     }
     const previous = runsRef.current.find((r) => r.id === id)?.title;
-    setRuns((prev) => prev.map((r) => (r.id === id ? { ...r, title } : r)));
+    beginRename(renameAttempts.current, id, title);
     try {
       await updateConversation(id, { title });
     } catch (err) {
-      // Only ours to revert: a rename from another device that landed meanwhile
-      // is the row's truth, not this failed guess's to undo.
-      if (previous !== undefined) {
+      // Only ours and still unconfirmed to revert: a broadcast naming this
+      // attempt means the write landed and only its response was lost, and a
+      // rename from another device that landed meanwhile is the row's truth.
+      if (previous !== undefined && mayRevertRename(renameAttempts.current, id, title)) {
         setRuns((prev) => prev.map((r) => (r.id === id && r.title === title ? { ...r, title: previous } : r)));
       }
+      renameAttempts.current.delete(id);
       throw new Error(describeRequestError(err, 'Could not rename this run'));
     }
+    renameAttempts.current.delete(id);
   }, []);
 
   /** Shown at once, and put back if the server did not take it — see

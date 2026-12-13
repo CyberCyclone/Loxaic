@@ -20,6 +20,7 @@ import {
   ActionsheetIcon,
 } from '@/components/ui/actionsheet';
 import { isOwner, type Conversation } from '@/lib/types';
+import { isServerConvId } from '@/lib/streamMessages';
 import type { RowRunBadge } from '@/lib/runWatch';
 import { useServerReachable } from '@/lib/connection';
 import { DisconnectedNote } from '@/components/shell/DisconnectedNote';
@@ -277,6 +278,10 @@ export function ThreadList({
               {onRequestRename && isOwner(actionsFor) && (
                 <ActionsheetItem
                   testID="threadList.rename"
+                  // Like Share and Delete, Rename needs the server for a row
+                  // that has one. A row that does not — created offline, or a
+                  // fork — carries its rename locally, so it stays enabled.
+                  isDisabled={!reachable && isServerConvId(actionsFor.id)}
                   onPress={() => {
                     const row = actionsFor;
                     setActionsFor(null);
@@ -313,7 +318,7 @@ export function ThreadList({
                   <ActionsheetItemText className="text-destructive">Delete</ActionsheetItemText>
                 </ActionsheetItem>
               )}
-              <DisconnectedNote testID="threadList.disconnected" what="share or delete it" className="px-3 pb-2" />
+              <DisconnectedNote testID="threadList.disconnected" what="share, rename or delete it" className="px-3 pb-2" />
             </>
           )}
         </ActionsheetContent>

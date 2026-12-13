@@ -35,6 +35,7 @@ import { combinedText, ensureInstructions, renderRootInstructions, resolveDecisi
 import { modelRunInfo } from "../../inference/models.ts";
 import { prepareInstructions } from "../../agent/instruction-updates.ts";
 import { recordPermissionMode } from "../../conversations/permission-mode.ts";
+import { announceConversationRenamed } from "../watchers.ts";
 
 /**
  * Built at call time from the conversation's immutable workspace and the
@@ -428,6 +429,11 @@ async function titleIfUnnamed(convId: string, title: string): Promise<void> {
     .where(eq(messages.conversationId, convId));
   if (existing.n > 0) return;
   await db.update(conversations).set({ title, updatedAt: new Date() }).where(eq(conversations.id, convId));
+  // The name is now the row's, so every device already listing it follows —
+  // the same notice a hand-made rename sends (`routes/conversations.ts`). A
+  // device whose sidebar fetched this row while it still read "New
+  // conversation" would otherwise keep the placeholder until its next refresh.
+  announceConversationRenamed({ type: "conversation.renamed", conversation_id: convId, title });
 }
 
 /** Title for a conversation opened by this message. An attachment-only send

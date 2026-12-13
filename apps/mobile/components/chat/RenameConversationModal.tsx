@@ -17,10 +17,11 @@ import { Heading } from '@/components/ui/heading';
 import { Input, InputField } from '@/components/ui/input';
 import { Button, ButtonText, ButtonSpinner } from '@/components/ui/button';
 import { Icon, CloseIcon } from '@/components/ui/icon';
-import { useServerReachable } from '@/lib/connection';
+import { isOffline, useServerReachable } from '@/lib/connection';
 import { DisconnectedNote } from '@/components/shell/DisconnectedNote';
 import { useKeyboardHeight } from '@/hooks/useKeyboardHeight';
 import { renameProblem, renameReady } from '@/lib/conversationTitle';
+import { isServerConvId } from '@/lib/streamMessages';
 
 interface RenameConversationModalProps {
   open: boolean;
@@ -47,6 +48,10 @@ export function RenameConversationModal({ open, onClose, current, onSave }: Rena
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const reachable = useServerReachable();
+  // A row with no server id yet — created offline, or a fork — has nothing to
+  // PATCH: its rename is local (the hook carries it to the real row once the
+  // id exists), so it must not be gated on reaching a server it does not need.
+  const needsServer = current !== null && isServerConvId(current.id);
   const keyboard = useKeyboardHeight();
   const screen = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -66,7 +71,10 @@ export function RenameConversationModal({ open, onClose, current, onSave }: Rena
   const ready = renameReady(draft, current?.title ?? '');
 
   const handleSave = async () => {
-    if (!ready) return;
+    // The guards the Save button carries, re-checked here: Return in the field
+    // reaches this without passing the disabled button, and `isOffline()` is
+    // the state now, not the render's.
+    if (!ready || saving || (needsServer && (isOffline() || !reachable))) return;
     setSaving(true);
     setError(null);
     try {
@@ -113,7 +121,7 @@ export function RenameConversationModal({ open, onClose, current, onSave }: Rena
             )}
           </VStack>
         </ModalBody>
-        <DisconnectedNote testID="rename.disconnected" what="save" className="px-4 pt-2" />
+        {needsServer && <DisconnectedNote testID="rename.disconnected" what="save" className="px-4 pt-2" />}
         <ModalFooter className="justify-end border-t border-border">
           <HStack space="sm">
             <Button testID="rename.cancel" variant="outline" size="sm" onPress={onClose}>
@@ -126,7 +134,7 @@ export function RenameConversationModal({ open, onClose, current, onSave }: Rena
               onPress={() => {
                 void handleSave();
               }}
-              isDisabled={!ready || saving || !reachable}
+              isDisabled={!ready || saving || (needsServer && !reachable)}
             >
               {saving && <ButtonSpinner />}
               <ButtonText className="text-primary-foreground">Save</ButtonText>

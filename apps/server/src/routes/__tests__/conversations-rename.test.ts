@@ -134,6 +134,24 @@ describe("PATCH /v1/conversations/:id, title", () => {
     expect((await stored(gone))?.title).toBe("Deleted");
   });
 
+  it("refuses a routine chat with 404, storing nothing: no UI names a routine's chats", async () => {
+    // The routine names its own chats after itself; the app offers Rename for
+    // chats and agent threads alone. The write keeps to those kinds, so a
+    // direct PATCH aimed at a routine row answers exactly as a missing one —
+    // and announces nothing.
+    const routine = await conversation("routine", "Nightly digest");
+    const seen: unknown[] = [];
+    const unwatch = watchConversationRenames((e) => {
+      if (e.conversation_id === routine) seen.push(e);
+    });
+    const asOwner = await patch(routine, { title: "renamed by hand" });
+    expect(asOwner.statusCode).toBe(404);
+    expect(asOwner.payload).toBe((await patch(uuid(), { title: "x" })).payload);
+    expect((await stored(routine))?.title).toBe("Nightly digest");
+    expect(seen).toHaveLength(0);
+    unwatch();
+  });
+
   it("announces a stored rename once, and nothing for a refused or unrelated patch", async () => {
     const id = await conversation("chat");
     const seen: unknown[] = [];

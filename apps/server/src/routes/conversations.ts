@@ -301,6 +301,11 @@ export function conversationRoutes(app: FastifyInstance) {
     // What keeps an unattended routine bounded is not its owner's to turn off
     // from a chat, and a sub-agent is always reviewed: the kind is checked in
     // the write itself, so nothing can change it between a check and the write.
+    // A title is bounded the same way: no UI offers Rename for a routine's
+    // chats (the routine names them after itself) or a sub-agent's, so the
+    // write keeps to the kinds a person names — and a PATCH aimed at any
+    // other kind answers the same 404 as one aimed at nothing.
+    const kindBounded = limits !== undefined || parsedTitle !== undefined;
     const idMatches = eq(conversations.id, request.params.id);
     const [row] = (await db
       .update(conversations)
@@ -319,14 +324,16 @@ export function conversationRoutes(app: FastifyInstance) {
           ? {}
           : { updatedAt: new Date() }),
       })
-      .where(limits ? and(idMatches, inArray(conversations.kind, ["chat", "agent"])) : idMatches)
+      .where(kindBounded ? and(idMatches, inArray(conversations.kind, ["chat", "agent"])) : idMatches)
       // The summary, not the snapshot — see the GET above.
       .returning({ ...getTableColumns(conversations), instructions: INSTRUCTIONS_SUMMARY_COLUMN })) as (
       | typeof conversations.$inferSelect
       | undefined
     )[];
     if (!row) {
-      // The owner check above found it, so with limits asked for, it is the kind.
+      // The owner check above found it, so with limits or a title asked for,
+      // it is the kind. A title on a kind this PATCH does not name answers the
+      // same bytes as a row that is not there at all.
       reply.code(limits ? 400 : 404);
       return { error: limits ? "only chats and agent threads can turn the progress review off" : "Not found" };
     }
