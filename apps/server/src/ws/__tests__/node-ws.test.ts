@@ -9,7 +9,6 @@ import { gunzipSync } from "node:zlib";
 import { db, eq, ilike, inArray } from "@loxaic/db";
 import { devices, retiredModelRefSlugs, user } from "@loxaic/db/schema";
 import { NODE_GZIP_MIN_BYTES, NODE_PROTOCOL_VERSION, NODE_STDOUT, type HostToNode } from "../../node/protocol.ts";
-import type { NodeService } from "../../node/service.ts";
 import { startTunnel } from "../../node/tunnel-client.ts";
 import { startSlowRelay } from "../../node/__tests__/slow-relay.ts";
 
@@ -454,7 +453,7 @@ describe("/ws/node on a slow link", () => {
       name: `Slow Desktop ${run}`,
       token: OWNER,
       offer: () => Promise.resolve({ models: [model], slots: 1 }),
-      service: { handle: (_m: string, params: unknown) => Promise.resolve(JSON.stringify(params).length) } as unknown as NodeService,
+      service: { handle: (_m: string, params: unknown) => Promise.resolve(JSON.stringify(params).length) },
       onFatal: () => undefined,
       log: (line) => { lines.push(line); },
     });

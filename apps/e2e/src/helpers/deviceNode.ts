@@ -19,6 +19,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { BASE_URL, mockHf } from '../../scripts/standup.ts';
+import { startSlowRelay, type SlowRelay } from '../../../server/src/node/__tests__/slow-relay.ts';
 
 const SERVER_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../server');
 const TSX = path.join(SERVER_DIR, 'node_modules/.bin/tsx');
@@ -29,6 +30,8 @@ export interface DeviceNode {
   name: string;
   /** Seed more downloaded, enabled models; the node offers them within a second. */
   addModels(ids: string[]): void;
+  /** Times it dialled the host, when it dials through a slow relay. */
+  dials(): number;
   freeze(): void;
   thaw(): void;
   kill(): void;
@@ -54,7 +57,15 @@ function nodeDb(args: string[]): void {
  * router on a fake 24 GB GPU, with this run's mock HuggingFace — so models can
  * be downloaded onto it through the host (device-model-admin.spec.ts).
  */
-export async function startDeviceNode(opts: { token: string; name: string; models: string[]; managed?: boolean }): Promise<DeviceNode> {
+export async function startDeviceNode(opts: {
+  token: string;
+  name: string;
+  models: string[];
+  managed?: boolean;
+  /** Dial the host through a slow relay that hands the node this many bytes
+   * every `tickMs` (a desktop behind Tailscale's DERP relay). */
+  throttle?: { bytesPerTick: number; tickMs: number };
+}): Promise<DeviceNode> {
   const suffix = `${String(Date.now())}_${Math.random().toString(36).slice(2, 8)}`;
   const dbName = `loxaic_e2e_node_${suffix}`;
   const instanceId = `e2e-node-${suffix}`;
@@ -63,6 +74,10 @@ export async function startDeviceNode(opts: { token: string; name: string; model
   nodeDb(['seed', dbName, instanceId, JSON.stringify(opts.models)]);
   const url = new URL(DATABASE_URL);
   url.pathname = `/${dbName}`;
+  const host = new URL(BASE_URL);
+  const relay: SlowRelay | null = opts.throttle
+    ? await startSlowRelay({ targetHost: host.hostname, targetPort: Number(host.port || 80), ...opts.throttle })
+    : null;
 
   /** Ends `proc` at once (thawing it first, as a frozen one cannot die). */
   const killNow = (proc: ChildProcess): Promise<unknown> => {
@@ -89,7 +104,7 @@ export async function startDeviceNode(opts: { token: string; name: string; model
         PATH: process.env.PATH,
         HOME: process.env.HOME,
         DATABASE_URL: url.toString(),
-        LOXAIC_API_URL: BASE_URL,
+        LOXAIC_API_URL: relay?.url ?? BASE_URL,
         LOXAIC_INSTANCE_ID: instanceId,
         LOXAIC_NODE_NAME: opts.name,
         MOCK_INFERENCE: 'true',
@@ -144,6 +159,7 @@ export async function startDeviceNode(opts: { token: string; name: string; model
     // its models directory outlive the run.
     nodeDb(['drop', dbName]);
     rmSync(llamaDir, { recursive: true, force: true });
+    await relay?.close();
     throw err;
   }
 
@@ -153,6 +169,9 @@ export async function startDeviceNode(opts: { token: string; name: string; model
     name: opts.name,
     addModels(ids) {
       nodeDb(['seed', dbName, instanceId, JSON.stringify(ids)]);
+    },
+    dials() {
+      return relay?.connections() ?? 0;
     },
     freeze() {
       if (child.pid) process.kill(child.pid, 'SIGSTOP');
@@ -183,6 +202,7 @@ export async function startDeviceNode(opts: { token: string; name: string; model
       }
       nodeDb(['drop', dbName]);
       rmSync(llamaDir, { recursive: true, force: true });
+      await relay?.close();
     },
   };
 }

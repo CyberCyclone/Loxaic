@@ -21,7 +21,7 @@ export interface SlowRelay {
   close(): Promise<void>;
 }
 
-export async function startSlowRelay(opts: { targetPort: number; bytesPerTick: number; tickMs: number }): Promise<SlowRelay> {
+export async function startSlowRelay(opts: { targetPort: number; targetHost?: string; bytesPerTick: number; tickMs: number }): Promise<SlowRelay> {
   const sockets = new Set<Socket>();
   const timers = new Set<NodeJS.Timeout>();
   let delivered = 0;
@@ -30,12 +30,12 @@ export async function startSlowRelay(opts: { targetPort: number; bytesPerTick: n
 
   const server = createServer((client) => {
     connections += 1;
-    const upstream = connect(opts.targetPort, "127.0.0.1");
+    const upstream = connect(opts.targetPort, opts.targetHost ?? "127.0.0.1");
     sockets.add(client);
     sockets.add(upstream);
     const queue: Buffer[] = [];
     client.on("data", (chunk) => { upstream.write(chunk); });
-    upstream.on("data", (chunk) => { queue.push(chunk); });
+    upstream.on("data", (chunk: Buffer) => { queue.push(chunk); });
     const timer = setInterval(() => {
       let room = Math.min(opts.bytesPerTick, budget);
       while (room > 0 && queue.length > 0) {
