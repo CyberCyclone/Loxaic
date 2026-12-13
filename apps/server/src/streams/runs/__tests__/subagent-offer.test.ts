@@ -44,7 +44,7 @@ function nodeModel(id: string): NodeModel {
 async function connect(userId: string, name: string, models: string[]): Promise<{ id: string; slug: string }> {
   const device = await upsertDevice({ userId, instanceId: `${name}-${run}`, name, platform: "darwin" });
   registerNode(
-    { deviceId: device.id, userId, name, send: () => undefined, close: () => undefined },
+    { deviceId: device.id, userId, name, sendFrame: () => undefined, close: () => undefined },
     { models: models.map(nodeModel), slots: 1 },
   );
   return { id: device.id, slug: device.slug };

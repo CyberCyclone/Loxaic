@@ -14,10 +14,14 @@
  * that hangs on a half-open TCP connection for an hour.
  */
 import { randomUUID } from "node:crypto";
+import { promisify } from "node:util";
+import { gzip as gzipCallback } from "node:zlib";
 import type { NodeModel } from "./policy.ts";
 import {
   deviceOfflineMessage,
   NODE_CLOSE,
+  NODE_GZIP_MIN_BYTES,
+  NODE_MAX_FRAME_BYTES,
   NODE_MISSED_PINGS,
   nodePingMs,
   type HostToNode,
@@ -48,8 +52,11 @@ export interface NodeConnection {
   deviceId: string;
   userId: string;
   name: string;
-  send(message: HostToNode): void;
+  /** A frame already encoded: text is JSON, binary a gzipped call. */
+  sendFrame(frame: string | Buffer): void;
   close(code: number, reason: string): void;
+  /** Whether the node said in its hello that it reads gzipped frames. */
+  gzip?: boolean;
 }
 
 interface Pending {
@@ -67,7 +74,35 @@ interface Entry {
   heartbeat: NodeJS.Timeout;
   missed: number;
   connectedAt: number;
+  /** The frames not yet sent, behind a call still being gzipped; null when
+   * nothing waits. */
+  outbox: Promise<void> | null;
 }
+
+const gzip = promisify(gzipCallback);
+
+/**
+ * Sends a frame, or a frame still being made (a gzipped call; null when it is
+ * no longer wanted), in the order the frames were issued: a `status` or a
+ * later call never reaches the node before the call it followed.
+ */
+function post(entry: Entry, frame: string | Buffer | Promise<string | Buffer | null>): void {
+  if (!entry.outbox && !(frame instanceof Promise)) {
+    entry.conn.sendFrame(frame);
+    return;
+  }
+  const mine: Promise<void> = (entry.outbox ?? Promise.resolve())
+    .then(() => frame)
+    .then((ready) => {
+      if (ready !== null) entry.conn.sendFrame(ready);
+    })
+    .finally(() => {
+      if (entry.outbox === mine) entry.outbox = null;
+    });
+  entry.outbox = mine;
+}
+
+const message = (m: HostToNode): string => JSON.stringify(m);
 
 const byId = new Map<string, Entry>();
 /** Survives disconnects, so an offline message can still name the device. */
@@ -137,6 +172,7 @@ export function registerNode(
     pending: new Map(),
     missed: 0,
     connectedAt: Date.now(),
+    outbox: null,
     heartbeat: setInterval(() => {
       if (entry.missed >= NODE_MISSED_PINGS) {
         // Dropped here rather than when the socket's close event comes: a
@@ -146,7 +182,7 @@ export function registerNode(
         return;
       }
       entry.missed += 1;
-      conn.send({ type: "ping" });
+      post(entry, message({ type: "ping" }));
     }, nodePingMs()),
   };
   entry.heartbeat.unref();
@@ -187,7 +223,8 @@ export function handleNodeResult(deviceId: string, msg: NodeResultMessage): void
 
 /** Tell a connected node an admin switched it off or on. */
 export function setNodeDisabled(deviceId: string, disabled: boolean): void {
-  byId.get(deviceId)?.conn.send({ type: "status", disabled });
+  const entry = byId.get(deviceId);
+  if (entry) post(entry, message({ type: "status", disabled }));
 }
 
 /** A connected node's live state, or null when it is not connected. */
@@ -224,11 +261,18 @@ export function callNode(
   if (!entry) return Promise.reject(new DeviceOfflineError(lastKnownName.get(deviceId) ?? null));
   if (opts.signal?.aborted) return Promise.reject(abortError());
   const id = randomUUID();
+  const frame = message({ type: "call", id, method, params });
+  // The node would refuse it (its maxPayload, or the cap on what a gzipped
+  // frame may inflate to), and a refused frame must never leave a call
+  // waiting on an answer that cannot come.
+  if (Buffer.byteLength(frame) > NODE_MAX_FRAME_BYTES) {
+    return Promise.reject(new NodeCallError(`This conversation is too large to send to "${entry.conn.name}".`));
+  }
   return new Promise<unknown>((resolve, reject) => {
     const onAbort = () => {
       if (!entry.pending.delete(id)) return;
       if (pending.timer) clearTimeout(pending.timer);
-      entry.conn.send({ type: "cancel", id });
+      post(entry, message({ type: "cancel", id }));
       reject(abortError());
     };
     const pending: Pending = {
@@ -244,14 +288,34 @@ export function callNode(
       timer: opts.timeoutMs
         ? setTimeout(() => {
             if (!entry.pending.delete(id)) return;
-            entry.conn.send({ type: "cancel", id });
+            post(entry, message({ type: "cancel", id }));
             pending.reject(new NodeCallError(`"${entry.conn.name}" did not answer in time.`));
           }, opts.timeoutMs)
         : null,
     };
     entry.pending.set(id, pending);
     opts.signal?.addEventListener("abort", onAbort, { once: true });
-    entry.conn.send({ type: "call", id, method, params });
+    if (!entry.conn.gzip || Buffer.byteLength(frame) < NODE_GZIP_MIN_BYTES) {
+      post(entry, frame);
+      return;
+    }
+    // Pending already, so a drop or an abort while it compresses ends the
+    // call as it would any other; it is sent only if still wanted (an abort
+    // queues its `cancel` behind it, and a call that no longer waits is not
+    // worth the node's time).
+    post(
+      entry,
+      gzip(frame).then(
+        (packed) => (entry.pending.get(id) === pending ? packed : null),
+        (err: unknown) => {
+          if (entry.pending.delete(id)) {
+            if (pending.timer) clearTimeout(pending.timer);
+            pending.reject(err instanceof Error ? err : new Error(String(err)));
+          }
+          return null;
+        },
+      ),
+    );
   });
 }
 
