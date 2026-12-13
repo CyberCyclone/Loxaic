@@ -109,11 +109,15 @@ async function talkingHost(pingMs: number) {
   const hellos: Record<string, unknown>[] = [];
   const pongs: number[] = [];
   const results: Record<string, unknown>[] = [];
+  let closeListener: ((code: number) => void) | null = null;
   server.on("connection", (socket) => {
     connections += 1;
     current = socket;
     const timer = setInterval(() => { socket.send(JSON.stringify({ type: "ping" })); }, pingMs);
-    socket.once("close", () => { clearInterval(timer); });
+    socket.once("close", (code) => {
+      clearInterval(timer);
+      closeListener?.(code);
+    });
     socket.on("message", (data) => {
       const msg = JSON.parse((data as Buffer).toString()) as Record<string, unknown>;
       if (msg.type === "hello") {
@@ -134,6 +138,10 @@ async function talkingHost(pingMs: number) {
     results,
     send(frame: string | Buffer) {
       current?.send(frame, { binary: Buffer.isBuffer(frame) });
+    },
+    /** Called with the code each connection closes with. */
+    onClose(fn: (code: number) => void) {
+      closeListener = fn;
     },
   };
 }
@@ -337,17 +345,20 @@ describe("gzipped calls", () => {
     expect(frameText(Buffer.from('{"type":"ping"}'), false)).toBe('{"type":"ping"}');
   });
 
-  it("leave the socket up when one cannot be read", async () => {
+  it.each([
+    ["too large once inflated", () => gzipSync(Buffer.alloc(NODE_MAX_FRAME_BYTES + 1))],
+    ["not gzip at all", () => Buffer.from("garbage")],
+  ])("close the socket when one cannot be read (%s), so the host fails the call, and dial again", async (_label, frame) => {
     delete process.env.NODE_PING_MS;
     const host = await talkingHost(100);
+    const closes: number[] = [];
+    host.onClose((code) => { closes.push(code); });
     tunnel(`http://127.0.0.1:${String(host.port)}`, vi.fn(), echoService);
     await vi.waitFor(() => { expect(stdout).toContain(NODE_STDOUT.connected); });
-    host.send(gzipSync(Buffer.alloc(NODE_MAX_FRAME_BYTES + 1)));
-    host.send(Buffer.from("garbage"));
-    host.send(bigCall("after", 1024));
-    await vi.waitFor(() => { expect(host.results).toHaveLength(1); });
-    expect(host.results[0]).toMatchObject({ id: "after", ok: true });
-    expect(host.connections()).toBe(1);
+    host.send(frame());
+    await vi.waitFor(() => { expect(closes).toEqual([NODE_CLOSE.protocol]); });
+    await vi.waitFor(() => { expect(host.connections()).toBe(2); }, { timeout: 5_000 });
+    expect(host.results).toHaveLength(0);
   });
 });
 

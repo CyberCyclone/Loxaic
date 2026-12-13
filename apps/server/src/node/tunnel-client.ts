@@ -192,7 +192,13 @@ export function startTunnel(opts: TunnelOptions): { stop(): void } {
     socket.on("message", (data, isBinary) => {
       heard();
       const text = frameText(data, isBinary);
-      if (text === null) return;
+      if (text === null) {
+        // Only a call comes binary: dropping it in silence would leave the
+        // host waiting on it for good, with this socket's pongs still saying
+        // all is well. Closing fails it there at once.
+        socket.close(NODE_CLOSE.protocol, "Unreadable frame");
+        return;
+      }
       let raw: unknown;
       try {
         raw = JSON.parse(text);

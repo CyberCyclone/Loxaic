@@ -8,7 +8,7 @@ import { randomBytes } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { db, eq, ilike, inArray } from "@loxaic/db";
 import { devices, retiredModelRefSlugs, user } from "@loxaic/db/schema";
-import { NODE_GZIP_MIN_BYTES, NODE_PROTOCOL_VERSION, NODE_STDOUT, type HostToNode } from "../../node/protocol.ts";
+import { NODE_GZIP_MIN_BYTES, NODE_MAX_FRAME_BYTES, NODE_PROTOCOL_VERSION, NODE_STDOUT, type HostToNode } from "../../node/protocol.ts";
 import { startTunnel } from "../../node/tunnel-client.ts";
 import { startSlowRelay } from "../../node/__tests__/slow-relay.ts";
 
@@ -316,7 +316,7 @@ describe("/ws/node", () => {
     let closedWith: number | null = null;
     hooks.beforeDelete = (id) => {
       registry.registerNode(
-        { deviceId: id, userId: OWNER, name: "late", send: () => undefined, sendFrame: () => undefined, close: (code) => { closedWith = code; } },
+        { deviceId: id, userId: OWNER, name: "late", sendFrame: () => undefined, close: (code) => { closedWith = code; } },
         { models: [], slots: 1 },
       );
     };
@@ -423,6 +423,39 @@ describe("/ws/node on a slow link", () => {
     void registry.callNode(deviceId, "complete", big()).catch(() => undefined);
     await vi.waitFor(() => { expect(calls(frames)).toHaveLength(1); });
     expect(calls(frames)[0].binary).toBe(false);
+  });
+
+  it("refuses a call larger than a node accepts at once, and sends nothing, rather than leave it waiting", async () => {
+    const ws = await open(OWNER);
+    const frames = rawInbox(ws);
+    ws.send(JSON.stringify(hello({ encodings: ["gzip"] })));
+    await vi.waitFor(() => { expect(frames.some((f) => f.msg.type === "welcome")).toBe(true); });
+    const { deviceId } = frames.find((f) => f.msg.type === "welcome")?.msg as Extract<HostToNode, { type: "welcome" }>;
+    // Compresses to a fraction of the cap, so gzip alone would let it through.
+    const params = { model: model.id, messages: [{ role: "user", content: "x".repeat(NODE_MAX_FRAME_BYTES) }] };
+    await expect(registry.callNode(deviceId, "complete", params)).rejects.toMatchObject({
+      name: "NodeCallError",
+      message: `This conversation is too large to send to "${NAME}".`,
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(calls(frames)).toHaveLength(0);
+    expect(registry.isNodeOnline(deviceId)).toBe(true);
+  });
+
+  it("sends frames in the order they were issued, a large call's compression included", async () => {
+    const ws = await open(OWNER);
+    const frames = rawInbox(ws);
+    ws.send(JSON.stringify(hello({ encodings: ["gzip"] })));
+    await vi.waitFor(() => { expect(frames.some((f) => f.msg.type === "welcome")).toBe(true); });
+    const { deviceId } = frames.find((f) => f.msg.type === "welcome")?.msg as Extract<HostToNode, { type: "welcome" }>;
+    void registry.callNode(deviceId, "complete", big()).catch(() => undefined);
+    registry.setNodeDisabled(deviceId, true);
+    void registry.callNode(deviceId, "complete", { model: model.id }).catch(() => undefined);
+    await vi.waitFor(() => { expect(frames.filter((f) => f.msg.type !== "welcome" && f.msg.type !== "ping")).toHaveLength(3); });
+    const order = frames
+      .filter((f) => f.msg.type !== "welcome" && f.msg.type !== "ping")
+      .map((f) => (f.msg.type === "call" ? `call:${f.binary ? "big" : "small"}` : f.msg.type));
+    expect(order).toEqual(["call:big", "status", "call:small"]);
   });
 
   it("never sends a call cancelled while it was being compressed", async () => {

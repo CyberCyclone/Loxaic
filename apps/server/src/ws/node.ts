@@ -189,7 +189,6 @@ export function nodeWsHandler(app: FastifyInstance) {
                 deviceId: device.id,
                 userId,
                 name: device.name,
-                send,
                 sendFrame,
                 close: (code, reason) => { socket.close(code, reason); },
                 gzip: hello.encodings?.includes("gzip") ?? false,
