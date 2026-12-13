@@ -4,9 +4,14 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import websocket from "@fastify/websocket";
 import WebSocket from "ws";
 import { v4 as uuid } from "uuid";
+import { randomBytes } from "node:crypto";
+import { gunzipSync } from "node:zlib";
 import { db, eq, ilike, inArray } from "@loxaic/db";
 import { devices, retiredModelRefSlugs, user } from "@loxaic/db/schema";
-import { NODE_PROTOCOL_VERSION, type HostToNode } from "../../node/protocol.ts";
+import { NODE_GZIP_MIN_BYTES, NODE_PROTOCOL_VERSION, NODE_STDOUT, type HostToNode } from "../../node/protocol.ts";
+import type { NodeService } from "../../node/service.ts";
+import { startTunnel } from "../../node/tunnel-client.ts";
+import { startSlowRelay } from "../../node/__tests__/slow-relay.ts";
 
 /**
  * `/ws/node` and `/v1/devices` end to end over a real socket and the real
@@ -312,7 +317,7 @@ describe("/ws/node", () => {
     let closedWith: number | null = null;
     hooks.beforeDelete = (id) => {
       registry.registerNode(
-        { deviceId: id, userId: OWNER, name: "late", send: () => undefined, close: (code) => { closedWith = code; } },
+        { deviceId: id, userId: OWNER, name: "late", send: () => undefined, sendFrame: () => undefined, close: (code) => { closedWith = code; } },
         { models: [], slots: 1 },
       );
     };
@@ -378,6 +383,97 @@ describe("/ws/node", () => {
     expect(registry.liveNode(welcome.deviceId)?.slots).toBe(4);
     const [row] = await db.select().from(devices).where(eq(devices.id, welcome.deviceId));
     expect((row.lastModels as unknown[]).length).toBe(2);
+  });
+});
+
+describe("/ws/node on a slow link", () => {
+  /** Every frame the host sends a raw socket, decoded: whether it came as a
+   * binary (gzipped) frame, and what it says. */
+  function rawInbox(ws: WebSocket) {
+    const frames: { binary: boolean; msg: HostToNode }[] = [];
+    ws.on("message", (data, isBinary) => {
+      const bytes = data as Buffer;
+      frames.push({ binary: isBinary, msg: JSON.parse((isBinary ? gunzipSync(bytes) : bytes).toString()) as HostToNode });
+    });
+    return frames;
+  }
+
+  const calls = (frames: { binary: boolean; msg: HostToNode }[]) => frames.filter((f) => f.msg.type === "call");
+  const big = () => ({ model: model.id, messages: [{ role: "user", content: randomBytes(NODE_GZIP_MIN_BYTES).toString("base64") }] });
+
+  it("gzips a large call for a node that reads gzip, and sends small ones as text", async () => {
+    const ws = await open(OWNER);
+    const frames = rawInbox(ws);
+    ws.send(JSON.stringify(hello({ encodings: ["gzip"] })));
+    await vi.waitFor(() => { expect(frames.some((f) => f.msg.type === "welcome")).toBe(true); });
+    const { deviceId } = frames.find((f) => f.msg.type === "welcome")?.msg as Extract<HostToNode, { type: "welcome" }>;
+    const params = big();
+    void registry.callNode(deviceId, "complete", params).catch(() => undefined);
+    void registry.callNode(deviceId, "complete", { model: model.id }).catch(() => undefined);
+    await vi.waitFor(() => { expect(calls(frames)).toHaveLength(2); });
+    const sent = calls(frames).map((f) => ({ binary: f.binary, params: (f.msg as Extract<HostToNode, { type: "call" }>).params }));
+    expect(sent).toEqual(expect.arrayContaining([{ binary: true, params }, { binary: false, params: { model: model.id } }]));
+  });
+
+  it("sends an older node, which never asked for gzip, every call as text", async () => {
+    const ws = await open(OWNER);
+    const frames = rawInbox(ws);
+    ws.send(JSON.stringify(hello({ encodings: ["brotli"] })));
+    await vi.waitFor(() => { expect(frames.some((f) => f.msg.type === "welcome")).toBe(true); });
+    const { deviceId } = frames.find((f) => f.msg.type === "welcome")?.msg as Extract<HostToNode, { type: "welcome" }>;
+    void registry.callNode(deviceId, "complete", big()).catch(() => undefined);
+    await vi.waitFor(() => { expect(calls(frames)).toHaveLength(1); });
+    expect(calls(frames)[0].binary).toBe(false);
+  });
+
+  it("never sends a call cancelled while it was being compressed", async () => {
+    const ws = await open(OWNER);
+    const frames = rawInbox(ws);
+    ws.send(JSON.stringify(hello({ encodings: ["gzip"] })));
+    await vi.waitFor(() => { expect(frames.some((f) => f.msg.type === "welcome")).toBe(true); });
+    const { deviceId } = frames.find((f) => f.msg.type === "welcome")?.msg as Extract<HostToNode, { type: "welcome" }>;
+    const controller = new AbortController();
+    const pending = registry.callNode(deviceId, "complete", big(), { signal: controller.signal });
+    controller.abort();
+    await expect(pending).rejects.toThrow(/aborted/);
+    await vi.waitFor(() => { expect(frames.some((f) => f.msg.type === "cancel")).toBe(true); });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(calls(frames)).toHaveLength(0);
+  });
+
+  it("keeps a real node whose call takes longer to arrive than the heartbeat allows, and gets its answer", async () => {
+    // The host pings every 300 ms and drops a node after two unanswered pings;
+    // the relay passes 8 KB every 40 ms (200 KB/s), and the call is about
+    // 400 KB once gzipped (random text barely compresses): two seconds.
+    const relay = await startSlowRelay({ targetPort: port, bytesPerTick: 8 * 1024, tickMs: 40 });
+    const lines: string[] = [];
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const node = startTunnel({
+      apiUrl: relay.url,
+      nodeId: `slow-${run}`,
+      name: `Slow Desktop ${run}`,
+      token: OWNER,
+      offer: () => Promise.resolve({ models: [model], slots: 1 }),
+      service: { handle: (_m: string, params: unknown) => Promise.resolve(JSON.stringify(params).length) } as unknown as NodeService,
+      onFatal: () => undefined,
+      log: (line) => { lines.push(line); },
+    });
+    try {
+      await vi.waitFor(() => { expect(lines).toContain(NODE_STDOUT.connected); }, { timeout: 5_000 });
+      const [row] = await db.select().from(devices).where(eq(devices.instanceId, `slow-${run}`));
+      const params = { model: model.id, messages: [{ role: "user", content: randomBytes(400 * 1024).toString("base64") }] };
+      const started = Date.now();
+      const answer = await registry.callNode(row.id, "complete", params);
+      expect(answer).toBe(JSON.stringify(params).length);
+      // It did take longer than the host's patience with a silent node.
+      expect(Date.now() - started).toBeGreaterThan(900);
+      expect(registry.isNodeOnline(row.id)).toBe(true);
+      expect(relay.connections()).toBe(1);
+      expect(lines).not.toContain(NODE_STDOUT.disconnected);
+    } finally {
+      node.stop();
+      await relay.close();
+    }
   });
 });
 

@@ -72,6 +72,15 @@ export function nodeSilenceLimitMs(pingMs: number): number {
  * whole conversation, images included (as data URLs). */
 export const NODE_MAX_FRAME_BYTES = 64 * 1024 * 1024;
 
+/** A gzipped binary frame starts with these bytes; a node reads no other
+ * binary frame. */
+export const NODE_GZIP_MAGIC = Buffer.from([0x1f, 0x8b]);
+
+/** The smallest call the host gzips for a node that reads gzip. A long
+ * conversation's call is megabytes of JSON, about a sixth of that gzipped;
+ * small frames are not worth the work. */
+export const NODE_GZIP_MIN_BYTES = 64 * 1024;
+
 export const NODE_HELLO_DEADLINE_MS = 10_000;
 
 /** What a node prints on stdout, one line each, for the desktop supervisor
@@ -101,6 +110,10 @@ export interface NodeHello {
   slots: number | null;
   /** `NodeModel`s (devices/policy.ts) — a claim; the host sanitizes it. */
   models: unknown[];
+  /** Frame encodings this node reads besides JSON text. With "gzip", the
+   * host may send a large call as a gzipped binary frame. Absent from an
+   * older node, which is only ever sent text. */
+  encodings?: string[];
 }
 
 export interface NodeModelsMessage {

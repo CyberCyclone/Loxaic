@@ -14,9 +14,11 @@
  * the tsnet proxy keeps its local end open) the node never hears that, and
  * would keep reporting itself connected to a host that no longer lists it.
  */
+import { gunzipSync } from "node:zlib";
 import WebSocket from "ws";
 import {
   NODE_CLOSE,
+  NODE_GZIP_MAGIC,
   NODE_MAX_FRAME_BYTES,
   NODE_PING_MS_DEFAULT,
   NODE_PING_MS_MAX,
@@ -62,10 +64,28 @@ export interface TunnelOptions {
   log?: (line: string) => void;
 }
 
-function frameText(data: WebSocket.RawData): string {
-  if (Array.isArray(data)) return Buffer.concat(data).toString("utf8");
-  if (Buffer.isBuffer(data)) return data.toString("utf8");
-  return Buffer.from(data).toString("utf8");
+function frameBytes(data: WebSocket.RawData): Buffer {
+  if (Array.isArray(data)) return Buffer.concat(data);
+  if (Buffer.isBuffer(data)) return data;
+  return Buffer.from(data);
+}
+
+/**
+ * A frame's text, or null for one this node will not read. A binary frame is
+ * a gzipped call (`NODE_GZIP_MAGIC`), inflated to at most
+ * `NODE_MAX_FRAME_BYTES`: the host is not trusted with this node's memory.
+ * Inflated synchronously so frames are still handled in the order they came
+ * (a `cancel` must never overtake its call).
+ */
+export function frameText(data: WebSocket.RawData, isBinary: boolean): string | null {
+  const bytes = frameBytes(data);
+  if (!isBinary) return bytes.toString("utf8");
+  if (bytes.length < NODE_GZIP_MAGIC.length || !bytes.subarray(0, NODE_GZIP_MAGIC.length).equals(NODE_GZIP_MAGIC)) return null;
+  try {
+    return gunzipSync(bytes, { maxOutputLength: NODE_MAX_FRAME_BYTES }).toString("utf8");
+  } catch {
+    return null;
+  }
 }
 
 export function startTunnel(opts: TunnelOptions): { stop(): void } {
@@ -127,7 +147,30 @@ export function startTunnel(opts: TunnelOptions): { stop(): void } {
     };
     heard();
 
+    // Bytes count as hearing from the host, not only whole frames: a frame is
+    // reported once all of it has arrived, and a long conversation's call
+    // (megabytes) over a slow relay can take longer than the silence limit,
+    // with the host's pings queued behind it. Answering with a pong as the
+    // bytes come tells the host the same thing, so it does not drop a node
+    // that is busy receiving. A path that carries nothing is still given up.
+    // Pongs only after the welcome: the host reads the first frame as the hello.
+    let welcomed = false;
+    let lastPongAt = 0;
+    // Taken on upgrade, listened to on open: a `data` listener added before
+    // ws has added its own would take the bytes that came with the handshake.
+    let transport: NodeJS.ReadableStream | null = null;
+    socket.on("upgrade", (response) => { transport = response.socket; });
+
     socket.on("open", () => {
+      transport?.on("data", () => {
+        if (ws !== socket) return;
+        heard();
+        const now = Date.now();
+        if (welcomed && now - lastPongAt >= pingMs / 3) {
+          lastPongAt = now;
+          send({ type: "pong" });
+        }
+      });
       void opts
         .offer()
         .catch((): NodeOffer => ({ models: [], slots: null }))
@@ -141,21 +184,25 @@ export function startTunnel(opts: TunnelOptions): { stop(): void } {
             platform: process.platform,
             slots: offer.slots,
             models: offer.models,
+            encodings: ["gzip"],
           });
         });
     });
 
-    socket.on("message", (data) => {
+    socket.on("message", (data, isBinary) => {
       heard();
+      const text = frameText(data, isBinary);
+      if (text === null) return;
       let raw: unknown;
       try {
-        raw = JSON.parse(frameText(data));
+        raw = JSON.parse(text);
       } catch {
         return;
       }
       if (typeof raw !== "object" || raw === null) return;
       const msg = raw as HostToNode;
       if (msg.type === "welcome") {
+        welcomed = true;
         attempt = 0;
         // An older host pings at the default, whatever this process's own
         // environment says.
@@ -172,6 +219,7 @@ export function startTunnel(opts: TunnelOptions): { stop(): void } {
         return;
       }
       if (msg.type === "ping") {
+        lastPongAt = Date.now();
         send({ type: "pong" });
         return;
       }

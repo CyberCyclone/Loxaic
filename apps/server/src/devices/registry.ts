@@ -14,10 +14,13 @@
  * that hangs on a half-open TCP connection for an hour.
  */
 import { randomUUID } from "node:crypto";
+import { promisify } from "node:util";
+import { gzip as gzipCallback } from "node:zlib";
 import type { NodeModel } from "./policy.ts";
 import {
   deviceOfflineMessage,
   NODE_CLOSE,
+  NODE_GZIP_MIN_BYTES,
   NODE_MISSED_PINGS,
   nodePingMs,
   type HostToNode,
@@ -49,7 +52,11 @@ export interface NodeConnection {
   userId: string;
   name: string;
   send(message: HostToNode): void;
+  /** A frame already encoded: text is JSON, binary a gzipped call. */
+  sendFrame(frame: string | Buffer): void;
   close(code: number, reason: string): void;
+  /** Whether the node said in its hello that it reads gzipped frames. */
+  gzip?: boolean;
 }
 
 interface Pending {
@@ -68,6 +75,8 @@ interface Entry {
   missed: number;
   connectedAt: number;
 }
+
+const gzip = promisify(gzipCallback);
 
 const byId = new Map<string, Entry>();
 /** Survives disconnects, so an offline message can still name the device. */
@@ -251,7 +260,24 @@ export function callNode(
     };
     entry.pending.set(id, pending);
     opts.signal?.addEventListener("abort", onAbort, { once: true });
-    entry.conn.send({ type: "call", id, method, params });
+    const frame = JSON.stringify({ type: "call", id, method, params } satisfies HostToNode);
+    if (!entry.conn.gzip || Buffer.byteLength(frame) < NODE_GZIP_MIN_BYTES) {
+      entry.conn.sendFrame(frame);
+      return;
+    }
+    // Pending already, so a drop or an abort while it compresses ends the
+    // call as it would any other; it is sent only if still wanted (an abort
+    // has sent `cancel`, which must not reach the node before its call).
+    gzip(frame).then(
+      (packed) => {
+        if (entry.pending.get(id) === pending) entry.conn.sendFrame(packed);
+      },
+      (err: unknown) => {
+        if (!entry.pending.delete(id)) return;
+        if (pending.timer) clearTimeout(pending.timer);
+        pending.reject(err instanceof Error ? err : new Error(String(err)));
+      },
+    );
   });
 }
 

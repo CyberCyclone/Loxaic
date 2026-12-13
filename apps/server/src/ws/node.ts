@@ -41,7 +41,7 @@ interface WsConnection {
   pause(): void;
   resume(): void;
   close(code?: number, reason?: string): void;
-  send(data: string): void;
+  send(data: string | Buffer): void;
   on(event: "message", listener: (data: Buffer) => void): void;
   on(event: "close", listener: () => void): void;
 }
@@ -50,6 +50,11 @@ const SESSION_RECHECK_MS = 60_000;
 /** The desktop's instanceId (a UUID); kept to the executor's shape. */
 const NODE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const MAX_SLOTS = 64;
+
+/** The encodings this host knows, from those a node claims to read. */
+function encodingsOf(raw: unknown): string[] {
+  return Array.isArray(raw) && raw.includes("gzip") ? ["gzip"] : [];
+}
 
 export type HelloVerdict =
   | { ok: true; hello: Omit<NodeHello, "models"> & { models: NonNullable<ReturnType<typeof sanitizeNodeModels>> } }
@@ -92,6 +97,7 @@ export function validateNodeHello(raw: Record<string, unknown>): HelloVerdict {
       platform: raw.platform,
       slots: slotsOf(raw.slots),
       models,
+      encodings: encodingsOf(raw.encodings),
     },
   };
 }
@@ -126,9 +132,10 @@ export function nodeWsHandler(app: FastifyInstance) {
     // Read through a function: the awaits below change it, and TypeScript
     // keeps the narrowing from before them.
     const isClosed = () => closed;
-    const send = (message: HostToNode) => {
-      if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(message));
+    const sendFrame = (frame: string | Buffer) => {
+      if (socket.readyState === socket.OPEN) socket.send(frame);
     };
+    const send = (message: HostToNode) => { sendFrame(JSON.stringify(message)); };
 
     const helloTimer = setTimeout(() => {
       if (!deviceId) socket.close(NODE_CLOSE.protocol, "Expected hello");
@@ -183,7 +190,9 @@ export function nodeWsHandler(app: FastifyInstance) {
                 userId,
                 name: device.name,
                 send,
+                sendFrame,
                 close: (code, reason) => { socket.close(code, reason); },
+                gzip: hello.encodings?.includes("gzip") ?? false,
               },
               { models: hello.models, slots: hello.slots },
             );
