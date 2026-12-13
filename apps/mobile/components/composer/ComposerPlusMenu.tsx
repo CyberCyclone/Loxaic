@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ScrollView, useWindowDimensions } from 'react-native';
 import { Brain, Camera, Check, ChevronLeft, ChevronRight, FileText, Image as ImageIcon, Layers, Plug, Plus } from 'lucide-react-native';
 import type { ModelThinking, ThinkingLevel } from '@loxaic/types';
+import { ShellBridge, useShell } from '@/components/shell/AppShell';
 import { Pressable } from '@/components/ui/pressable';
 import { Icon } from '@/components/ui/icon';
 import { Box } from '@/components/ui/box';
@@ -89,6 +90,9 @@ export function ComposerPlusMenu({
   const [page, setPage] = useState<PlusMenuPage>('main');
   const shown = plusMenuPage(page, { thinking: Boolean(thinking?.capability), mcp: mcp !== null });
   const { height } = useWindowDimensions();
+  // Handed into the sheet for its MCP page's "manage" link: gluestack mounts
+  // the sheet above AppShell, where useShell() would throw.
+  const shell = useShell();
 
   const close = () => {
     setOpen(false);
@@ -245,7 +249,9 @@ export function ComposerPlusMenu({
               {/* Bounded and scrollable: a sheet sizes to its content, and a
                   long server list would otherwise push the footer off screen. */}
               <ScrollView style={{ maxHeight: height * 0.6 }}>
-                <McpServerList mcp={mcp} onNavigate={close} />
+                <ShellBridge value={shell}>
+                  <McpServerList mcp={mcp} onNavigate={close} />
+                </ShellBridge>
               </ScrollView>
             </Box>
           )}
