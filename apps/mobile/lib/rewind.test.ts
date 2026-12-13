@@ -71,6 +71,23 @@ describe('canRewind and retryIndex', () => {
     expect(retryIndex([user(1), { role: 'assistant', text: 'typing' }])).toBe(-1);
     expect(retryIndex([])).toBe(-1);
   });
+
+  it('keeps retry on the newest reply when the typed message is in history not loaded', () => {
+    const failed: Message = { ...reply(4), error: true };
+    const note: Message = { ...user(3), text: RUN_CONTINUE_NUDGE, authorUserId: null };
+    // A long run's newest page: steps, a retry's note and a failed reply, and
+    // no message anyone typed.
+    expect(retryIndex([reply(1), reply(2), note, failed], true)).toBe(3);
+    expect(retryIndex([reply(1), reply(2)], true)).toBe(1);
+    // The same page with nothing older left to load: nothing to retry.
+    expect(retryIndex([reply(1), reply(2), note, failed])).toBe(-1);
+    // A typed message that is loaded still decides, older history or not.
+    expect(retryIndex([user(1), reply(2), user(3)], true)).toBe(-1);
+    expect(retryIndex([reply(1), user(2), reply(3)], true)).toBe(2);
+    // Nothing stored to put it on.
+    expect(retryIndex([{ role: 'assistant', text: 'typing' }], true)).toBe(-1);
+    expect(retryIndex([], true)).toBe(-1);
+  });
 });
 
 describe('retryAsContinue', () => {
@@ -87,6 +104,9 @@ describe('retryAsContinue', () => {
     expect(retryAsContinue([user(1), failed(2)])).toBe(true);
     // Past an earlier retry's note, which nobody typed.
     expect(retryAsContinue([user(1), step(2), retryNote(3), failed(4)])).toBe(true);
+    // With the typed message in history not loaded.
+    expect(retryAsContinue([step(2), retryNote(3), failed(4)], true)).toBe(true);
+    expect(retryAsContinue([step(2), failed(3)], false)).toBe(false);
   });
 
   it('is not anything such a server would refuse as a continue', () => {

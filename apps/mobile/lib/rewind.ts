@@ -46,10 +46,15 @@ export function canRewind(msg: Message): boolean {
  * Which message carries Retry: the newest reply, when it answers the newest
  * message someone typed — the only one the server retries. -1 when there is
  * none (nothing answered yet, or the newest thing is a message still waiting).
+ *
+ * `olderUnloaded`: the thread has history older than `msgs` still on the
+ * server. A long run can push the typed message out of the loaded page; it
+ * is then older than everything loaded, so the newest reply answers it. The
+ * server finds the message itself (`retryPoint`), so nothing here needs it.
  */
-export function retryIndex(msgs: Message[]): number {
+export function retryIndex(msgs: Message[], olderUnloaded = false): number {
   const typed = newestTypedIndex(msgs);
-  if (typed < 0) return -1;
+  if (typed < 0 && !olderUnloaded) return -1;
   for (let i = msgs.length - 1; i > typed; i--) {
     const m = msgs[i];
     if (m.role === 'assistant' && isStored(m)) return i;
@@ -73,8 +78,8 @@ function newestTypedIndex(msgs: Message[]): number {
  * refusing it anywhere else — so this sends it exactly where such a server
  * takes it.
  */
-export function retryAsContinue(msgs: Message[]): boolean {
-  const at = retryIndex(msgs);
+export function retryAsContinue(msgs: Message[], olderUnloaded = false): boolean {
+  const at = retryIndex(msgs, olderUnloaded);
   if (at < 0 || at !== msgs.length - 1) return false;
   const m = msgs[at];
   return m.error === true && !isContextFailure(m);
