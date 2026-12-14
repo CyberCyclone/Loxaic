@@ -72,6 +72,8 @@ describe("thinkingFromTemplate", () => {
       // other, and the error message's own words ("Supported types are…") are
       // not efforts. `xhigh` is offered as its own level, not folded into
       // High: the old parse sent High's "high" where the top was asked.
+      // High and Xhigh render the same here (the template rewrites 'high' to
+      // 'xhigh'): the parse cannot see an alias, so both stay offered.
       wire: { None: "none", Low: "low", Medium: "medium", High: "high", Xhigh: "xhigh" },
       labels: { Low: "low", Medium: "medium", High: "high", Xhigh: "xhigh" },
     });

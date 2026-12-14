@@ -110,6 +110,13 @@ export function thinkingFromTemplate(template: string | null | undefined): Model
  * llama.cpp's own word — the kwarg `thinkingFields` sends with every llama
  * None (whether or not `takesToggle` says the template reads it) renders off
  * however the build is told.
+ *
+ * The words are a scan of the template's literals, so an alias is not seen:
+ * a template that rewrites one word to another before validating (Qwen3.8's
+ * `== 'high'` → `set … = 'xhigh'`) offers both as steps that do the same
+ * thing. Telling an alias from a step means interpreting Jinja control flow,
+ * which a template can express in many shapes; a wrong guess would drop a
+ * level the template does validate, where a duplicate row is only redundant.
  */
 function fromEffortWords(dialect: ModelThinking["dialect"], words: string[], canTurnOff: boolean): ModelThinking {
   const has = (w: string) => words.includes(w);
