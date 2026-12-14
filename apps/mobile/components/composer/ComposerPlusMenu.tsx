@@ -24,7 +24,7 @@ import { RunLimitRows } from './RunLimitRows';
 import type { RunLimitSwitches } from '@/hooks/useRunLimits';
 import { plusMenuPage, type PlusMenuPage } from '@/lib/plusMenuPage';
 import { levelChangeRereads, NO_THINKING_REASON, selectedThinkingOption, thinkingOptions } from '@/lib/thinking';
-import { SHEET_EXIT_MS } from '@/lib/sheetExit';
+import { closeThenOpen, SHEET_EXIT_MS } from '@/lib/sheetExit';
 
 /** The thinking level, for the selected model. */
 export interface ComposerThinking {
@@ -90,13 +90,15 @@ export function ComposerPlusMenu({
   const [page, setPage] = useState<PlusMenuPage>('main');
   const shown = plusMenuPage(page, { thinking: Boolean(thinking?.capability), mcp: mcp !== null });
   const { height } = useWindowDimensions();
-  // Handed into the sheet for its MCP page's "manage" link: gluestack mounts
-  // the sheet above AppShell, where useShell() would throw.
-  const shell = useShell();
+  const appShell = useShell();
 
   const close = () => {
     setOpen(false);
   };
+  // Handed into the sheet for its MCP page's "manage" link: gluestack mounts
+  // the sheet above AppShell, where useShell() would throw. The link closes
+  // the sheet, and Settings opens once it has gone.
+  const shell = { ...appShell, openSettings: closeThenOpen(close, appShell.openSettings) };
 
   return (
     <>
@@ -250,7 +252,7 @@ export function ComposerPlusMenu({
                   long server list would otherwise push the footer off screen. */}
               <ScrollView style={{ maxHeight: height * 0.6 }}>
                 <ShellBridge value={shell}>
-                  <McpServerList mcp={mcp} onNavigate={close} />
+                  <McpServerList mcp={mcp} />
                 </ShellBridge>
               </ScrollView>
             </Box>
