@@ -69,6 +69,7 @@ WebdriverIO end-to-end suites for web, Electron, iOS and Android, plus the mocks
 - Fake router / mock: chat events log `cache_n`, and `slot-save`/`slot-restore` name the conversation in `file`; "fill the context" 80%, "overflow the context" 90% of the loaded window; "take your time N" holds a reply N ms per word on the fake router, N ms before replying on the mock (8 s without N); `LOXAIC_FAKE_LOAD_MS` slows loads; "overflow the provider" refuses llama.cpp- or OpenAI-style; "give a different answer" numbers replies; "thinking level" echoes the received fields (mock provider records `thinkingFields`); "think it over" replies with thinking alone unless thinking is off, and "whatever you are told" even then (`ANSWER_THINKING_CHARS` in `standup.ts` is what ends such a reply).
 - HTTP MCP mock (`mock-mcp-http-server.ts`) is added by a spec as slug `httpmock`; "http mcp who am i" calls `get_me`; it refuses every bearer but `MOCK_MCP_HTTP_TOKEN`.
 - Mock HF: `POST /__e2e/unreachable?repo=…&on=1` makes a repo's file list answer 503. Show both machines by rewriting the `LOXAIC_FAKE_HARDWARE` file and pressing Restart.
+- The mock reads a retry's note (a whole message from "The previous reply was interrupted" to "continue the task from where it left off") as no prompt: the turn's scenario carries on, as after a progress note. A compaction's nudge, or a typed message with those words, is still a prompt.
 - Never special-case a fixed text (e.g. `PLAN_REJECTED_MESSAGE`) in a mock; react to its words, so the wording is what the test checks.
 
 ## Android traps

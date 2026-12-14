@@ -190,6 +190,7 @@ export default function ChatScreen() {
   const rewind = useRewindRetry({
     conversationId: activeId && isServerConvId(activeId) ? activeId : null,
     messages: activeConv?.msgs,
+    olderUnloaded: history?.hasOlder ?? false,
     enabled: readOnlyReason === null,
     retry: () => {
       bumpRecentModel(selectedModel);
