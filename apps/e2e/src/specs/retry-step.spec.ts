@@ -26,7 +26,6 @@ import {
   patchSandboxSettings,
   relaunchApp,
   resetSandboxSettings,
-  selectThread,
   sendMessage,
   signIn,
   startNewThread,
@@ -50,13 +49,36 @@ interface Row {
   content: { kind: string; text?: string; call_id?: string }[];
 }
 
-async function rowsOf(creds: Credentials, conversationId: string): Promise<Row[]> {
+interface Page {
+  messages: Row[];
+  hasMore: boolean;
+  before: string | null;
+}
+
+async function pageOf(creds: Credentials, conversationId: string, before?: string | null): Promise<Page> {
   const token = await apiToken(creds);
-  const res = await fetch(`${BASE_URL}/v1/conversations/${conversationId}/messages`, {
+  const query = before ? `?before=${encodeURIComponent(before)}` : '';
+  const res = await fetch(`${BASE_URL}/v1/conversations/${conversationId}/messages${query}`, {
     headers: { authorization: `Bearer ${token}` },
   });
   if (!res.ok) throw new Error(`[e2e] messages failed (${String(res.status)})`);
-  return ((await res.json()) as { messages: Row[] }).messages;
+  return (await res.json()) as Page;
+}
+
+/** The newest page of the thread: what the app opens on. */
+async function rowsOf(creds: Credentials, conversationId: string): Promise<Row[]> {
+  return (await pageOf(creds, conversationId)).messages;
+}
+
+/** Every row of the thread, oldest first. */
+async function allRowsOf(creds: Credentials, conversationId: string): Promise<Row[]> {
+  let page = await pageOf(creds, conversationId);
+  let rows = page.messages;
+  while (page.hasMore && page.before) {
+    page = await pageOf(creds, conversationId, page.before);
+    rows = [...page.messages, ...rows];
+  }
+  return rows;
 }
 
 const textOf = (row: Row) => row.content.filter((b) => b.kind === 'text').map((b) => b.text ?? '').join('\n');
@@ -264,12 +286,18 @@ describe('Retry keeps the steps a run finished', () => {
       // The premise: more than a page after the note.
       expect(rows.length - note - 1).toBeGreaterThan(200);
 
-      await browser.refresh();
-      await goToSurface('agent');
-      await selectThread(conversationId, 'agent');
+      // The newest page leaves the typed message out; the whole thread has it.
+      expect(rows.some((r) => r.authorType === 'user' && r.authorUserId !== null)).toBe(false);
+      const typedRow = (await allRowsOf(alice, conversationId)).find((r) => r.authorType === 'user' && r.authorUserId !== null);
+      expect(typedRow).toBeDefined();
+
+      await relaunchApp();
+      await waitForComposerReady(30_000);
       await waitForTextIn('chat.messageList', LONG_HISTORY_DONE, 30_000);
       await waitForVisible('chat.history.loadOlder', 30_000);
-      expect(await listContains(LONG_HISTORY_PROMPT)).toBe(false);
+      // The typed message is not loaded: its own control is nowhere. (By its
+      // id, not its text: the thread list names the conversation after it.)
+      expect(await isVisible(`chat.message.rewind.${typedRow?.id ?? ''}`)).toBe(false);
       await waitForVisible('chat.message.retry', 15_000);
       await shot('retry-step-typed-message-not-loaded');
 
@@ -291,12 +319,3 @@ describe('Retry keeps the steps a run finished', () => {
     }
   });
 });
-
-/** Whether the message list's own text contains `text`: the thread list
- * names a conversation after its first message. */
-async function listContains(text: string): Promise<boolean> {
-  return browser.execute((t: string) => {
-    const list = document.querySelector('[data-testid="chat.messageList"]');
-    return !!list && (list as HTMLElement).innerText.includes(t);
-  }, text);
-}

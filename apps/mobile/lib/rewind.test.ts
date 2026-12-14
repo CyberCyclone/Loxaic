@@ -88,6 +88,19 @@ describe('canRewind and retryIndex', () => {
     expect(retryIndex([{ role: 'assistant', text: 'typing' }], true)).toBe(-1);
     expect(retryIndex([], true)).toBe(-1);
   });
+
+  it('offers no retry of a context failure when the typed message is not loaded', () => {
+    // The server refuses it (steps finished), and "Edit message" needs the
+    // message: a Retry there could only fail.
+    for (const errorCode of ['context_cannot_fit', 'context_overflow'] as const) {
+      const failed: Message = { ...reply(3), error: true, errorCode };
+      expect(retryIndex([reply(1), reply(2), failed], true)).toBe(-1);
+      // Loaded, it keeps its place, where "Edit message" goes beside it.
+      expect(retryIndex([user(1), reply(2), failed], true)).toBe(2);
+    }
+    // Any other failure is still retried.
+    expect(retryIndex([reply(1), reply(2), { ...reply(3), error: true, errorCode: 'local_model_no_room' }], true)).toBe(2);
+  });
 });
 
 describe('retryAsContinue', () => {

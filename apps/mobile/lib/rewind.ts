@@ -51,13 +51,16 @@ export function canRewind(msg: Message): boolean {
  * server. A long run can push the typed message out of the loaded page; it
  * is then older than everything loaded, so the newest reply answers it. The
  * server finds the message itself (`retryPoint`), so nothing here needs it.
+ * A context failure gets no Retry then: that many rows mean steps finished,
+ * and the server refuses to retry those (`RETRY_CANNOT_FIT`), while "Edit
+ * message" needs the unloaded message.
  */
 export function retryIndex(msgs: Message[], olderUnloaded = false): number {
   const typed = newestTypedIndex(msgs);
   if (typed < 0 && !olderUnloaded) return -1;
   for (let i = msgs.length - 1; i > typed; i--) {
     const m = msgs[i];
-    if (m.role === 'assistant' && isStored(m)) return i;
+    if (m.role === 'assistant' && isStored(m)) return typed < 0 && isContextFailure(m) ? -1 : i;
   }
   return -1;
 }
