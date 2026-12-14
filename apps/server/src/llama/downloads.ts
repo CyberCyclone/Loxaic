@@ -523,6 +523,19 @@ function startHead(row: LocalModelRow): void {
  * architecture would fail every load of the model it was added to. */
 export const DRAFTER_ARCH: Readonly<Record<string, string>> = { gemma4: "gemma4-assistant" };
 
+/** Bumped whenever the template parsing changes what `thinking` holds. Rows
+ * stamped with an older version are stale: the boot backfill re-reads them
+ * rather than leaving a control the current parse would have written
+ * differently. */
+export const THINKING_PARSE_VERSION = 2;
+
+/** A stored thinking control older than the current parse: the boot backfill
+ * re-reads the file and rewrites it. A row with no version at all predates
+ * the field, so it counts as stale too. */
+export function staleThinking(meta: LocalModelMeta): boolean {
+  return (meta.thinkingVersion ?? 0) < THINKING_PARSE_VERSION;
+}
+
 /** A head drafts for a model of its own architecture, or is that model's
  * known drafter (`DRAFTER_ARCH`). */
 export function headFitsModel(headArch: string | null, modelArch: string): boolean {
@@ -722,6 +735,7 @@ async function describeFile(row: LocalModelRow): Promise<LocalModelMeta | null> 
       expertCount: facts.expertCount,
       shape: facts.shape,
       thinking: thinkingFromTemplate(facts.chatTemplate),
+      thinkingVersion: THINKING_PARSE_VERSION,
       mtp: await modelHead(facts, rest.map((f) => modelFilePath(row.repo, row.revision, f.path))),
       lookupTable: await findLookupTable(row),
     };
@@ -785,7 +799,7 @@ export async function backfillHeaderFacts(rows: LocalModelRow[]): Promise<number
   let filled = 0;
   for (const row of rows) {
     const meta = rowMeta(row);
-    if (row.status !== "ready" || (meta.shape !== undefined && meta.thinking !== undefined && meta.mtp !== undefined && meta.lookupTable !== undefined)) continue;
+    if (row.status !== "ready" || (!staleThinking(meta) && meta.shape !== undefined && meta.thinking !== undefined && meta.mtp !== undefined && meta.lookupTable !== undefined)) continue;
     const facts = await describeFile(row);
     if (!facts) {
       // A header that cannot be read is an answer too. Storing nothing, as this
@@ -794,6 +808,13 @@ export async function backfillHeaderFacts(rows: LocalModelRow[]): Promise<number
       await updateLocalModelRow(row.id, {
         meta: { ...meta, shape: meta.shape ?? null, thinking: meta.thinking ?? null, mtp: meta.mtp ?? null, lookupTable: meta.lookupTable ?? null },
       }).catch(() => undefined);
+      // The version is stamped only when there was no stored thinking to
+      // correct: a stale control on a file that cannot be read (a models disk
+      // not mounted yet) stays stale, so a later boot retries instead of
+      // keeping the old parse's words for good.
+      if (staleThinking(meta) && meta.thinking === null) {
+        await updateLocalModelRow(row.id, { meta: { ...meta, thinkingVersion: THINKING_PARSE_VERSION } }).catch(() => undefined);
+      }
       continue;
     }
     const updated = await updateLocalModelRow(row.id, { meta: { ...meta, ...facts } }).catch(() => null);

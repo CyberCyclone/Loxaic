@@ -169,7 +169,7 @@ describe("the thinking level on an added provider", () => {
     "{%- if enable_thinking is undefined or enable_thinking is true %}" +
     "{%- if reasoning_effort not in ('xhigh', 'high', 'medium', 'low') %}{{ raise_exception('no') }}{%- endif %}{%- endif %}";
 
-  async function send(model: string, level: "None" | "Low" | "Medium" | "High") {
+  async function send(model: string, level: "None" | "Low" | "Medium" | "High" | "Xhigh") {
     const { thinkingFields } = await import("../thinking.ts");
     const info = await getModelInfo(model);
     for await (const _ of streamCompletion(model, [{ role: "user", content: "hi" }], { thinking: thinkingFields(info?.thinking, level) })) {
@@ -182,10 +182,37 @@ describe("the thinking level on an added provider", () => {
     try {
       const row = await makeProvider({ baseUrl: llama.apiBase });
       const ref = `${row.slug}::mock-remote-model`;
-      expect((await getModelInfo(ref))?.thinking?.levels).toEqual(["None", "Low", "Medium", "High"]);
+      // The template validates xhigh too, so the ladder now carries it.
+      expect((await getModelInfo(ref))?.thinking?.levels).toEqual(["None", "Low", "Medium", "High", "Xhigh"]);
       await send(ref, "High");
+      await send(ref, "Xhigh");
       await send(ref, "None");
-      expect(llama.completions.map((r) => r.body.reasoning_effort)).toEqual(["high", "none"]);
+      expect(llama.completions.map((r) => r.body.reasoning_effort)).toEqual(["high", "xhigh", "none"]);
+    } finally {
+      await llama.stop();
+    }
+  });
+
+  it("sends a Qwen4 template's own words, off included", async () => {
+    // Qwen4's validation: 'xhigh', 'high', 'low' and 'off', nothing else.
+    const qwen4 =
+      "{%- if reasoning_effort is not none and reasoning_effort not in ('xhigh', 'high', 'low', 'off') %}" +
+      "{{ raise_exception('no') }}{%- endif %}" +
+      "{%- if enable_thinking is not none and not enable_thinking %}{%- set reasoning_effort = 'off' %}{%- endif %}";
+    const llama = await startMockOpenAi({ apiKey: API_KEY, nCtx: 8192, chatTemplate: qwen4 });
+    try {
+      const row = await makeProvider({ baseUrl: llama.apiBase });
+      const ref = `${row.slug}::mock-remote-model`;
+      const info = await getModelInfo(ref);
+      expect(info?.thinking?.levels).toEqual(["None", "Low", "High", "Xhigh"]);
+      // The wire words are the template's: "xhigh", not the ladder's "high".
+      expect(info?.thinking?.wire).toEqual({ None: "off", Low: "low", High: "high", Xhigh: "xhigh" });
+      await send(ref, "Xhigh");
+      await send(ref, "Medium");
+      await send(ref, "None");
+      expect(llama.completions.map((r) => r.body.reasoning_effort)).toEqual(["xhigh", "low", "off"]);
+      // And off carries the toggle kwarg, for a build that predates the word.
+      expect(llama.completions.at(-1)?.body.chat_template_kwargs).toEqual({ enable_thinking: false });
     } finally {
       await llama.stop();
     }

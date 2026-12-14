@@ -2887,7 +2887,7 @@ export interface UserPrefs {
   planAcceptMode?: "manual" | "auto" | null;
   /** The thinking level a chat with none of its own starts at. Null until
    * chosen (then Medium); absent from an older server. */
-  defaultThinkingLevel?: "None" | "Low" | "Medium" | "High" | null;
+  defaultThinkingLevel?: ThinkingLevel | null;
 }
 
 // ── Skills ────────────────────────────────────────────────
@@ -3174,7 +3174,7 @@ export type {
   PermissionCheckRecommendation,
   ToolPermission,
 } from "@loxaic/types";
-import { DEVICE_CAP_LOCATION, deviceLocalTime, type DeviceAnswer } from "@loxaic/types";
+import { DEVICE_CAP_LOCATION, deviceLocalTime, type DeviceAnswer, type ThinkingLevel } from "@loxaic/types";
 import type { DesktopView, DeviceView, FavouriteQuestion, MySkills, PaletteSkill, PromptCacheView, RunReview, RunReviewDetail, ServerMessage, SkillInput, SubAgentLive, UserSkill } from "@loxaic/types";
 export {
   commandQuery, parseCommand, isValidSkillName, SKILL_NAME_MAX,

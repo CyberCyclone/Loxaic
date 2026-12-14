@@ -95,16 +95,23 @@ export function DefaultsPage() {
                   composer&apos;s + menu.
                 </Text>
                 <HStack space="xs" className="flex-wrap">
-                  {THINKING_LEVELS.map((level: ThinkingLevel) => (
-                    <Choice
-                      key={level}
-                      testID={`defaults.thinking.${level}`}
-                      label={level}
-                      selected={defaults.defaultThinkingLevel === level}
-                      disabled={!reachable}
-                      onPress={() => { void save({ defaultThinkingLevel: level }); }}
-                    />
-                  ))}
+                  {/* Off is not offered as a default: a default of None would
+                      switch thinking off on every model that takes a level; Off
+                      belongs to a chat's own + menu, where the model's own words
+                      label it. A stored None (from before this filter) still shows,
+                      so the setting is visible and can be moved off it. */}
+                  {THINKING_LEVELS
+                    .filter((level) => level !== 'None' || defaults.defaultThinkingLevel === 'None')
+                    .map((level: ThinkingLevel) => (
+                      <Choice
+                        key={level}
+                        testID={`defaults.thinking.${level}`}
+                        label={level === 'None' ? 'Off' : level}
+                        selected={defaults.defaultThinkingLevel === level}
+                        disabled={!reachable}
+                        onPress={() => { void save({ defaultThinkingLevel: level }); }}
+                      />
+                    ))}
                 </HStack>
               </VStack>
             </>
