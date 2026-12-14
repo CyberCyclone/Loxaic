@@ -37,9 +37,10 @@ export const DEFAULT_THINKING_LEVEL: ThinkingLevel = "Medium";
  *   everywhere.
  * - `labels`: the model's own word for each level, what the picker shows.
  *   Absent on an older server's listing; the level's canonical name stands in.
- * - `takesToggle`: the template also reads `enable_thinking`, so off can be
- *   sent through the kwarg a llama.cpp build that predates the word "off"
- *   reads. Absent where unknown.
+ * - `takesToggle`: the template also reads `enable_thinking`. Descriptive of
+ *   the model, not read when a request is built: `thinkingFields` sends the
+ *   kwarg with every llama `None` whether or not the template reads it, so a
+ *   build that predates the word "off" still renders off.
  */
 export interface ModelThinking {
   levels: ThinkingLevel[];
@@ -60,6 +61,12 @@ export function isThinkingLevel(v: unknown): v is ThinkingLevel {
  * otherwise the nearest level it does offer — the cheaper of two equally near,
  * since thinking more than asked costs time and thinking less only costs
  * depth. A toggle model hears only "off" (`None`) or "on" (`Medium`).
+ *
+ * `None` is clamped to only when it was asked for: a wanted level other than
+ * None never lands on None, however near it sits, because that would quietly
+ * switch thinking off (Minimal is equidistant from None and Low). The clamp
+ * happens where the level is clamped (`thinkingFields`), not where it is
+ * chosen, so the picker still shows what was picked.
  */
 export function effectiveThinkingLevel(thinking: ModelThinking, wanted: ThinkingLevel): ThinkingLevel {
   if (thinking.toggle) return wanted === "None" && thinking.levels.includes("None") ? "None" : "Medium";
@@ -68,6 +75,7 @@ export function effectiveThinkingLevel(thinking: ModelThinking, wanted: Thinking
   let best: ThinkingLevel | null = null;
   let bestDistance = Infinity;
   for (const level of thinking.levels) {
+    if (level === "None" && wanted !== "None") continue;
     const distance = Math.abs(THINKING_LEVELS.indexOf(level) - target);
     // `<` keeps the first, i.e. the lower, of two at the same distance.
     if (distance < bestDistance) {

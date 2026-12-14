@@ -530,6 +530,39 @@ describe("downloads", () => {
     expect(Object.keys(after.meta as object)).toContain("shape");
   });
 
+  it("keeps a stale thinking control on a file that cannot be read, and retries later", async () => {
+    const id = `${qwen4Repo}:Q4_K_M`;
+    const read = async () => {
+      invalidateLocalModelCache();
+      const r = await getLocalModelRow(id);
+      if (!r) throw new Error("row missing");
+      return r;
+    };
+    // The earlier test already downloaded this model; re-read its row. The
+    // boot backfill (startDownloadQueue) has settled by now: it read the real
+    // file and stored the current control, which this test then makes stale.
+    const done = await read();
+    // As a row the old parse stored: Off/Low/High, "high" where the top effort
+    // was asked, and no version key. The file is gone from under the row, so
+    // the read fails: the version must not be stamped over a control still to
+    // correct, or the old words would be kept for good.
+    const { thinkingVersion: _noVersion, ...rest } = done.meta as Record<string, unknown>;
+    const stale = {
+      ...rest,
+      thinking: { levels: ["None", "Low", "High"], toggle: false, dialect: "llama", wire: { None: "none", Low: "low", High: "high" } },
+    };
+    await db.update(localModels).set({ meta: stale }).where(eq(localModels.id, id));
+    const row = await read();
+    const broken = { ...row, files: [{ path: "no-such-file.gguf", size: 1, sha256: null }] };
+    expect(await backfillHeaderFacts([broken])).toBe(0);
+    // The control was left as it was: not corrected (the file could not be
+    // read) and not stamped (there was still a control to correct), so the
+    // next boot with a readable disk re-reads it.
+    const after = await read();
+    expect(staleThinking(after.meta as LocalModelMeta)).toBe(true);
+    expect((after.meta as Record<string, unknown>).thinkingVersion).toBeUndefined();
+  });
+
   it("refuses the same model twice", async () => {
     await expect(queueDownload({ repo, quant: "Q4_K_M" }, userId)).rejects.toMatchObject({ status: 409 });
   });

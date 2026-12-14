@@ -1784,10 +1784,12 @@ export async function chooseThinkingLevel(level: "None" | "Minimal" | "Low" | "M
   // has no Medium, and waiting for one that never comes times out.
   await openThinkingFromPlusMenu(anchor);
   await tap(`composer.thinking.level.${level}`);
-  // The menu closes with the pick. waitForAbsent re-queries, so a menu that
-  // is mid-close cannot be mistaken for one still open (waitForGone holds the
-  // first reference it found).
-  await waitForAbsent('composer.plus.menu');
+  // The menu closes with the pick. `composer.plus.menu` exists only in the web
+  // variant; native closes an ActionSheet, which has no element to wait on, so
+  // both variants wait on the submenu, present in each, going away.
+  // waitForAbsent re-queries, so a sheet that is mid-close cannot be mistaken
+  // for one still open (waitForGone holds the first reference it found).
+  await waitForAbsent('composer.thinking.submenu');
 }
 
 /** What the `+` menu's Thinking row says is in force ("High", "Off", "On"). */

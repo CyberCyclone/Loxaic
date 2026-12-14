@@ -258,4 +258,16 @@ describe("effectiveThinkingLevel", () => {
     expect(effectiveThinkingLevel(toggle, "None")).toBe("None");
     expect(effectiveThinkingLevel(toggle, "High")).toBe("Medium");
   });
+
+  it("never clamps a wanted level other than None down to None", () => {
+    // Minimal sits equidistant from None and Low; the first-of-two rule would
+    // otherwise pick None, quietly switching thinking off on a model that was
+    // asked to think at all. None is only ever the clamp's answer when None
+    // itself was asked for.
+    expect(effectiveThinkingLevel(some, "Minimal")).toBe("Low");
+    const spread: ModelThinking = { levels: ["None", "Low", "Medium", "High"], toggle: false, dialect: "openai", wire: {} };
+    expect(effectiveThinkingLevel(spread, "Minimal")).toBe("Low");
+    // A model with no step below None still answers None with None.
+    expect(effectiveThinkingLevel(some, "None")).toBe("None");
+  });
 });

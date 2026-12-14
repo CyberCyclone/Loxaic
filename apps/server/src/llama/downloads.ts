@@ -806,8 +806,15 @@ export async function backfillHeaderFacts(rows: LocalModelRow[]): Promise<number
       // once did, re-parsed an unreadable (or hostile) file on every boot for
       // ever, on the event loop, before the API was serving.
       await updateLocalModelRow(row.id, {
-        meta: { ...meta, shape: meta.shape ?? null, thinking: meta.thinking ?? null, thinkingVersion: THINKING_PARSE_VERSION, mtp: meta.mtp ?? null, lookupTable: meta.lookupTable ?? null },
+        meta: { ...meta, shape: meta.shape ?? null, thinking: meta.thinking ?? null, mtp: meta.mtp ?? null, lookupTable: meta.lookupTable ?? null },
       }).catch(() => undefined);
+      // The version is stamped only when there was no stored thinking to
+      // correct: a stale control on a file that cannot be read (a models disk
+      // not mounted yet) stays stale, so a later boot retries instead of
+      // keeping the old parse's words for good.
+      if (staleThinking(meta) && meta.thinking === null) {
+        await updateLocalModelRow(row.id, { meta: { ...meta, thinkingVersion: THINKING_PARSE_VERSION } }).catch(() => undefined);
+      }
       continue;
     }
     const updated = await updateLocalModelRow(row.id, { meta: { ...meta, ...facts } }).catch(() => null);

@@ -107,8 +107,9 @@ export function thinkingFromTemplate(template: string | null | undefined): Model
  * validates its efforts refuses anything else), and `minimal`/`xhigh`/`max`
  * are steps of their own, never folded into a neighbour. A template that
  * names no off word but reads `enable_thinking` still offers None, on
- * llama.cpp's own word — the kwarg `thinkingFields` sends with it renders
- * off however the build is told.
+ * llama.cpp's own word — the kwarg `thinkingFields` sends with every llama
+ * None (whether or not `takesToggle` says the template reads it) renders off
+ * however the build is told.
  */
 function fromEffortWords(dialect: ModelThinking["dialect"], words: string[], canTurnOff: boolean): ModelThinking {
   const has = (w: string) => words.includes(w);

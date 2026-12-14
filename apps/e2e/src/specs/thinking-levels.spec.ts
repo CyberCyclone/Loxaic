@@ -15,8 +15,8 @@
  * provider's models take none.
  */
 import { browser } from '@wdio/globals';
-import { provisionAdmin, provisionUser, uniqueCreds } from '../helpers/auth.ts';
-import { mockHf, mockProviderApiBase } from '../../scripts/standup.ts';
+import { apiToken, provisionAdmin, provisionUser, uniqueCreds } from '../helpers/auth.ts';
+import { BASE_URL, mockHf, mockProviderApiBase } from '../../scripts/standup.ts';
 import { VALID_KEY } from '../../scripts/mock-provider.ts';
 import { shot } from '../helpers/screenshot.ts';
 import { byTestId, isVisible, platform, tap, waitForAbsent, waitForSelected, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
@@ -148,6 +148,25 @@ describe('the thinking level in the + menu', () => {
     } finally {
       await goToSurface('chat');
     }
+  });
+
+  it("shows a stored Off default, which the page no longer offers, and moves off it", async () => {
+    // The page stopped offering None as a default (it would switch thinking off
+    // everywhere), but a value stored before that still applies — and must stay
+    // visible and changeable, not a setting with no row.
+    const token = await apiToken(creds);
+    const saved = await fetch(`${BASE_URL}/v1/prefs`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ defaultThinkingLevel: 'None' }),
+    });
+    expect(saved.ok).toBe(true);
+    await openDefaults();
+    await waitForSelected('defaults.thinking.None');
+    await tap('defaults.thinking.Low');
+    await waitForSelected('defaults.thinking.Low');
+    expect((await getPrefsFor(creds)).defaultThinkingLevel).toBe('Low');
+    await closeSettingsPanel();
   });
 
   it("applies the account's default, set in Settings, to an open screen without a reload", async () => {

@@ -133,6 +133,14 @@ export function sanitizeThinking(raw: unknown): ModelThinking | null {
     const into = table === t.wire ? wire : labels;
     for (const [level, word] of Object.entries(table as Record<string, unknown>)) {
       if (!isThinkingLevel(level) || typeof word !== "string") continue;
+      // A label only for a level the device offers, and never for None: the
+      // picker shows None as "Off" whatever a device calls it, and a label on
+      // a level not in `levels` names a row that cannot be picked. Other
+      // users read these strings, so a shared device cannot relabel a row
+      // into another effort than the level it sits on (e.g. "xhigh" on Off).
+      // Wire words are not held to that: the host builds request fields from
+      // them, and an offered level's word must survive even where a label may not.
+      if (table === t.labels && (level === "None" || !levels.includes(level))) continue;
       if (word.length === 0 || word.length > MAX_WIRE_LENGTH || !/^[A-Za-z0-9_.-]+$/.test(word)) continue;
       into[level] = word;
     }

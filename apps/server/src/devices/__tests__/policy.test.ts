@@ -163,6 +163,20 @@ describe("sanitizeThinking", () => {
     expect(plain).toEqual({ levels: ["Low"], toggle: false, dialect: "openai", wire: { Low: "low" } });
     expect(plain?.labels).toBeUndefined();
   });
+
+  it("keeps a label only for a level the device offers, never for None", () => {
+    // A shared device's labels are read by its other users: labelling the Off
+    // row "xhigh" (or a level the device does not even offer) would show a
+    // row that is not what it is. The host's own parse never labels None.
+    const t = sanitizeThinking({
+      levels: ["None", "Low", "High"],
+      toggle: false,
+      dialect: "llama",
+      wire: { None: "off", Low: "low", High: "high" },
+      labels: { None: "xhigh", Low: "low", High: "high", Medium: "medium" },
+    });
+    expect(t?.labels).toEqual({ Low: "low", High: "high" });
+  });
 });
 
 describe("cleanLabel", () => {
