@@ -1,4 +1,4 @@
-import { type ReactNode } from 'react';
+import { type ReactNode, useMemo } from 'react';
 import { Platform, ScrollView, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { X, type LucideIcon } from 'lucide-react-native';
@@ -9,12 +9,14 @@ import {
   ActionsheetDragIndicator,
   ActionsheetDragIndicatorWrapper,
 } from '@/components/ui/actionsheet';
+import { ShellBridge, useShell } from '@/components/shell/AppShell';
 import { Box } from '@/components/ui/box';
 import { HStack } from '@/components/ui/hstack';
 import { Icon } from '@/components/ui/icon';
 import { Pressable } from '@/components/ui/pressable';
 import { Text } from '@/components/ui/text';
 import { VStack } from '@/components/ui/vstack';
+import { closeThenOpen } from '@/lib/sheetExit';
 import { TRUNCATE_TEXT } from '@/lib/truncate';
 import { useKeyboardHeight } from '@/hooks/useKeyboardHeight';
 
@@ -70,6 +72,11 @@ const noop = () => undefined;
  *   placed by a transform), leaving a text box under the keyboard on Android.
  * - **Selectable text** — the base style's `web:select-none` suits a menu, not
  *   a document someone may want to quote back.
+ * - **The shell is handed in.** gluestack's overlay mounts the sheet at its
+ *   root, above `AppShell`, where `useShell()` in anything inside (a tool
+ *   card in a sub-agent's transcript) would throw and blank the whole app.
+ *   Its Settings links close the sheet first and open Settings once the sheet
+ *   has gone: no overlay goes over a sheet.
  */
 export function ReviewSheet({
   open,
@@ -91,6 +98,11 @@ export function ReviewSheet({
   // the top inset with a sliver of backdrop left to show it is a sheet.
   const sheetHeight = Math.round(Math.min(windowHeight * 0.92, windowHeight - insets.top - insets.bottom - 16));
   const keyboardHeight = useKeyboardHeight();
+  const appShell = useShell();
+  const shell = useMemo(
+    () => (onClose ? { ...appShell, openSettings: closeThenOpen(onClose, appShell.openSettings) } : appShell),
+    [appShell, onClose],
+  );
 
   return (
     <Actionsheet
@@ -101,6 +113,7 @@ export function ReviewSheet({
     >
       <ActionsheetBackdrop />
       <ActionsheetContent testID={`${testIDBase}.panel`} className="max-h-full px-0 pt-0 web:select-text">
+        <ShellBridge value={shell}>
         <View
           style={{
             ...(fit ? { maxHeight: sheetHeight } : { height: sheetHeight }),
@@ -166,6 +179,7 @@ export function ReviewSheet({
 
           {footer ? <Box className="border-t border-border px-4 pb-4 pt-3">{footer}</Box> : null}
         </View>
+        </ShellBridge>
       </ActionsheetContent>
     </Actionsheet>
   );

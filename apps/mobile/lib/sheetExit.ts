@@ -6,3 +6,18 @@
  * never stack modals).
  */
 export const SHEET_EXIT_MS = 300;
+
+/**
+ * A link from inside a sheet to another overlay (Settings): the sheet closes
+ * now, and the other opens once it has gone, rather than over it.
+ */
+export function closeThenOpen<A extends unknown[]>(
+  close: () => void,
+  open: (...args: A) => void,
+  delayMs: number = SHEET_EXIT_MS,
+): (...args: A) => void {
+  return (...args) => {
+    close();
+    setTimeout(() => { open(...args); }, delayMs);
+  };
+}
