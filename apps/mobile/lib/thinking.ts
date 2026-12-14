@@ -14,16 +14,18 @@ export interface ThinkingOption {
 /** Said in place of a level list, for a model that takes none. */
 export const NO_THINKING_REASON = "This model doesn't take a thinking level";
 
-/** The choices a model offers: Off / On for a toggle, otherwise its levels,
- * with `None` read as "Off". */
+/** The choices a model offers, in the model's own words: a template that
+ * names its efforts ("off", "xhigh") shows those; the level's canonical name
+ * stands in for a model whose listing carries no labels. A toggle is Off/On. */
 export function thinkingOptions(thinking: ModelThinking): ThinkingOption[] {
+  const label = (level: ThinkingLevel, fallback: string): string => thinking.labels?.[level] ?? fallback;
   if (thinking.toggle) {
     return [
-      ...(thinking.levels.includes('None') ? [{ level: 'None' as const, label: 'Off' }] : []),
-      { level: 'Medium', label: 'On' },
+      ...(thinking.levels.includes('None') ? [{ level: 'None' as const, label: label('None', 'Off') }] : []),
+      { level: 'Medium', label: label('Medium', 'On') },
     ];
   }
-  return thinking.levels.map((level) => ({ level, label: level === 'None' ? 'Off' : level }));
+  return thinking.levels.map((level) => ({ level, label: label(level, level === 'None' ? 'Off' : level) }));
 }
 
 /** The option that is really in force: the conversation's level, clamped to

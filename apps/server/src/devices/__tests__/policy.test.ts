@@ -140,6 +140,29 @@ describe("sanitizeThinking", () => {
     });
     expect(t).toEqual({ levels: ["Low", "High"], toggle: false, dialect: "openai", wire: { Low: "low", Medium: "medium" } });
   });
+
+  it("keeps the model's own labels, and takesToggle, and drops an empty one", () => {
+    const t = sanitizeThinking({
+      levels: ["None", "Low", "High", "Xhigh"],
+      toggle: false,
+      dialect: "llama",
+      wire: { None: "off", Low: "low", High: "high", Xhigh: "xhigh" },
+      labels: { Low: "low", High: "high", Xhigh: "xhigh" },
+      takesToggle: true,
+    });
+    expect(t).toEqual({
+      levels: ["None", "Low", "High", "Xhigh"],
+      toggle: false,
+      dialect: "llama",
+      wire: { None: "off", Low: "low", High: "high", Xhigh: "xhigh" },
+      labels: { Low: "low", High: "high", Xhigh: "xhigh" },
+      takesToggle: true,
+    });
+    // An older device offers neither: absent stays absent.
+    const plain = sanitizeThinking({ levels: ["Low"], toggle: false, dialect: "openai", wire: { Low: "low" } });
+    expect(plain).toEqual({ levels: ["Low"], toggle: false, dialect: "openai", wire: { Low: "low" } });
+    expect(plain?.labels).toBeUndefined();
+  });
 });
 
 describe("cleanLabel", () => {

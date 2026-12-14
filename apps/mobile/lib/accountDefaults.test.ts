@@ -33,7 +33,7 @@ describe("this device's own defaults, against a server too old to keep them", ()
   });
 
   it('reads planning, a bad level or nothing as the unchosen ones', () => {
-    expect(accountDefaultsFromDevice({ defaultMode: 'planning', defaultThinkingLevel: 'Max' })).toEqual({
+    expect(accountDefaultsFromDevice({ defaultMode: 'planning', defaultThinkingLevel: 'Extreme' })).toEqual({
       planAcceptMode: 'manual',
       defaultThinkingLevel: 'Medium',
       source: 'device',

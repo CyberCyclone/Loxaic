@@ -46,22 +46,69 @@ const GPT_OSS = `
 {%- endif %}
 {{- "Reasoning: " + reasoning_effort + "\\n\\n" }}`;
 
+/** Qwen4 (35B A3B and its GGUFs): the effort is validated against exactly
+ * four words — 'xhigh', 'high', 'low' and 'off' — and anything else raises.
+ * There is no medium step, and off is a word of the effort itself. */
+const QWEN4 = `
+{%- set reasoning_effort = reasoning_effort | default(none) -%}
+{%- if reasoning_effort is not none and reasoning_effort not in ('xhigh', 'high', 'low', 'off') -%}
+    {{- raise_exception('Unexpected reasoning effort ' ~ reasoning_effort ~ '. Supported efforts are xhigh, high, low and off.') -}}
+{%- endif -%}
+{%- if enable_thinking is not none and not enable_thinking -%}
+    {%- set reasoning_effort = 'off' -%}
+{%- endif -%}
+{{- 'Reasoning effort is set to ' ~ (reasoning_effort | default('high')) ~ '.' -}}`;
+
 const PLAIN = `{%- for message in messages %}{{ '<|im_start|>' + message.role + '\\n' + message.content }}{%- endfor %}`;
 
 describe("thinkingFromTemplate", () => {
   it("offers exactly the efforts a validating template names, and None through enable_thinking", () => {
     expect(thinkingFromTemplate(QWEN38)).toEqual({
-      levels: ["None", "Low", "Medium", "High"],
+      levels: ["None", "Low", "Medium", "High", "Xhigh"],
       toggle: false,
+      takesToggle: true,
       dialect: "llama",
-      // "high" rather than "xhigh": the template maps one to the other, and
-      // the error message's own words ("Supported types are…") are not efforts.
-      wire: { None: "none", Low: "low", Medium: "medium", High: "high" },
+      // "high" rather than "xhigh" for High: the template maps one to the
+      // other, and the error message's own words ("Supported types are…") are
+      // not efforts. `xhigh` is offered as its own level, not folded into
+      // High: the old parse sent High's "high" where the top was asked.
+      wire: { None: "none", Low: "low", Medium: "medium", High: "high", Xhigh: "xhigh" },
+      labels: { Low: "low", Medium: "medium", High: "high", Xhigh: "xhigh" },
     });
   });
 
+  it("offers a Qwen4 template's four words at their own levels, verbatim", () => {
+    // The bug this exists for: the old parse folded 'xhigh' into High and
+    // dropped what no slot held, leaving Qwen4 with Off/Low/High and sending
+    // "high" for its top effort. Every word goes out as the template wrote it.
+    expect(thinkingFromTemplate(QWEN4)).toEqual({
+      levels: ["None", "Low", "High", "Xhigh"],
+      toggle: false,
+      // It reads `enable_thinking` beside the efforts, so off can also be
+      // told through the kwarg (a build that predates the word "off").
+      takesToggle: true,
+      dialect: "llama",
+      wire: { None: "off", Low: "low", High: "high", Xhigh: "xhigh" },
+      // None shows as "Off" whatever its wire word: the ladder's own name is
+      // the label, not a second word for the same thing.
+      labels: { Low: "low", High: "high", Xhigh: "xhigh" },
+    });
+  });
+
+  it("offers minimal and max at their own levels, not folded into low and high", () => {
+    const spread = `{%- if reasoning_effort not in ('minimal', 'low', 'medium', 'high', 'max') %}{{ raise_exception('no') }}{%- endif %}`;
+    expect(thinkingFromTemplate(spread)?.levels).toEqual(["Minimal", "Low", "Medium", "High", "Max"]);
+    expect(thinkingFromTemplate(spread)?.wire).toEqual({ Minimal: "minimal", Low: "low", Medium: "medium", High: "high", Max: "max" });
+  });
+
   it("makes a template that can only switch thinking off a toggle", () => {
-    expect(thinkingFromTemplate(QWEN36)).toEqual({ levels: ["None", "Medium"], toggle: true, dialect: "llama", wire: {} });
+    expect(thinkingFromTemplate(QWEN36)).toEqual({
+      levels: ["None", "Medium"],
+      toggle: true,
+      dialect: "llama",
+      wire: {},
+      labels: {},
+    });
   });
 
   it("gives a template that reads the effort unchecked low, medium and high, and no None", () => {
@@ -70,6 +117,7 @@ describe("thinkingFromTemplate", () => {
       toggle: false,
       dialect: "llama",
       wire: { Low: "low", Medium: "medium", High: "high" },
+      labels: { Low: "low", Medium: "medium", High: "high" },
     });
   });
 
@@ -129,6 +177,7 @@ describe("openRouterThinking", () => {
       toggle: false,
       dialect: "openrouter",
       wire: { Low: "low", Medium: "medium", High: "high" },
+      labels: { Low: "low", Medium: "medium", High: "high" },
     });
     expect(openRouterThinking(["tools", "temperature"])).toBeNull();
     expect(openRouterThinking(undefined)).toBeNull();
@@ -162,6 +211,24 @@ describe("thinkingFields", () => {
     // gpt-5-pro takes high only.
     expect(thinkingFields(openAiThinking("gpt-5-pro"), "Low")).toEqual({ reasoning_effort: "high" });
     expect(thinkingFields(openAiThinking("gpt-5"), "None")).toEqual({ reasoning_effort: "low" });
+  });
+
+  it("sends a Qwen4's own words, and clamps Medium down to Low rather than up", () => {
+    const qwen4 = thinkingFromTemplate(QWEN4);
+    expect(thinkingFields(qwen4, "Xhigh")).toEqual({ reasoning_effort: "xhigh" });
+    expect(thinkingFields(qwen4, "High")).toEqual({ reasoning_effort: "high" });
+    expect(thinkingFields(qwen4, "Low")).toEqual({ reasoning_effort: "low" });
+    // No medium step: the nearer of Low and High is Low — the cheaper of two
+    // equally near, and never the template's default.
+    expect(thinkingFields(qwen4, "Medium")).toEqual({ reasoning_effort: "low" });
+    // Off: the template's own word, and the kwarg a build that predates it
+    // reads (`enable_thinking = false` renders off however it is told).
+    expect(thinkingFields(qwen4, "None")).toEqual({
+      reasoning_effort: "off",
+      chat_template_kwargs: { enable_thinking: false },
+    });
+    // A level above the top still lands on the top, in the template's word.
+    expect(thinkingFields(qwen4, "Max")).toEqual({ reasoning_effort: "xhigh" });
   });
 
   it("uses each hosted vendor's own field", () => {

@@ -56,7 +56,7 @@ The managed llama.cpp router: runtime install, preset file, HF downloads, GGUF p
 - Read HF bodies with `hfFetchText` (capped, deadline covers the body), never `res.text()`.
 - `gguf.ts` runs on the event loop: skip tokenizer arrays (`skipStrings`), bound every count and skip by `MAX_ARRAY` and file size, and read every key to the end of the key section (key order is not fixed).
 - Read `HF_ENDPOINT`, `LLAMA_RELEASES_URL`, `LLAMA_RELEASES_FRESH_MS`, `LLAMA_DOWNLOAD_STALL_MS`, `LLAMA_DOWNLOAD_CONNECTIONS`, `LLAMA_DOWNLOAD_MIN_RANGE_BYTES` at call time.
-- `backfillHeaderFacts` never re-reads a stored fact (null included): a fix to `gguf.ts`/`shape.ts` parsing needs a migration that clears the affected `meta` fact.
+- `backfillHeaderFacts` never re-reads a stored fact (null included), except `thinking` stamped with a `meta.thinkingVersion` older than `THINKING_PARSE_VERSION` (`staleThinking`): bump that constant whenever `thinkingFromTemplate` changes what it offers or labels, and the boot re-reads the files. A fix to `gguf.ts`/`shape.ts` parsing still needs a migration that clears the affected `meta` fact.
 
 ## MTP heads
 

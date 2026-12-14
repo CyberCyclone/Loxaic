@@ -18,6 +18,15 @@ const graded: ModelThinking = {
 const toggle: ModelThinking = { levels: ['None', 'Medium'], toggle: true, dialect: 'llama', wire: {} };
 const hosted: ModelThinking = { levels: ['Low', 'Medium', 'High'], toggle: false, dialect: 'openai', wire: { Low: 'low', Medium: 'medium', High: 'high' } };
 
+/** Qwen4's own words: off/low/high/xhigh, no medium step. */
+const qwen4: ModelThinking = {
+  levels: ['None', 'Low', 'High', 'Xhigh'],
+  toggle: false,
+  dialect: 'llama',
+  wire: { None: 'off', Low: 'low', High: 'high', Xhigh: 'xhigh' },
+  labels: { Low: 'low', High: 'high', Xhigh: 'xhigh' },
+};
+
 const REAL = '0b6f5c1e-2f1a-4c7e-9a52-3d1c8e7f4a10';
 
 describe('thinkingOptions', () => {
@@ -35,6 +44,18 @@ describe('thinkingOptions', () => {
   it('offers no Off on a model that cannot be switched off', () => {
     expect(thinkingOptions(hosted).map((o) => o.level)).toEqual(['Low', 'Medium', 'High']);
   });
+
+  it('shows a model\'s own words for its levels', () => {
+    // The labels are the template's: Qwen4 offers off/low/high/xhigh, and
+    // "Off" stands in for a level whose wire word is the ladder's own name.
+    expect(thinkingOptions(qwen4).map((o) => o.label)).toEqual(['Off', 'low', 'high', 'xhigh']);
+    expect(thinkingOptions(qwen4).map((o) => o.level)).toEqual(['None', 'Low', 'High', 'Xhigh']);
+  });
+
+  it('falls back to the level\'s name when the listing carries no labels', () => {
+    // An older server: the levels are there, the words are not.
+    expect(thinkingOptions({ ...qwen4, labels: undefined }).map((o) => o.label)).toEqual(['Off', 'Low', 'High', 'Xhigh']);
+  });
 });
 
 describe('selectedThinkingOption', () => {
@@ -44,6 +65,12 @@ describe('selectedThinkingOption', () => {
     expect(selectedThinkingOption(hosted, 'None').label).toBe('Low');
     expect(selectedThinkingOption(toggle, 'High').label).toBe('On');
     expect(selectedThinkingOption(toggle, 'None').label).toBe('Off');
+  });
+
+  it('shows a clamped choice in the model\'s own word', () => {
+    // Medium is not offered: it lands on Low, shown as "low".
+    expect(selectedThinkingOption(qwen4, 'Medium').label).toBe('low');
+    expect(selectedThinkingOption(qwen4, 'Xhigh').label).toBe('xhigh');
   });
 });
 

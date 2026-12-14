@@ -1769,17 +1769,25 @@ export async function openMcpFromPlusMenu(): Promise<void> {
  * beside the menu, and a click hovers on its way anyway. Anchored on the
  * Medium row, which every model with a level offers (a toggle's "On").
  */
-export async function openThinkingFromPlusMenu(): Promise<void> {
+export async function openThinkingFromPlusMenu(levels: readonly string[] = ['Medium']): Promise<void> {
   await tap('composer.plus.thinking');
-  await waitForVisible('composer.thinking.level.Medium');
+  // Anchored on a row the model's own template offers: a Qwen4-shaped one has
+  // no Medium, so its caller names a level it does have.
+  await waitForVisible(`composer.thinking.level.${levels[0]}`);
 }
 
-/** Picks a thinking level from the composer's `+` menu; the menu closes. */
-export async function chooseThinkingLevel(level: 'None' | 'Low' | 'Medium' | 'High'): Promise<void> {
+/** Picks a thinking level from the composer's `+` menu; the menu closes.
+ * Any level of the ladder; the picker only offers the ones the model takes. */
+export async function chooseThinkingLevel(level: "None" | "Minimal" | "Low" | "Medium" | "High" | "Xhigh" | "Max", anchor: readonly string[] = ['Medium']): Promise<void> {
   await openPlusMenu();
-  await openThinkingFromPlusMenu();
+  // The anchor names a row the model's template offers: a Qwen4-shaped one
+  // has no Medium, and waiting for one that never comes times out.
+  await openThinkingFromPlusMenu(anchor);
   await tap(`composer.thinking.level.${level}`);
-  await waitForAbsent('composer.thinking.level.Medium');
+  // The menu closes with the pick. waitForAbsent re-queries, so a menu that
+  // is mid-close cannot be mistaken for one still open (waitForGone holds the
+  // first reference it found).
+  await waitForAbsent('composer.plus.menu');
 }
 
 /** What the `+` menu's Thinking row says is in force ("High", "Off", "On"). */

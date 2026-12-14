@@ -33,7 +33,7 @@ describe("a device's old settings, moving to the account", () => {
   });
 
   it('ignores a stored level that is not one', () => {
-    expect(localSettingsToPush({ local: { defaultThinkingLevel: 'Max' }, server: unchosen })).toEqual({});
+    expect(localSettingsToPush({ local: { defaultThinkingLevel: 'Extreme' }, server: unchosen })).toEqual({});
   });
 
   it("never moves the device's display name onto the account", () => {

@@ -66,7 +66,12 @@ function freePort(): Promise<number> {
 
 function dockerSocket(): string {
   const host = process.env.DOCKER_HOST;
-  return host?.startsWith('unix://') ? host.slice('unix://'.length) : '/var/run/docker.sock';
+  if (host?.startsWith('unix://')) return host.slice('unix://'.length);
+  // Windows: Docker Desktop serves the Engine API on a named pipe, and
+  // node:http's `socketPath` connects to one directly. Without this the push
+  // below would try the Unix default and fail with ENOENT.
+  if (process.platform === 'win32') return '//./pipe/dockerDesktopLinuxEngine';
+  return '/var/run/docker.sock';
 }
 
 /** Pushes `image` with the registry login carried in the request itself. */

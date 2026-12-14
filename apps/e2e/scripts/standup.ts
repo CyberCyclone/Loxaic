@@ -19,7 +19,7 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -527,9 +527,12 @@ async function ensureServer(): Promise<void> {
   // tsx itself, not `npx tsx`: teardown stops the server by signalling this
   // pid, and inside a Loxaic sandbox (#320) npx exits on SIGTERM without
   // passing it on, which left the server holding the port for the next run.
+  const serverLog = openSync(path.join(RUN_DIR, 'server.log'), 'a');
   const child = spawn(...tsxCommand('src/index.ts'), {
     cwd: path.join(REPO_ROOT, 'apps/server'),
-    stdio: 'ignore',
+    // Appended to a file, not ignored: a run whose spec fails on a server-side
+    // error (a router that never answers, a 500) is otherwise diagnosed blind.
+    stdio: ['ignore', serverLog, serverLog],
     detached: false,
     env: {
       ...process.env,

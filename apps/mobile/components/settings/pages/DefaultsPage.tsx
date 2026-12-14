@@ -95,7 +95,10 @@ export function DefaultsPage() {
                   composer&apos;s + menu.
                 </Text>
                 <HStack space="xs" className="flex-wrap">
-                  {THINKING_LEVELS.map((level: ThinkingLevel) => (
+                  {/* No Off: a default of None would switch thinking off on
+                      every model that takes a level; Off belongs to a chat's
+                      own + menu, where the model's own words label it. */}
+                  {THINKING_LEVELS.filter((level) => level !== 'None').map((level: ThinkingLevel) => (
                     <Choice
                       key={level}
                       testID={`defaults.thinking.${level}`}

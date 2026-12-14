@@ -16,7 +16,7 @@
  */
 import { browser } from '@wdio/globals';
 import { provisionAdmin, provisionUser, uniqueCreds } from '../helpers/auth.ts';
-import { mockProviderApiBase } from '../../scripts/standup.ts';
+import { mockHf, mockProviderApiBase } from '../../scripts/standup.ts';
 import { VALID_KEY } from '../../scripts/mock-provider.ts';
 import { shot } from '../helpers/screenshot.ts';
 import { byTestId, isVisible, platform, tap, waitForAbsent, waitForSelected, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
@@ -43,7 +43,7 @@ import {
   startNewThread,
   thinkingRowValue,
 } from '../helpers/app.ts';
-import { adminApi, downloadTinyModel, patchModel, removeMockModels, routerEvents, routerName } from '../helpers/hostModels.ts';
+import { adminApi, downloadMockModel, downloadTinyModel, patchModel, removeMockModels, routerEvents, routerName } from '../helpers/hostModels.ts';
 
 const GRADED = 'llama-3.1-8b-instruct';
 const TOGGLE = 'qwen2.5-14b-instruct';
@@ -249,6 +249,64 @@ describe('the thinking level in the + menu', () => {
       const completions = (await mockProviderRequests(apiBase)).filter((r) => r.path.endsWith('/chat/completions'));
       expect(completions.length).toBeGreaterThan(0);
       expect(completions.at(-1)?.thinkingFields).toEqual([]);
+    });
+  });
+
+  describe('a Qwen4-shaped host model', () => {
+    // Its template validates 'xhigh', 'high', 'low' and 'off': no medium
+    // step, and off is a word of the effort itself. The picker shows the
+    // template's own words and sends them; the old parse folded 'xhigh' into
+    // High and sent "high" where the top effort was asked.
+    let id = '';
+
+    before(async () => {
+      await removeMockModels();
+      id = await downloadMockModel(mockHf().repos.qwen4, 'Q4_K_M');
+      await patchModel(id, { enabled: true });
+    });
+
+    after(async () => {
+      await removeMockModels();
+    });
+
+    it('offers the template\'s own words, and sends them', async () => {
+      await startNewThread('chat');
+      // Opening the picker fetches the list again, so the new model is in it.
+      await pickModel(id);
+      await openPlusMenu();
+      // The template has no Medium: anchor on a level it does offer.
+      await openThinkingFromPlusMenu(['None']);
+      // The four levels, in the template's words: Off, low, high, xhigh.
+      await waitForVisible('composer.thinking.level.None');
+      await waitForVisible('composer.thinking.level.Low');
+      await waitForVisible('composer.thinking.level.High');
+      await waitForVisible('composer.thinking.level.Xhigh');
+      expect(await isVisible('composer.thinking.level.Medium')).toBe(false);
+      await shot('thinking-submenu-qwen4');
+      await closePlusMenu();
+
+      await chooseThinkingLevel('Xhigh', ['None']);
+      await sendMessage('hello');
+      await waitForTextIn('chat.messageList', `from ${routerName(id)}`);
+      await browser.waitUntil(
+        () => routerEvents().some((e) => e.event === 'chat' && e.model === routerName(id) && e.reasoning_effort === 'xhigh'),
+        { timeout: 10_000, timeoutMsg: `[e2e] the router never received reasoning_effort=xhigh for ${id}` },
+      );
+      // Off goes as the template's own word, with the toggle kwarg a build
+      // that predates it reads.
+      await chooseThinkingLevel('None', ['None']);
+      await sendMessage('and now');
+      await browser.waitUntil(
+        () =>
+          routerEvents().some(
+            (e) =>
+              e.event === 'chat' &&
+              e.model === routerName(id) &&
+              e.reasoning_effort === 'off' &&
+              e.chat_template_kwargs?.enable_thinking === false,
+          ),
+        { timeout: 10_000, timeoutMsg: `[e2e] the router never received reasoning_effort=off for ${id}` },
+      );
     });
   });
 

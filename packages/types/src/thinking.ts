@@ -5,10 +5,15 @@
  * on the wire (`ModelThinking.wire`), and a model is only ever offered the
  * levels it is known to accept — the same rule OpenCode follows, so nothing a
  * backend would refuse is ever sent.
+ *
+ * The ladder is every effort word a chat template is known to validate
+ * (Qwen4's is 'xhigh', 'high', 'low', 'off' — no medium step, and off is a
+ * word of the effort itself); a model offers the steps it has words for, in
+ * the model's own words (`ModelThinking.labels`).
  */
-export type ThinkingLevel = "None" | "Low" | "Medium" | "High";
+export type ThinkingLevel = "None" | "Minimal" | "Low" | "Medium" | "High" | "Xhigh" | "Max";
 
-export const THINKING_LEVELS: readonly ThinkingLevel[] = ["None", "Low", "Medium", "High"];
+export const THINKING_LEVELS: readonly ThinkingLevel[] = ["None", "Minimal", "Low", "Medium", "High", "Xhigh", "Max"];
 
 /**
  * What a send that names no level gets, for a model that takes one. Not the
@@ -26,8 +31,15 @@ export const DEFAULT_THINKING_LEVEL: ThinkingLevel = "Medium";
  *   when the model can be told not to think.
  * - `toggle`: the model can only be switched on or off. `levels` is then
  *   `["None", "Medium"]`, shown as Off / On.
- * - `dialect` and `wire`: how a level reaches the backend. Server-side detail,
- *   carried here so one object describes the model everywhere.
+ * - `dialect` and `wire`: how a level reaches the backend — the model's own
+ *   word for the level, verbatim (`off` for Qwen4's off, `xhigh` for its top).
+ *   Server-side detail, carried here so one object describes the model
+ *   everywhere.
+ * - `labels`: the model's own word for each level, what the picker shows.
+ *   Absent on an older server's listing; the level's canonical name stands in.
+ * - `takesToggle`: the template also reads `enable_thinking`, so off can be
+ *   sent through the kwarg a llama.cpp build that predates the word "off"
+ *   reads. Absent where unknown.
  */
 export interface ModelThinking {
   levels: ThinkingLevel[];
@@ -35,6 +47,8 @@ export interface ModelThinking {
   dialect: "llama" | "openai" | "openrouter";
   /** The backend's word for each offered level other than `None`. */
   wire: Partial<Record<ThinkingLevel, string>>;
+  labels?: Partial<Record<ThinkingLevel, string>>;
+  takesToggle?: boolean;
 }
 
 export function isThinkingLevel(v: unknown): v is ThinkingLevel {
