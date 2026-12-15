@@ -11,6 +11,7 @@ import {
   setRunMode,
   type RunHandle,
 } from "../streams/registry.ts";
+import { getStreamBroker } from "../streams/index.ts";
 
 /**
  * Whether this user may stop a run or answer its approvals.
@@ -50,8 +51,12 @@ export async function mayActOnRun(userId: string, conversationId: string): Promi
  * the first one this user is allowed to act on is answered, not the first one
  * found.
  *
- * Silently no-ops otherwise — unknown, foreign or already-resolved, the same
- * "no existence oracle" rule as `stream.stop`.
+ * Otherwise it changes nothing. For an answer naming a run (`streamId`) that
+ * no longer holds the call — answered elsewhere, withdrawn, timed out, or the
+ * run over — it reports `stale`, but only to someone who may act on that
+ * run's conversation, so the device can fetch a fresh snapshot instead of
+ * waiting on an answer that did nothing. Anyone else, and an unnamed answer,
+ * gets the silent no-op of `stream.stop` ("no existence oracle").
  */
 export async function answerApproval(
   userId: string,
@@ -61,8 +66,8 @@ export async function answerApproval(
   /** "Allow always". Passed on with who answered; the engine decides whether
    * that person may grant it. */
   always = false,
-): Promise<void> {
-  if (typeof callId !== "string") return;
+): Promise<{ stale: { callId: string; streamId: string; conversationId: string } } | null> {
+  if (typeof callId !== "string") return null;
   let candidates: RunHandle[];
   if (typeof streamId === "string") {
     const named = getRun(streamId);
@@ -80,9 +85,20 @@ export async function answerApproval(
       // whichever of the two lands first, and is a no-op for the other.
       clearRunApproval(run, callId);
       resolve(approved, { userId, always: approved && always });
+      return null;
     }
     break;
   }
+  if (typeof streamId !== "string") return null;
+  // A named run that held no such call. Its conversation from the live run,
+  // else from the log's meta (a run that has ended), and said only to someone
+  // who could have answered it.
+  const conversationId = getRun(streamId)?.conversationId ?? (await getStreamBroker().getMeta(streamId))?.conversationId;
+  if (!conversationId || !(await mayActOnRun(userId, conversationId))) return null;
+  // Re-read after the awaits: the call may have been asked again meanwhile
+  // (a mode switch re-gates it), and then the answer is not stale, only late.
+  if (getRun(streamId)?.approvals.has(callId)) return null;
+  return { stale: { callId, streamId, conversationId } };
 }
 
 /**

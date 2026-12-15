@@ -219,3 +219,39 @@ describe('the run’s mode (#311)', () => {
     expect(runLevelAfterEnd(runLevelOf(levels, 'A'), 'complete').runMode).toBeNull();
   });
 });
+
+describe('a check under way, and an approval answered elsewhere', () => {
+  const asked = runLevelAfterEvent(IDLE_RUN, { kind: 'approval.request', call_id: 'c1', tool: 'bash', args: { command: 'curl x' } }, 's1', 1);
+
+  it('follows the permission check from its start to its end or its call’s result', () => {
+    const started = runLevelAfterEvent(IDLE_RUN, { kind: 'check.start', call_id: 'c1', tool: 'bash' }, 's1', 1);
+    expect(started.checking).toEqual({ callId: 'c1', tool: 'bash', streamId: 's1' });
+    // Another call's end leaves it.
+    expect(runLevelAfterEvent(started, { kind: 'check.end', call_id: 'c0', outcome: 'allow' }, 's1', 2).checking).toEqual(started.checking);
+    expect(runLevelAfterEvent(started, { kind: 'check.end', call_id: 'c1', outcome: 'ask' }, 's1', 2).checking).toBeNull();
+    expect(
+      runLevelAfterEvent(started, { kind: 'tool.result', message_id: 'm', call_id: 'c1', tool: 'bash', output: '', ok: false }, 's1', 2).checking,
+    ).toBeNull();
+  });
+
+  it('reads a check under way from an active run’s snapshot only', () => {
+    const snapshot = { messages: [], checking: { call_id: 'c1', tool: 'bash' } };
+    expect(runLevelFromSnapshot(snapshot, 'active', 's1', 1).checking).toEqual({ callId: 'c1', tool: 'bash', streamId: 's1' });
+    expect(runLevelFromSnapshot(snapshot, 'cancelled', 's1', 1).checking).toBeNull();
+    expect(runLevelFromSnapshot({ messages: [] }, 'active', 's1', 1).checking).toBeNull();
+  });
+
+  it('drops the prompt as soon as anyone answers it, and is running again', () => {
+    const answered = runLevelAfterEvent(asked, { kind: 'approval.resolved', call_id: 'c1', answer: 'allowed' }, 's1', 2);
+    expect(answered.pendingApproval).toBeNull();
+    expect(answered.runState).toBe('running');
+    // Another call's answer is not this prompt's.
+    expect(runLevelAfterEvent(asked, { kind: 'approval.resolved', call_id: 'c0', answer: 'denied' }, 's1', 2)).toBe(asked);
+  });
+
+  it('forgets the check with the run', () => {
+    const started = runLevelAfterEvent(IDLE_RUN, { kind: 'check.start', call_id: 'c1', tool: 'bash' }, 's1', 1);
+    expect(runLevelAfterEnd(started, 'cancelled').checking).toBeNull();
+    expect(runLevelAfterRewind(started, new Set(['s1']), true).checking).toBeNull();
+  });
+});

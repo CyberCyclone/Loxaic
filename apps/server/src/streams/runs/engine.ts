@@ -22,6 +22,7 @@ import {
   TODO_STALE_REMINDER,
   parseTodoList,
   type ThinkingLevel,
+  type CheckEndOutcome,
   type PermissionCheckNote,
   type PermissionCheckScript,
   type ToolNotice,
@@ -2357,9 +2358,20 @@ async function runOneToolCall(
     // through it would stall every other conversation on the deployment for
     // exactly as long as the user takes to click. Re-taken at the front of the
     // queue afterwards, so approving does not cost the user their place.
-    const answer = await ctx.slot.yieldWhile(() =>
-      waitForApproval(ctx.streamId, call.id, ctx.signal, deadline?.ms ?? null, askedIn),
-    );
+    const answer = await ctx.slot.yieldWhile(async () => {
+      const answered = await waitForApproval(ctx.streamId, call.id, ctx.signal, deadline?.ms ?? null, askedIn);
+      // Said the moment a person answers, inside the yield: re-taking the slot
+      // can queue behind other runs, and a device that sent an answer must not
+      // wait that long to learn it landed (it keeps its request until told).
+      if (answered.outcome === "approved" || answered.outcome === "denied") {
+        producer.emit({
+          kind: "approval.resolved",
+          call_id: call.id,
+          answer: answered.outcome === "approved" ? "allowed" : "denied",
+        });
+      }
+      return answered;
+    });
     if (answer.outcome === "regate") {
       // Back on the slot, which the permission check runs under.
       gate = await permissionGate(ctx, resolved, args, call.id);
@@ -2894,11 +2906,18 @@ async function checkOrAsk(
       check: { by: "classifier", outcome: "error", reason: "The safety check is not sent to someone else's device.", ...shown },
     };
   }
+  // Said while it runs: a check can take a minute, and without this the run
+  // looks idle to everyone watching. Every exit below says how it ended.
+  ctx.producer.emit({ kind: "check.start", call_id: what.callId, tool: what.tool });
+  const ended = (outcome: CheckEndOutcome) => {
+    ctx.producer.emit({ kind: "check.end", call_id: what.callId, outcome });
+  };
   let outcome: CheckOutcome;
   try {
     outcome = await runPermissionCheck({ ...request, userId: ctx.userId, signal: ctx.signal, timeoutMs: settings.permissionCheckTimeoutMs });
   } catch {
     // Only a stop gets here: every other failure is an outcome.
+    ended("stopped");
     return { kind: "refused", output: STOPPED_BEFORE_RUN };
   }
   if (outcome.result) {
@@ -2921,14 +2940,17 @@ async function checkOrAsk(
       });
   }
   if (outcome.allow) {
+    ended("allow");
     return { kind: "run", permission: { by: "classifier", ...judgementFields(outcome) } };
   }
   const judgement = judgementFields(outcome);
   const refusals = ctx.check.refusals;
   if (outcome.outcome === "ask" && outcome.risk !== "high" && refusals.consecutive < CHECK_REFUSALS_BEFORE_ASKING) {
     refusals.consecutive++;
+    ended("refused");
     return { kind: "refused", output: checkRefusalText(judgement), permission: { by: "checked-refused", ...judgement } };
   }
+  ended(outcome.outcome);
   // The person decides this one, so the count starts again: the next doubt
   // goes back to the agent first, as the first one did.
   const sentBack = refusals.consecutive;

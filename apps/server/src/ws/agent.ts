@@ -259,13 +259,23 @@ export function agentWsHandler(app: FastifyInstance) {
         } else if (msg.type === "agent.approve" || msg.type === "agent.deny") {
           // See answerApproval: run-scoped, and a named stream is the only run
           // answered.
-          await answerApproval(
+          const answered = await answerApproval(
             userId,
             msg.call_id,
             msg.type === "agent.approve",
             msg.stream_id,
             msg.type === "agent.approve" && msg.always === true,
           );
+          // The answer reached nothing: the device fetches the run afresh
+          // rather than keep waiting on it.
+          if (answered) {
+            safeSend({
+              type: "approval.stale",
+              conversation_id: answered.stale.conversationId,
+              call_id: answered.stale.callId,
+              stream_id: answered.stale.streamId,
+            });
+          }
         } else if (msg.type === "device.answer") {
           // The sender's own device only; see answerDeviceRequest.
           await answerDeviceRequest(userId, msg);
