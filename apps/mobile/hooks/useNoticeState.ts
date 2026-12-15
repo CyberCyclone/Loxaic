@@ -55,14 +55,25 @@ export function subscribeNotice(listener: () => void): () => void {
 }
 
 /** Show a notice, unless this device is looking at that conversation or has
- * already seen it. Returns whether it was shown. */
+ * already seen it. Returns whether it was shown.
+ *
+ * A notice suppressed by *where the person is* is not recorded as seen. Every
+ * socket of a person receives the same notice, so the screen's socket folds it
+ * while its thread is on screen and the shell's socket folds the same id a moment
+ * later, with the person by then on another screen. Marking it seen on the first
+ * fold would drop it on the second, and the banner would never appear for any
+ * notice a screen saw first — which is every one of them.
+ *
+ * A notice already *shown* is recorded, because that is the replay this guards
+ * against: a reconnect handing back what is on screen now.
+ */
 export function showNotice(notice: Notice, openConversationId: string | null): boolean {
   if (seen.has(notice.notificationId)) return false;
+  if (!shouldShowNotice(notice, openConversationId)) return false;
   seen.add(notice.notificationId);
   if (seen.size > SEEN_MAX) {
     for (const stale of [...seen].slice(0, seen.size - SEEN_MAX)) seen.delete(stale);
   }
-  if (!shouldShowNotice(notice, openConversationId)) return false;
   current = notice;
   scheduleDismiss(notice);
   notify();

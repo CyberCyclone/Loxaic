@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   createChatSocket,
+  sendNotificationFocus,
   sendChatMessage,
   sendRetry,
   sendContinue,
@@ -431,6 +432,9 @@ export function useChatSession(
     // Told to the shell's notification socket, which belongs to no screen and so
     // cannot work this out for itself (hooks/useNotificationSocket.ts).
     setOpenConversation(id);
+    // And to the server, which suppresses a device already looking at the thread.
+    // Only a real id: a local one names a thread the server has never heard of.
+    sendNotificationFocus(wsRef.current, id && isServerConvId(id) ? id : null);
     if (id) freshRef.current = false;
     setActiveIdState(id);
     // Optimistic local ids (created before the server assigns a real
@@ -1124,6 +1128,12 @@ export function useChatSession(
         attempt = 0;
         trackSocket(SOCKET_KEY, 'open');
         resubscribeKnown();
+        // This device's focus, re-sent: a dropped socket takes its focus with it
+        // (ws/delivery.ts clears it on close), so without this a device that
+        // reconnected while reading a thread would be woken about that same
+        // thread — the one case a notification must never cover.
+        const openId = activeIdRef.current;
+        sendNotificationFocus(ws, openId && isServerConvId(openId) ? openId : null);
         // A new socket has heard no liveness notices and the server does not
         // replay them: clear what the last one said, and ask again for the
         // list on screen (#282).

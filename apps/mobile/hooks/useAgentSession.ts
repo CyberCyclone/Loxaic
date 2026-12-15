@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createAgentSocket,
   sendAgentMessage,
+  sendNotificationFocus,
   sendRetry,
   sendContinue,
   sendCommand,
@@ -400,6 +401,11 @@ export function useAgentSession(
     // Told to the shell's notification socket, which belongs to no screen and so
     // cannot work this out for itself (hooks/useNotificationSocket.ts).
     setOpenConversation(id);
+    // And to the server, which suppresses a device that is already looking at the
+    // thread. Only a real id: a local one names a thread the server has never
+    // heard of, and storing it would suppress a notification about the run this
+    // very send is starting.
+    sendNotificationFocus(wsRef.current, id && isServerConvId(id) ? id : null);
     setActiveIdState(id);
     // Optimistic local ids (created before the server assigns a real
     // one — see handleSend below) aren't fetchable: the server has never
@@ -876,6 +882,11 @@ export function useAgentSession(
         // Whatever was picked on the open thread while this socket was away.
         const openId = activeIdRef.current;
         if (openId && isServerConvId(openId)) refreshThreadMode(openId);
+        // This device's focus, re-sent: a socket that dropped takes its focus
+        // with it (ws/delivery.ts clears it on close), so without this a device
+        // that reconnected while reading a thread would be woken about that same
+        // thread — the one case a notification must never cover.
+        sendNotificationFocus(ws, openId && isServerConvId(openId) ? openId : null);
         // A new socket has heard no liveness notices and the server does not
         // replay them: clear what the last one said, and ask again for the
         // list on screen (#282).

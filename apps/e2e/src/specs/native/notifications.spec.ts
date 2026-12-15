@@ -30,6 +30,7 @@ import {
   openSidebar,
   openThreadList,
   sendMessage,
+  startNewThread,
   signIn,
   waitForRunDone,
 } from '../../helpers/app.ts';
@@ -94,6 +95,9 @@ describe('notification banner', () => {
     // The conversation the send creates, the one absent before it — never "the
     // newest run", which another spec's send at the same moment would beat.
     const before = new Set((await listConversations(creds)).map((c) => c.id));
+    // A real new thread first: a send into an existing one promotes nothing, and
+    // the id the send made is a local one until turn.started swaps it.
+    await startNewThread('agent');
     await sendMessage('Reply with the single word: ready');
     const id = await newConversationId(before);
     // Moved away while it runs, which is the case a notification exists for.

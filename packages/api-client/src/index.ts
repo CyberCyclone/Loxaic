@@ -3367,6 +3367,19 @@ export function answerDeviceRequest(ws: WebSocket, streamId: string, callId: str
   return trySend(ws, { type: "device.answer", stream_id: streamId, call_id: callId, ...answer });
 }
 
+/**
+ * What this device is looking at, which is the server's only input to
+ * notification suppression (`apps/server/src/notifications/focus.ts`).
+ *
+ * `conversation_id` null means nothing: a screen that closed, or a thread with no
+ * open one. The socket is nullable too, because a screen's thread can change
+ * before its socket exists; false then, so the caller re-sends on the open rather
+ * than leaving the server holding a focus for a thread nobody is on.
+ */
+export function sendNotificationFocus(ws: WebSocket | null, conversationId: string | null): boolean {
+  return ws ? trySend(ws, { type: "notifications.focus", conversation_id: conversationId }) : false;
+}
+
 export function createChatSocket(token: string, onEvent: (event: ServerMessage) => void): WebSocket {
   // Every current app's chat screen answers a location request, with a
   // position or with why it cannot (lib/deviceLocation.ts), so its socket
