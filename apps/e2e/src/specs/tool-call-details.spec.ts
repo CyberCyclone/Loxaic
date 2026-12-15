@@ -7,10 +7,10 @@
  *   size, and a long unbroken token wraps instead of running off the side.
  * - The agent's permission bar keeps one line of the call; its Details pulls
  *   up a sheet with the whole of it and the same answers.
- * - Chat's request is that sheet, opened by itself, which only an answer
- *   ends: a tap on the backdrop leaves it up. It waits for an overlay that
- *   is already open (Settings, or the composer's `+` on a phone) rather than
- *   stacking on it.
+ * - Chat's request is the same bar, above the composer, with the same
+ *   Details; closing the details leaves it asking. Being in the page, it is
+ *   there as soon as an overlay that was open (Settings, or the composer's
+ *   `+` on a phone) closes — nothing holds it back.
  * - A character that changes what is displayed (a right-to-left override)
  *   is shown as an escape, on the bar and in the sheet.
  *
@@ -29,6 +29,7 @@ import {
   testIdSelector,
   waitForAbsent,
   waitForFreshText,
+  waitForTextIn,
   waitForVisible,
 } from '../helpers/selectors.ts';
 import {
@@ -135,22 +136,25 @@ describe('tool call details', () => {
     await shot('tool-details-card-result');
   });
 
-  it("puts chat's request in a sheet that only an answer ends", async function () {
+  it("puts chat's request in a bar above the composer, the call in full a tap away", async function () {
     this.timeout(3 * 60_000);
     await goToSurface('chat');
     await sendMessage(TOOL_PROMPT);
-    await waitForVisible('chat.approval.panel', 60_000);
-    await waitForFreshText('chat.approval.arg.path', 'notes.txt');
-    await waitForFreshText('chat.approval.arg.content', 'written by the mock agent');
+    await waitForVisible('chat.approval.bar', 60_000);
+    await waitForTextIn('chat.approval.summary', 'notes.txt');
+    await tap('chat.approval.details');
+    await waitForFreshText('chat.approval.sheet.arg.path', 'notes.txt');
+    await waitForFreshText('chat.approval.sheet.arg.content', 'written by the mock agent');
     await shot('tool-details-chat-sheet');
 
+    // The details are for reading: closing them leaves the request asking.
     await tapOverlayBackdrop();
-    await browser.pause(1_000);
-    expect(await isVisible('chat.approval.panel')).toBe(true);
+    await waitForAbsent('chat.approval.sheet.arg.path', 10_000);
+    expect(await isVisible('chat.approval.bar')).toBe(true);
     expect(await isVisible('chat.approval.allowOnce')).toBe(true);
 
     await tap('chat.approval.allowOnce');
-    await waitForAbsent('chat.approval.panel', 20_000);
+    await waitForAbsent('chat.approval.bar', 20_000);
   });
 
   it('shows a character that changes what is displayed as an escape', async function () {
@@ -168,7 +172,7 @@ describe('tool call details', () => {
     await waitForAbsent('agent.permission.bar');
   });
 
-  it("holds chat's request while another overlay is open, then shows it", async function () {
+  it("shows chat's request the moment another overlay closes, held back by nothing", async function () {
     this.timeout(3 * 60_000);
     // Settings on a desktop. On a phone the mock's eight seconds go before
     // the sidebar and Settings are open, so the composer's `+` sheet stands
@@ -199,17 +203,18 @@ describe('tool call details', () => {
         },
         { timeout: 60_000, timeoutMsg: 'the fs_write call never arrived' },
       );
-      await browser.pause(1_500);
-      expect(await isVisible('chat.approval.panel')).toBe(false);
       expect(await isVisible(overlay)).toBe(true);
-      await shot('tool-details-chat-held-under-overlay');
+      await shot('tool-details-chat-under-overlay');
 
+      // It is in the page already: no wait for the overlay to finish leaving,
+      // as the old sheet had, which a phone back from the background could
+      // leave unseen while the run waited.
       if (desktop) await tap('settings.close');
       else await closePlusMenu();
-      await waitForVisible('chat.approval.panel', 20_000);
-      await waitForFreshText('chat.approval.arg.path', 'notes.txt');
+      await waitForVisible('chat.approval.bar', 3_000);
+      await waitForTextIn('chat.approval.summary', 'notes.txt');
       await tap('chat.approval.reject');
-      await waitForAbsent('chat.approval.panel', 20_000);
+      await waitForAbsent('chat.approval.bar', 20_000);
     } finally {
       if (platform() === 'android') await browser.updateSettings({ waitForIdleTimeout: 10_000 });
     }

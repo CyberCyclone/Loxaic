@@ -35,6 +35,7 @@ UI components, including the vendored gluestack primitives in `ui/`. These rules
 - Lists inside a modal with a search field use `keyboardShouldPersistTaps="handled"`, or the first tap only closes the keyboard.
 - Long sheets with text fields near the bottom set `automaticallyAdjustKeyboardInsets`.
 - The permission bar dismisses the keyboard on mount, native only (on web it would steal focus from typing). Key it by the question (`approvalKey`) so it remounts for a new one.
+- A run's waits render inline above the composer (`RunStatusLine`, then `PermissionBar` or `LocationPrompt`) on chat, agent and routine screens alike, never as a sheet that opens by itself: a sheet has to wait for every other overlay and can stay unseen.
 
 ## Chat thread and composer
 
