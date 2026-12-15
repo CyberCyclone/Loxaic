@@ -12,7 +12,7 @@ import { NoticeBanner } from './NoticeBanner';
 import { SettingsPanel } from '@/components/settings/SettingsPanel';
 import { ChangelogModal } from '@/components/settings/ChangelogModal';
 import { startMonitor } from '@/lib/connectionMonitor';
-import { dismissNotice, useNotice } from '@/hooks/useNoticeState';
+import { dismissNotice, setOpenConversation, useNotice } from '@/hooks/useNoticeState';
 import { useNotificationSocket } from '@/hooks/useNotificationSocket';
 import { takePendingTap } from '@/lib/pushPayload';
 import { useUnread, useUnreadLoader } from '@/hooks/useUnread';
@@ -120,6 +120,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // `/routines/<id>`, and matching on the full path would leave the sidebar
   // with nothing highlighted the moment you opened one.
   const activeSurface = (pathname.split('/')[1] || 'chat') as SurfaceId;
+
+  /**
+   * A screen that shows no thread is not looking at one.
+   *
+   * The session hooks clear their own open thread when their screen closes, but
+   * only the ones that unmount — and expo-router keeps a screen mounted behind
+   * another, so navigating away from the agent surface leaves its thread "open" as
+   * far as the shell's notification socket is concerned. Suppression would then
+   * read that and stay quiet about a thread nobody is looking at.
+   *
+   * Cleared here, from the route, rather than by each screen: this is the one place
+   * that knows what is actually on screen.
+   */
+  useEffect(() => {
+    if (activeSurface !== 'chat' && activeSurface !== 'agent') setOpenConversation(null);
+  }, [activeSurface]);
 
   const navigate = useCallback(
     (surface: SurfaceId) => {

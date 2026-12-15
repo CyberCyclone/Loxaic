@@ -158,6 +158,9 @@ describe('notification banner', () => {
     // A person reading the thread is not told — but the mark is the truth about
     // the conversation for every other device, and it is what the dot reads.
     await goToSurface('agent');
+    // A new thread before the send: a send into the thread already open makes no
+    // new conversation, so there would be nothing for `newConversationId` to find.
+    await startNewThread('agent');
     const before = new Set((await listConversations(creds)).map((c) => c.id));
     await sendMessage('Reply with the single word: marked');
     const id = await newConversationId(before);
