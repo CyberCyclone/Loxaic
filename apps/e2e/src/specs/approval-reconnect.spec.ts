@@ -126,6 +126,8 @@ describe('answering an approval after coming back to the app', () => {
     if (p !== 'web' && p !== 'electron') this.skip();
 
     await goToSurface('chat');
+    // Chats start in Auto; this case needs one that asks.
+    await tap('chat.mode.manual');
     await sendMessage(PROMPT);
     await waitForVisible('chat.approval.bar', 60_000);
     await waitForTextIn('chat.approval.bar', 'first.txt');

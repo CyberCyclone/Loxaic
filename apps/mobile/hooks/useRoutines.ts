@@ -8,6 +8,7 @@ import {
   getRoutineRuns,
   type Routine,
   type RoutineRun,
+  type ChatPermissionMode,
 } from '@loxaic/api-client';
 import { describeRequestError } from '@/lib/connection';
 import { useToastHelper } from './useToastHelper';
@@ -34,7 +35,7 @@ export function useRoutines(token: string | null) {
   }, [refresh]);
 
   const create = useCallback(
-    async (input: { name: string; cron: string; prompt: string; model: string }) => {
+    async (input: { name: string; cron: string; prompt: string; model: string; permissionMode?: ChatPermissionMode }) => {
       const r = await createRoutine(input);
       setRoutines((prev) => [r, ...prev]);
       showToast('Routine created');
@@ -47,7 +48,7 @@ export function useRoutines(token: string | null) {
     async (
       id: string,
       // No `null` for model: it can be changed, never removed.
-      patch: Partial<{ name: string; cron: string; prompt: string; enabled: boolean; model: string }>,
+      patch: Partial<{ name: string; cron: string; prompt: string; enabled: boolean; model: string; permissionMode: ChatPermissionMode }>,
     ) => {
       const r = await updateRoutine(id, patch);
       setRoutines((prev) => prev.map((x) => (x.id === r.id ? r : x)));

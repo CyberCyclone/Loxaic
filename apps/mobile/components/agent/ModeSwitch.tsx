@@ -10,9 +10,14 @@ const MODES: { value: AgentMode; label: string }[] = [
   { value: 'auto', label: 'Auto' },
 ];
 
-interface ModeSwitchProps {
-  mode: AgentMode;
-  onChange: (mode: AgentMode) => void;
+interface ModeSwitchProps<M extends AgentMode> {
+  mode: M;
+  onChange: (mode: M) => void;
+  /** The modes offered: all three on the agent; Manual and Auto on a chat,
+   * which has no Planning. */
+  modes?: readonly M[];
+  /** `agent.mode` on the agent, `chat.mode` on a chat. */
+  testIDBase?: string;
 }
 
 /**
@@ -37,19 +42,20 @@ interface ModeSwitchProps {
  * ignores local mode updates unless the server echoes them — the guard is
  * why disabling matters, not merely nice.
  */
-export function ModeSwitch({ mode, onChange }: ModeSwitchProps) {
+export function ModeSwitch<M extends AgentMode = AgentMode>({ mode, onChange, modes, testIDBase = 'agent.mode' }: ModeSwitchProps<M>) {
   const reachable = useServerReachable();
+  const shown = modes ? MODES.filter((m): m is { value: M; label: string } => (modes as readonly AgentMode[]).includes(m.value)) : (MODES as { value: M; label: string }[]);
   return (
     <HStack
       aria-label="Permission mode"
       className="shrink-0 flex-row items-center overflow-hidden rounded-full border border-border"
     >
-      {MODES.map((m) => {
+      {shown.map((m) => {
         const active = mode === m.value;
         return (
           <Pressable
             key={m.value}
-            testID={`agent.mode.${m.value}`}
+            testID={`${testIDBase}.${m.value}`}
             aria-selected={active}
             disabled={!reachable}
             onPress={() => {

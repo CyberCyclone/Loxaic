@@ -10,6 +10,8 @@ import {
   stopStream,
   approveTool,
   denyTool,
+  getConversation,
+  setChatMode,
   deleteConversation,
   getConversations,
   getMessages,
@@ -20,6 +22,7 @@ import {
   type PromptCacheStatus,
   type PromptStats,
   type ReviewMode,
+  type ChatPermissionMode,
   type Conversation as ApiConversation,
 } from '@loxaic/api-client';
 import type { McpOverrides, ThinkingLevel } from '@loxaic/types';
@@ -51,6 +54,7 @@ import {
   type PendingApproval,
 } from '@/lib/pendingWaits';
 import { checkingAfterEvent, checkingFromSnapshot, type CheckingCall } from '@/lib/agentRunState';
+import { chatModeOf, followSelector, ownStoredMode, type SelectorSource } from '@/lib/modeSelector';
 import { reviewingAfterEvent } from '@/lib/progressReview';
 import { useRunReviewState } from './useRunReviewState';
 import { followsTurnStarted, isNoRoom, lostSendNote, newClientRef, noRoomNotice, PendingSends, retrySend, settledByTurnStarted, type NoRoomNotice } from '@/lib/noRoom';
@@ -185,6 +189,7 @@ export function toConversation(c: ApiConversation): Conversation {
     msgs: [],
     updatedAt: c.updatedAt,
     role: c.role ?? 'owner',
+    permissionMode: c.permissionMode ?? null,
   };
 }
 
@@ -242,6 +247,15 @@ export function useChatSession(
   // real ones, permanently — and made an unreachable server indistinguishable
   // from a populated account.
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  /** The Manual/Auto switch: the mode the next message goes out in, and the
+   * one a run going on screen is switched to. Auto for a new chat. */
+  const [mode, setModeState] = useState<ChatPermissionMode>('auto');
+  // Read at send time, so a send never goes out in a mode one render old.
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  /** Each conversation's live run's mode, as the server says it is (`run.mode`,
+   * a snapshot's `mode`); absent with no run going. */
+  const [runModeByConv, setRunModeByConv] = useState<Partial<Record<string, ChatPermissionMode>>>({});
   /** Whether the list has come back at least once — the difference between
    * "this routine has never run" and "we haven't asked yet", which are
    * different screens. */
@@ -463,6 +477,21 @@ export function useChatSession(
     subscribeStreams(ws, convId, tracked ? { [tracked.streamId]: cursorsRef.current[tracked.streamId] ?? 0 } : undefined);
   }, []);
 
+  /** A chat's last mode, as the server stored it or a pick here set it. */
+  const recordThreadMode = useCallback((convId: string, next: ChatPermissionMode | null) => {
+    setConversations((prev) =>
+      prev.some((c) => c.id === convId && (c.permissionMode ?? null) !== next)
+        ? prev.map((c) => (c.id === convId ? { ...c, permissionMode: next } : c))
+        : prev,
+    );
+  }, []);
+  /** Read the chat's stored mode again — see useAgentSession. */
+  const refreshThreadMode = useCallback((convId: string) => {
+    getConversation(convId)
+      .then((c) => { recordThreadMode(convId, chatModeOf(c.permissionMode)); })
+      .catch(() => undefined);
+  }, [recordThreadMode]);
+
   const setActiveId = useCallback((id: string | null) => {
     activeIdRef.current = id;
     if (id) freshRef.current = false;
@@ -472,6 +501,7 @@ export function useChatSession(
     // heard of them, and the id gets swapped for the real one as soon as
     // turn.started arrives, no fetch required.
     if (!id || !isServerConvId(id)) return;
+    refreshThreadMode(id);
     // Its progress reviews so far: their cards, after a reload.
     loadRunReviews(id);
     // What a routine's runs spawned before this session. Not asked for a
@@ -523,7 +553,7 @@ export function useChatSession(
         // request already reported what it learned (lib/connectionMonitor.ts).
         watchConversation(id);
       });
-  }, [recordPaging, watchConversation, loadSubAgents, loadRunReviews]);
+  }, [recordPaging, watchConversation, loadSubAgents, loadRunReviews, refreshThreadMode]);
 
   /** Renames the pending optimistic user bubble (if any) to its real
    * server-assigned id, in place — call this before any id-based upsert of
@@ -868,6 +898,15 @@ export function useChatSession(
             return { ...prev, [convId]: foldStageCard(have ?? null, event.stream_id, stageSnapshot, Date.now()) };
           });
         }
+        // The run's mode now (#311), for the switch to follow.
+        setRunModeByConv((prev) => {
+          const tracked = streamingByConvRef.current[convId];
+          if (tracked && tracked.streamId !== event.stream_id && event.status !== 'active') return prev;
+          const next = event.status === 'active' ? chatModeOf(event.snapshot.mode) : null;
+          if ((prev[convId] ?? null) === next) return prev;
+          if (!next) return Object.fromEntries(Object.entries(prev).filter(([key]) => key !== convId));
+          return { ...prev, [convId]: next };
+        });
         if (event.status !== 'active') {
           // A reconnect's catch-up re-syncs the conversation's last few
           // runs, not just the current one — an older, already-finished
@@ -990,6 +1029,10 @@ export function useChatSession(
           });
         }
         deviceRef.current.onEvent(convId, event.stream_id, inner, arrivedAt);
+        if (inner.kind === 'run.mode') {
+          const next = chatModeOf(inner.mode);
+          if (next) setRunModeByConv((prev) => (prev[convId] === next ? prev : { ...prev, [convId]: next }));
+        }
         if (inner.kind === 'check.start' || inner.kind === 'check.end' || inner.kind === 'tool.result') {
           setCheckingByConv((prev) => {
             const have = prev[convId] ?? null;
@@ -1055,8 +1098,13 @@ export function useChatSession(
           if (!(convId in prev)) return prev;
           return Object.fromEntries(Object.entries(prev).filter(([key]) => key !== convId));
         });
-        // Nor a location request, nor a check.
+        // Nor a location request, nor a check, nor the run's mode.
         deviceRef.current.onStreamEnd(event.conversation_id);
+        setRunModeByConv((prev) => {
+          const convId = event.conversation_id;
+          if (!(convId in prev)) return prev;
+          return Object.fromEntries(Object.entries(prev).filter(([key]) => key !== convId));
+        });
         setCheckingByConv((prev) => {
           const convId = event.conversation_id;
           if (!(convId in prev)) return prev;
@@ -1102,6 +1150,9 @@ export function useChatSession(
         runLimits?.current?.onChange(event.conversation_id, {
           progressReviewOff: event.progress_review_off,
         });
+      } else if (event.type === 'conversation.mode') {
+        // The owner picked or sent on another device (or this one).
+        recordThreadMode(event.conversation_id, chatModeOf(event.mode));
       } else if (event.type === 'conversation.renamed') {
         // Its owner renamed it, here or on another device: the sidebar row and
         // the open header both read the row's title, so one update moves both —
@@ -1202,6 +1253,9 @@ export function useChatSession(
         attempt = 0;
         trackSocket(SOCKET_KEY, 'open');
         resubscribeKnown();
+        // Whatever was picked on the open chat while this socket was away.
+        const openId = activeIdRef.current;
+        if (openId && isServerConvId(openId)) refreshThreadMode(openId);
         // A new socket has heard no liveness notices and the server does not
         // replay them: clear what the last one said, and ask again for the
         // list on screen (#282).
@@ -1262,7 +1316,7 @@ export function useChatSession(
       untrackSocket(SOCKET_KEY);
       wsRef.current?.close();
     };
-  }, [token, endpoint, setActiveId, showToast, clearStream, setStreamingByConv, promotePendingUserMsg, hasOlderHistory, isSubAgentConv, onSubAgentEvent, onSubAgentSync, onSubAgentStreamSync, onSubAgentStreamEvent, onSubAgentStreamEnd, resubscribeSubAgents, forgetSpawnedBy, forgetRemovedCursor, observeRunNotice, onRunSocketOpen, runLimits, loadRunReviews, onReviewSync, onReviewEvent, onReviewEnd, resyncRun, onSubAgentStale]);
+  }, [token, endpoint, setActiveId, showToast, clearStream, setStreamingByConv, promotePendingUserMsg, hasOlderHistory, isSubAgentConv, onSubAgentEvent, onSubAgentSync, onSubAgentStreamSync, onSubAgentStreamEvent, onSubAgentStreamEnd, resubscribeSubAgents, forgetSpawnedBy, forgetRemovedCursor, observeRunNotice, onRunSocketOpen, runLimits, loadRunReviews, onReviewSync, onReviewEvent, onReviewEnd, resyncRun, onSubAgentStale, recordThreadMode, refreshThreadMode]);
 
   const handleSend = useCallback(
     (text: string, model: string, attachments?: AttachmentRef[]) => {
@@ -1305,7 +1359,7 @@ export function useChatSession(
         };
         setConversations((prev) => [newConv, ...prev]);
         setActiveId(newConv.id);
-        if (!sendChatMessage(wsRef.current, text, model, undefined, undefined, refs, localMsgId, pendingMcp?.current, pendingStage?.current, thinking?.current, runLimits?.current?.pending)) {
+        if (!sendChatMessage(wsRef.current, text, model, undefined, undefined, refs, localMsgId, pendingMcp?.current, pendingStage?.current, thinking?.current, runLimits?.current?.pending, modeRef.current)) {
           // Undo, don't just toast. The bubble was already painted, and the
           // cache-on-settle effect would have persisted a message that was
           // never sent into the user's "saved copy" — replayed on every
@@ -1326,7 +1380,7 @@ export function useChatSession(
               : c,
           ),
         );
-        if (!sendChatMessage(wsRef.current, text, model, id, undefined, refs, localMsgId, undefined, undefined, thinking?.current)) {
+        if (!sendChatMessage(wsRef.current, text, model, id, undefined, refs, localMsgId, undefined, undefined, thinking?.current, undefined, modeRef.current)) {
           setConversations((prev) =>
             prev.map((c) => (c.id === id ? { ...c, msgs: c.msgs.filter((m) => m.id !== localMsgId) } : c)),
           );
@@ -1362,8 +1416,8 @@ export function useChatSession(
       const clientRef = newClientRef();
       sendsRef.current.remember(clientRef, retrySend(clientRef));
       const sent = opts.continue
-        ? sendContinue(wsRef.current, 'chat', { conversationId: id, model, clientRef, thinkingLevel: thinking?.current })
-        : sendRetry(wsRef.current, 'chat', { conversationId: id, model, clientRef, thinkingLevel: thinking?.current });
+        ? sendContinue(wsRef.current, 'chat', { conversationId: id, model, clientRef, thinkingLevel: thinking?.current, mode: modeRef.current })
+        : sendRetry(wsRef.current, 'chat', { conversationId: id, model, clientRef, thinkingLevel: thinking?.current, mode: modeRef.current });
       if (!sent) showToast(NOT_SENT_RECONNECTING);
       else dismissStageCard(id);
       return sent;
@@ -1679,6 +1733,34 @@ export function useChatSession(
 
   // Absent for a thread whose history was never fetched — the record type
   // does not say so, hence the cast.
+  // The switch follows the chat on screen (#311): its last mode, else its live
+  // run's, on opening it, on a load and on a reconnect; and the run's mode
+  // whenever that changes, from any device. See followSelector.
+  const activeRunMode = activeId ? (runModeByConv[activeId] ?? null) : null;
+  const activeStoredMode = chatModeOf(ownStoredMode(conversations.find((c) => c.id === activeId)));
+  const followedRef = useRef<SelectorSource<ChatPermissionMode> | null>(null);
+  useEffect(() => {
+    const next: SelectorSource<ChatPermissionMode> = { convId: activeId, runMode: activeRunMode, storedMode: activeStoredMode };
+    const prev = followedRef.current;
+    followedRef.current = next;
+    setModeState((selector) => followSelector(selector, prev, next));
+  }, [activeId, activeRunMode, activeStoredMode]);
+
+  /** The switch moves only if the server heard it — see useAgentSession. On
+   * a chat the server knows, the pick is that chat's, and switches a run
+   * going there at once. */
+  const handleModeChange = useCallback((next: ChatPermissionMode): boolean => {
+    const convId = activeIdRef.current;
+    const serverConvId = convId && isServerConvId(convId) ? convId : undefined;
+    if (isOffline() || !wsRef.current || !setChatMode(wsRef.current, next, serverConvId)) {
+      showToast(NOT_SENT_RECONNECTING, 4000);
+      return false;
+    }
+    setModeState(next);
+    if (serverConvId) recordThreadMode(serverConvId, next);
+    return true;
+  }, [showToast, recordThreadMode]);
+
   // The server says the open thread's run waits on a person, and this device
   // has no prompt for it: an approval lost with a socket, or a snapshot that
   // never came. Ask for the run afresh, once in a while, rather than show a
@@ -1732,6 +1814,9 @@ export function useChatSession(
     pendingApproval: activeId ? (pendingApprovalByConv[activeId] ?? null) : null,
     /** The open thread's call under auto mode's permission check, or null. */
     checking: activeId ? (checkingByConv[activeId] ?? null) : null,
+    /** The Manual/Auto switch, and moving it. */
+    mode,
+    handleModeChange,
     /** The server says the open thread waits on a person this device has no
      * prompt for yet; the run has been asked for afresh. */
     restoring,

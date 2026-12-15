@@ -2021,6 +2021,9 @@ export interface Routine {
    * silently run on something else.
    */
   model: string | null;
+  /** The mode its runs start in, as a chat's: Auto unless set to Manual.
+   * Absent from an older server, whose routines' runs were Manual. */
+  permissionMode?: import("@loxaic/types").ChatPermissionMode;
   createdAt: string;
   lastRunAt: string | null;
   nextRunAt: string | null;
@@ -2172,6 +2175,7 @@ export async function createRoutine(input: {
   cron: string;
   prompt: string;
   model: string;
+  permissionMode?: import("@loxaic/types").ChatPermissionMode;
 }): Promise<Routine> {
   return (
     await authedFetch("/v1/routines", {
@@ -2187,7 +2191,7 @@ export async function updateRoutine(
   // No `null` for model: it can be changed, never removed — the server
   // refuses it, because a routine that once had one and now does not would
   // start failing its runs for a reason nobody chose.
-  patch: Partial<{ name: string; cron: string; prompt: string; enabled: boolean; model: string }>,
+  patch: Partial<{ name: string; cron: string; prompt: string; enabled: boolean; model: string; permissionMode: import("@loxaic/types").ChatPermissionMode }>,
 ): Promise<Routine> {
   return (
     await authedFetch(`/v1/routines/${id}`, {
@@ -3151,6 +3155,7 @@ export type {
   ContextCategory,
   ContextPart,
   PermissionMode,
+  ChatPermissionMode,
   Todo,
   WaitDeadlineFields,
   PromptStats,
@@ -3332,6 +3337,8 @@ export function sendChatMessage(
   thinkingLevel?: import("@loxaic/types").ThinkingLevel,
   /** Run limits turned off before the conversation existed; as `mcpOverrides`. */
   runLimits?: import("@loxaic/types").RunLimitChoices,
+  /** The chat's Manual/Auto switch. Absent: Manual, as an older client gets. */
+  mode?: import("@loxaic/types").ChatPermissionMode,
 ): boolean {
   return trySend(ws, {
     type: "chat.send",
@@ -3345,6 +3352,7 @@ export function sendChatMessage(
     ...(contextStage !== undefined ? { context_stage: contextStage } : {}),
     ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
     ...(runLimits ? { run_limits: runLimits } : {}),
+    ...(mode ? { mode } : {}),
     // This device's zone, read now: the model is told the local date and time
     // with every message (the server's clock, this zone).
     local_time: deviceLocalTime(),
@@ -3412,7 +3420,8 @@ export function sendRetry(
     type: `${surface}.retry`,
     conversation_id: input.conversationId,
     model: input.model ?? "default",
-    ...(surface === "agent" && input.mode ? { mode: input.mode } : {}),
+    // A chat has no Planning; the server would take it as Manual anyway.
+    ...(input.mode && (surface === "agent" || input.mode !== "planning") ? { mode: input.mode } : {}),
     ...(input.clientRef ? { client_ref: input.clientRef } : {}),
     ...(input.thinkingLevel ? { thinking_level: input.thinkingLevel } : {}),
     ...(input.restoreFiles ? { restore_files: true } : {}),
@@ -3438,7 +3447,8 @@ export function sendContinue(
     type: `${surface}.continue`,
     conversation_id: input.conversationId,
     model: input.model ?? "default",
-    ...(surface === "agent" && input.mode ? { mode: input.mode } : {}),
+    // A chat has no Planning; the server would take it as Manual anyway.
+    ...(input.mode && (surface === "agent" || input.mode !== "planning") ? { mode: input.mode } : {}),
     ...(input.clientRef ? { client_ref: input.clientRef } : {}),
     ...(input.thinkingLevel ? { thinking_level: input.thinkingLevel } : {}),
   });
@@ -3487,6 +3497,12 @@ export function watchConversationRuns(ws: WebSocket, conversationIds: string[]):
 
 export function stopStream(ws: WebSocket, streamId: string): boolean {
   return trySend(ws, { type: "stream.stop", stream_id: streamId });
+}
+
+/** A chat's (or a routine's chat's) Manual/Auto switch, as `setAgentMode`
+ * is the agent's. An older server ignores it. */
+export function setChatMode(ws: WebSocket, mode: import("@loxaic/types").ChatPermissionMode, conversationId?: string): boolean {
+  return trySend(ws, { type: "chat.mode", mode, ...(conversationId ? { conversation_id: conversationId } : {}) });
 }
 
 /** `conversationId` makes it the thread's mode, and switches a run going

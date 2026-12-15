@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { followSelector, modeChangeNotice, ownStoredMode, type SelectorSource } from './modeSelector';
+import { followSelector, modeChangeNotice, ownStoredMode, type SelectorSource, chatModeOf } from './modeSelector';
 
 const at = (convId: string | null, runMode: SelectorSource['runMode'], storedMode: SelectorSource['storedMode']): SelectorSource => ({
   convId,
@@ -87,5 +87,21 @@ describe('what a pick says when it does not reach the run', () => {
   it('says Planning, in or out, waits for the next message', () => {
     expect(modeChangeNotice('manual', 'planning')).toBe('Planning starts with your next message. This run stays in Manual.');
     expect(modeChangeNotice('planning', 'auto')).toBe('Auto starts with your next message. This run stays in Planning.');
+  });
+});
+
+describe('chatModeOf', () => {
+  it('is a chat’s Manual or Auto, and nothing for Planning or none', () => {
+    expect(chatModeOf('manual')).toBe('manual');
+    expect(chatModeOf('auto')).toBe('auto');
+    expect(chatModeOf('planning')).toBeNull();
+    expect(chatModeOf(null)).toBeNull();
+    expect(chatModeOf(undefined)).toBeNull();
+  });
+
+  it('follows a chat’s stored mode on opening it, and keeps the pick for a new chat', () => {
+    // A new chat (no id) keeps what the switch says: Auto to begin with.
+    expect(followSelector('auto', null, { convId: null, runMode: null, storedMode: null })).toBe('auto');
+    expect(followSelector<'manual' | 'auto'>('auto', null, { convId: 'c1', runMode: null, storedMode: 'manual' })).toBe('manual');
   });
 });

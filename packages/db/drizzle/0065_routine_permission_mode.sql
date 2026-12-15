@@ -1,0 +1,1 @@
+ALTER TABLE "routines" ADD COLUMN "permission_mode" text DEFAULT 'auto' NOT NULL;

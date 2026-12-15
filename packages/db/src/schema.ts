@@ -590,6 +590,13 @@ export const routines = pgTable("routines", {
    * edits the routine and picks a model.
    */
   model: text("model"),
+  /**
+   * The mode its runs start in, as a chat's would: Auto, the default for
+   * every chat, has auto mode's permission check decide each command that is
+   * not read-only (where the sandbox does not contain it), asking the owner
+   * only when the check does; Manual asks about every one. Never Planning.
+   */
+  permissionMode: text("permission_mode", { enum: ["manual", "auto"] }).notNull().default("auto"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   lastRunAt: timestamp("last_run_at"),
   nextRunAt: timestamp("next_run_at"),

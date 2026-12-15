@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import type { ChatPermissionMode } from '@loxaic/api-client';
+import { ModeSwitch } from '@/components/agent/ModeSwitch';
 import {
   Modal,
   ModalBackdrop,
@@ -24,10 +26,13 @@ import { useServerReachable } from '@/lib/connection';
 import { DisconnectedNote } from '@/components/shell/DisconnectedNote';
 import type { Routine } from '@loxaic/api-client';
 
+/** A routine's modes, as a chat's: no Planning. */
+const ROUTINE_MODES = ['manual', 'auto'] as const;
+
 interface RoutineModalProps {
   open: boolean;
   onClose: () => void;
-  onSave: (input: { name: string; cron: string; prompt: string; model: string }) => Promise<void>;
+  onSave: (input: { name: string; cron: string; prompt: string; model: string; permissionMode: ChatPermissionMode }) => Promise<void>;
   editing?: Routine | null;
   /**
    * The model this routine will run on, and the picker that changes it.
@@ -58,6 +63,7 @@ export function RoutineModal({
   const [name, setName] = useState('');
   const [prompt, setPrompt] = useState('');
   const [cron, setCron] = useState('0 9 * * 1-5');
+  const [permissionMode, setPermissionMode] = useState<ChatPermissionMode>('auto');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const reachable = useServerReachable();
@@ -67,6 +73,7 @@ export function RoutineModal({
       setName(editing?.name ?? '');
       setPrompt(editing?.prompt ?? '');
       setCron(editing?.cron ?? '0 9 * * 1-5');
+      setPermissionMode(editing?.permissionMode ?? 'auto');
       setError(null);
       setSaving(false);
     }
@@ -88,7 +95,7 @@ export function RoutineModal({
     }
     setSaving(true);
     try {
-      await onSave({ name: name.trim(), cron, prompt, model });
+      await onSave({ name: name.trim(), cron, prompt, model, permissionMode });
       onClose();
     } catch (err) {
       // The server's own words. It refuses a cron it could never schedule and
@@ -153,6 +160,23 @@ export function RoutineModal({
                 </Text>
                 <Icon as={ChevronRight} size="sm" className="shrink-0 text-muted-foreground" />
               </Pressable>
+            </VStack>
+
+            <VStack space="xs">
+              <Text size="xs" className="text-muted-foreground">
+                Mode
+              </Text>
+              {/* As a chat's switch: Auto has auto mode's check decide each
+                  command, asking only when it does; Manual asks about every
+                  one, and nobody may be watching a routine run to answer. */}
+              <HStack className="items-center justify-between">
+                <Text size="xs" className="min-w-0 shrink text-muted-foreground">
+                  {permissionMode === 'auto'
+                    ? 'Each command that changes anything is checked first; you are asked only when the check sends it to you.'
+                    : 'You are asked before every command that changes anything.'}
+                </Text>
+                <ModeSwitch modes={ROUTINE_MODES} testIDBase="routineModal.mode" mode={permissionMode} onChange={setPermissionMode} />
+              </HStack>
             </VStack>
 
             <VStack space="xs">

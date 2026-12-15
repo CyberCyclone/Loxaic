@@ -9,14 +9,14 @@ import type { PermissionMode } from '@loxaic/api-client';
  */
 
 /** What the selector follows on the thread on screen. */
-export interface SelectorSource {
+export interface SelectorSource<M extends PermissionMode = PermissionMode> {
   /** The thread on screen, or null for a new one not yet sent. */
   convId: string | null;
   /** Its live run's mode as the server says it is, or null with none going. */
-  runMode: PermissionMode | null;
+  runMode: M | null;
   /** The thread's last mode, as the server stored it — the owner's own,
    * so null for anyone else (`ownStoredMode`) — or null if never. */
-  storedMode: PermissionMode | null;
+  storedMode: M | null;
 }
 
 /**
@@ -44,7 +44,7 @@ export function ownStoredMode(conv: { role?: 'viewer' | 'editor' | 'owner'; perm
  * a new last mode (a pick on another device, the row read late) unless the
  * selector was moved away from the old one here.
  */
-export function followSelector(selector: PermissionMode, prev: SelectorSource | null, next: SelectorSource): PermissionMode {
+export function followSelector<M extends PermissionMode>(selector: M, prev: SelectorSource<M> | null, next: SelectorSource<M>): M {
   if (next.convId === null) return selector;
   if (prev?.convId !== next.convId) return next.storedMode ?? next.runMode ?? selector;
   if (next.runMode !== null && next.runMode !== prev.runMode) return next.runMode;
@@ -66,4 +66,10 @@ export function modeChangeNotice(runMode: PermissionMode | null, picked: Permiss
   if (runMode === null || runMode === picked) return null;
   if (runMode !== 'planning' && picked !== 'planning') return null;
   return `${MODE_LABELS[picked]} starts with your next message. This run stays in ${MODE_LABELS[runMode]}.`;
+}
+
+/** A mode as a chat's switch shows it: a chat has no Planning, so a stored
+ * Planning (a thread from elsewhere) is no mode at all here. */
+export function chatModeOf(mode: PermissionMode | null | undefined): Exclude<PermissionMode, 'planning'> | null {
+  return mode === 'manual' || mode === 'auto' ? mode : null;
 }

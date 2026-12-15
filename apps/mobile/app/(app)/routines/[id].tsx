@@ -18,6 +18,7 @@ import { ThreadList } from '@/components/chat/ThreadList';
 import { MessageList } from '@/components/chat/MessageList';
 import { CHAT_APPROVAL_IDS } from '@/components/agent/ToolApprovalSheet';
 import { PermissionBar } from '@/components/agent/PermissionBar';
+import { ModeSwitch } from '@/components/agent/ModeSwitch';
 import { RunStatusLine } from '@/components/chat/RunStatusLine';
 import { ToolCardStatesContext } from '@/components/chat/ToolCardStates';
 import { threadRunView } from '@/lib/runPhase';
@@ -68,6 +69,9 @@ import type { Conversation } from '@/lib/types';
  * button: a routine's chats exist because its runs created them, so the same
  * corner offers Run now instead.
  */
+/** A routine chat's modes, as a chat's: no Planning. */
+const ROUTINE_CHAT_MODES = ['manual', 'auto'] as const;
+
 export default function RoutineChatScreen() {
   const connection = useConnection();
   const router = useRouter();
@@ -172,6 +176,8 @@ export default function RoutineChatScreen() {
     pendingApproval,
     checking,
     restoring,
+    mode,
+    handleModeChange,
     pendingDevice,
     locationAction,
     answerLocation,
@@ -468,6 +474,11 @@ export default function RoutineChatScreen() {
           backTestID="routineChat.back"
           right={
             <HStack space="xs" className="items-center">
+              {/* This chat's run, as a chat's switch: the routine's own mode
+                  (its editor) is what each scheduled run starts in. */}
+              {activeConv && (
+                <ModeSwitch modes={ROUTINE_CHAT_MODES} testIDBase="routineChat.mode" mode={mode} onChange={(next) => { handleModeChange(next); }} />
+              )}
               {breakpoint !== 'wide' && (
                 <Pressable
                   testID="routineChat.threadList.toggle"

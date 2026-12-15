@@ -1,3 +1,4 @@
+import { isChatPermissionMode } from "@loxaic/types";
 import type { FastifyInstance } from "fastify";
 import cron from "node-cron";
 import { eq, and, desc, isNull, count } from "@loxaic/db";
@@ -38,6 +39,14 @@ async function rejectionFor(userId: string, input: { cron?: string; model?: stri
   return null;
 }
 
+/** A routine's mode is Manual or Auto, as a chat's is; absent keeps what is
+ * there (Auto for a new one). Planning, or anything else, is refused rather
+ * than ignored, so a client cannot believe it set it. */
+function modeRejection(permissionMode: unknown): string | null {
+  if (permissionMode === undefined || isChatPermissionMode(permissionMode)) return null;
+  return 'A routine runs in "manual" or "auto" mode.';
+}
+
 export function routineRoutes(app: FastifyInstance) {
   app.get("/v1/routines", async (request, reply) => {
     const userId = await authenticate(request, reply);
@@ -50,22 +59,31 @@ export function routineRoutes(app: FastifyInstance) {
 
   app.post("/v1/routines", async (request, reply) => {
     const userId = await authenticate(request, reply);
-    const { name, cron: cronExpr, prompt, model } = request.body as {
+    const { name, cron: cronExpr, prompt, model, permissionMode } = request.body as {
       name: string;
       cron: string;
       prompt: string;
       // Absent only from an older client. That routine fails every run, with
       // the reason in the run's own chat, until someone picks a model.
       model?: string | null;
+      // Absent from an older client: Auto, like every chat.
+      permissionMode?: unknown;
     };
-    const rejection = await rejectionFor(userId, { cron: cronExpr, model });
+    const rejection = (await rejectionFor(userId, { cron: cronExpr, model })) ?? modeRejection(permissionMode);
     if (rejection) {
       reply.code(400);
       return { error: rejection };
     }
     const [r] = await db
       .insert(routines)
-      .values({ ownerId: userId, name, cron: cronExpr, prompt, model: model ?? null })
+      .values({
+        ownerId: userId,
+        name,
+        cron: cronExpr,
+        prompt,
+        model: model ?? null,
+        ...(isChatPermissionMode(permissionMode) ? { permissionMode } : {}),
+      })
       .returning();
     scheduleRoutine(r.id, r.cron);
     return r;
@@ -79,12 +97,13 @@ export function routineRoutes(app: FastifyInstance) {
       return { error: "Not found" };
     }
 
-    const { name, cron: cronExpr, prompt, enabled, model } = request.body as {
+    const { name, cron: cronExpr, prompt, enabled, model, permissionMode } = request.body as {
       name?: string;
       cron?: string;
       prompt?: string;
       enabled?: boolean;
       model?: string | null;
+      permissionMode?: unknown;
     };
     // A model can be changed but never removed: a routine that once had one
     // and now does not would start failing its runs for a reason nobody chose.
@@ -92,7 +111,7 @@ export function routineRoutes(app: FastifyInstance) {
       reply.code(400);
       return { error: "A routine needs a model. Choose a different one instead of removing it." };
     }
-    const rejection = await rejectionFor(userId, { cron: cronExpr, model });
+    const rejection = (await rejectionFor(userId, { cron: cronExpr, model })) ?? modeRejection(permissionMode);
     if (rejection) {
       reply.code(400);
       return { error: rejection };
@@ -104,6 +123,7 @@ export function routineRoutes(app: FastifyInstance) {
     if (prompt !== undefined) patch.prompt = prompt;
     if (enabled !== undefined) patch.enabled = enabled;
     if (model !== undefined) patch.model = model;
+    if (isChatPermissionMode(permissionMode)) patch.permissionMode = permissionMode;
 
     const [updated] = await db
       .update(routines)

@@ -12,6 +12,15 @@ import { parseProgressNote, type ReviewAction, type ReviewMode, type ReviewVerdi
  * agent-loop *logic* (toolRequiresApproval etc.), this is only the wire shape. */
 export type PermissionMode = "planning" | "manual" | "auto";
 
+/** The modes a chat (a routine's included) can be in: never Planning, which
+ * is the agent's alone. */
+export type ChatPermissionMode = Exclude<PermissionMode, "planning">;
+
+/** Whether a value off the wire is a chat's mode. */
+export function isChatPermissionMode(value: unknown): value is ChatPermissionMode {
+  return value === "manual" || value === "auto";
+}
+
 /**
  * What a client needs to say truthfully what an approval's buttons do (#266).
  * Both are facts about the run that is asking, fixed when it started. A
@@ -1299,6 +1308,10 @@ export type ClientMessage =
        * local date and time with this message. Absent (an older client) means
        * the message carries none. */
       local_time?: ClientLocalTime;
+      /** The chat's mode for this run: Auto (the client's default) has auto
+       * mode's permission check decide each command, Manual asks about every
+       * one. Absent (an older client, which offers no switch) means Manual. */
+      mode?: ChatPermissionMode;
     }
   | {
       type: "agent.send";
@@ -1342,6 +1355,8 @@ export type ClientMessage =
       /** Put back the files the reply's turn edited before answering again.
        * Ignored when the retry keeps the reply's steps, whose edits stay. */
       restore_files?: boolean;
+      /** As on `chat.send`. */
+      mode?: ChatPermissionMode;
     }
   | {
       type: "agent.retry";
@@ -1363,6 +1378,8 @@ export type ClientMessage =
       model?: string;
       client_ref?: string;
       thinking_level?: ThinkingLevel;
+      /** As on `chat.send`. */
+      mode?: ChatPermissionMode;
     }
   | {
       type: "agent.continue";
@@ -1409,6 +1426,13 @@ export type ClientMessage =
    * echoed back.
    */
   | { type: "agent.mode"; mode: PermissionMode; conversation_id?: string }
+  /**
+   * A chat's mode switch moved: `agent.mode`'s rules for a chat or a
+   * routine's chat. From the run's sender, a run going there switches between
+   * Manual and Auto at once; from the owner, the chat remembers it. Anyone
+   * else, and a message without an id, changes nothing.
+   */
+  | { type: "chat.mode"; mode: ChatPermissionMode; conversation_id?: string }
   /** `stream_id` names the run being answered. Call ids are the model's own and
    * repeat (`call_0`), and a thread can now have a parent and its sub-agents
    * each waiting on one — so a client that knows the stream says so, and that

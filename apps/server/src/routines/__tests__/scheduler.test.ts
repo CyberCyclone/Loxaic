@@ -186,6 +186,27 @@ describe("a routine run is a real run", () => {
   });
 });
 
+describe("a routine run starts in the routine's mode", () => {
+  it("is Auto unless the routine says Manual, as a person's chat would be", async () => {
+    const auto = await makeRoutine({ name: "Auto by default" });
+    expect(auto.permissionMode).toBe("auto");
+    const autoRun = await executeRoutine(auto.id);
+    if (!autoRun) throw new Error("no run started");
+    const autoRow = await waitForRunFinished(autoRun);
+    // The run's mode is recorded on its chat, the owner's own send.
+    const autoConv = await db.query.conversations.findFirst({ where: eq(conversations.id, autoRow.conversationId) });
+    expect(autoConv?.permissionMode).toBe("auto");
+
+    const manual = await makeRoutine({ name: "Asks first" });
+    await db.update(routines).set({ permissionMode: "manual" }).where(eq(routines.id, manual.id));
+    const manualRun = await executeRoutine(manual.id);
+    if (!manualRun) throw new Error("no run started");
+    const manualRow = await waitForRunFinished(manualRun);
+    const manualConv = await db.query.conversations.findFirst({ where: eq(conversations.id, manualRow.conversationId) });
+    expect(manualConv?.permissionMode).toBe("manual");
+  });
+});
+
 describe("a routine run is dated", () => {
   async function sentBlockOf(runId: string) {
     const row = await waitForRunFinished(runId);
