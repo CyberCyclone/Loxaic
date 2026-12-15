@@ -21,10 +21,12 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
   },
 }));
 
-const { hydrateStorage, getItem } = await import('./storage');
+const { hydrateStorage, getItem, onStorageHydrated, isStorageHydrated, __resetStorageForTest } =
+  await import('./storage');
 
 describe('hydrateStorage on native', () => {
   beforeEach(() => {
+    __resetStorageForTest();
     asyncStore.clear();
     asyncStore.set('loxaic-theme', 'light');
     asyncStore.set('loxaic-smart-routing', '{"enabled":true}');
@@ -35,5 +37,33 @@ describe('hydrateStorage on native', () => {
     await hydrateStorage();
     expect(getItem('loxaic-smart-routing')).toBe('{"enabled":true}');
     expect(getItem('loxaic-theme')).toBe('light');
+  });
+
+  it('does not notify before hydration and notifies after it', async () => {
+    const seen: number[] = [];
+    const unsubscribe = onStorageHydrated(() => { seen.push(1); });
+    // The cache is still empty at registration: nothing fired yet.
+    expect(seen).toEqual([]);
+    expect(isStorageHydrated()).toBe(false);
+
+    await hydrateStorage();
+    expect(seen).toEqual([1]);
+    expect(isStorageHydrated()).toBe(true);
+
+    // The flip fired once; a later registration runs immediately instead.
+    const later: number[] = [];
+    onStorageHydrated(() => { later.push(1); });
+    expect(later).toEqual([1]);
+
+    unsubscribe(); // a no-op once fired
+    expect(seen).toEqual([1]);
+  });
+
+  it('notifies even when there were no keys to read', async () => {
+    asyncStore.clear();
+    const seen: number[] = [];
+    onStorageHydrated(() => { seen.push(1); });
+    await hydrateStorage();
+    expect(seen).toEqual([1]);
   });
 });

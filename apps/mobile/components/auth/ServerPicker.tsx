@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'expo-router';
 import { Platform } from 'react-native';
 import { Box } from '@/components/ui/box';
@@ -9,7 +9,7 @@ import { Input, InputField } from '@/components/ui/input';
 import { Button, ButtonText, ButtonSpinner } from '@/components/ui/button';
 import { Pressable } from '@/components/ui/pressable';
 import { currentEndpoint, electronBridge, refreshEndpoint, setEndpoint } from '@/lib/endpoint';
-import { getItem, setItem, removeItem } from '@/lib/storage';
+import { getItem, onStorageHydrated, setItem, removeItem } from '@/lib/storage';
 import { normalizeUrl, tailnetHint } from '@/lib/server-address';
 import { desktopServerAddress } from '@/lib/instanceAddress';
 import { useInstanceState } from '@/hooks/useInstanceState';
@@ -67,6 +67,21 @@ export function ServerPicker({
   // Null off the desktop. Followed rather than read once, so a Connect made
   // in onboarding shows here without a remount.
   const instance = useInstanceState();
+
+  // On native the first read above can run before hydrateStorage() has filled
+  // the cache and miss a stored override (lib/storage.ts). Re-read once
+  // hydration lands, unless the field has been typed in since: a half-typed
+  // address outranks whatever storage held.
+  const touched = useRef(false);
+  useEffect(() => {
+    const mountValue = getItem('loxaic-endpoint') ?? currentEndpoint() ?? '';
+    return onStorageHydrated(() => {
+      if (touched.current) return;
+      const stored = getItem('loxaic-endpoint') ?? currentEndpoint() ?? '';
+      if (stored === mountValue) return;
+      setUrl(stored);
+    });
+  }, []);
 
   // The result line appears after the keyboard has already lifted the form,
   // and nothing moves it again: on iOS the second line of a two-line message
@@ -206,7 +221,7 @@ export function ServerPicker({
             testID="login.server.input"
             placeholder="https://box.tail1234.ts.net"
             value={url}
-            onChangeText={(v) => { setUrl(v); setResult(null); }}
+            onChangeText={(v) => { touched.current = true; setUrl(v); setResult(null); }}
             autoCapitalize="none"
             autoCorrect={false}
             keyboardType="url"

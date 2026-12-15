@@ -26,10 +26,34 @@ export function isStorageHydrated(): boolean {
   return hydrated;
 }
 
+// Listeners for the hydration flip, so a value read at mount (a module-level
+// latch, a useState initialiser) can re-read once the cache is filled. They
+// fire at most once per app start — after that the cache never empties again.
+const hydrationListeners = new Set<() => void>();
+
+/**
+ * Runs `cb` when the native cache has been filled from AsyncStorage, and
+ * immediately when it already has (web, or a second call after hydration).
+ * A read taken before hydration misses keys that are in storage (see the
+ * module doc); this is how such a reader gets the value back without
+ * guessing at timings. The unsubscribe is a no-op once fired.
+ */
+export function onStorageHydrated(cb: () => void): () => void {
+  if (hydrated) {
+    cb();
+    return () => undefined;
+  }
+  hydrationListeners.add(cb);
+  return () => {
+    hydrationListeners.delete(cb);
+  };
+}
+
 /** For tests only: pretend the app has just started. */
 export function __resetStorageForTest(): void {
   cache.clear();
   hydrated = Platform.OS === 'web';
+  hydrationListeners.clear();
 }
 
 const KNOWN_KEYS = [
@@ -76,6 +100,8 @@ export async function hydrateStorage(): Promise<void> {
     }
   } finally {
     hydrated = true;
+    for (const listener of [...hydrationListeners]) listener();
+    hydrationListeners.clear();
   }
 }
 
