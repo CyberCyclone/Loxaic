@@ -19,12 +19,16 @@ import { provisionAdmin, uniqueCreds, apiToken, type Credentials } from '../help
 import { shot } from '../helpers/screenshot.ts';
 import { browser } from '@wdio/globals';
 import { platform, tap, waitForAbsent, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
-import { MOCK_TOOL_DONE, SLOW_PROMPT, goToSurface, resetInferenceSettings, sendMessage, signUp } from '../helpers/app.ts';
+import { MOCK_TOOL_DONE, goToSurface, resetInferenceSettings, sendMessage, signUp } from '../helpers/app.ts';
 import { BASE_URL } from '../../scripts/standup.ts';
 
 const MODEL = 'llama-3.1-8b-instruct';
 /** The mock's `fs_write`, with no "[Mock] I'll use…" before it. */
 const WORDLESS_WRITE = 'without a word, write a file called notes';
+
+/** Holds the slot long enough to be seen in line behind (the mock's
+ * "take your time N": N ms before it replies). */
+const HOLD_PROMPT = 'take your time 20000 and think about this';
 
 /**
  * Another conversation of the same person's, sent from a connection of its
@@ -53,7 +57,10 @@ async function holdTheSlot(creds: Pick<Credentials, 'email' | 'password'>): Prom
     });
     ws.addEventListener('close', () => { resolve(); });
   });
-  ws.send(JSON.stringify({ type: 'chat.send', content: SLOW_PROMPT, model: MODEL }));
+  // Twenty seconds rather than the mock's usual eight: on a loaded phone
+  // lane, answering and the bar's confirmation can take most of eight, and
+  // the run then never queues at all.
+  ws.send(JSON.stringify({ type: 'chat.send', content: HOLD_PROMPT, model: MODEL }));
   await Promise.race([
     running,
     new Promise<never>((_, reject) => setTimeout(() => { reject(new Error('[e2e] the slot holder was never admitted')); }, 20_000)),
