@@ -173,6 +173,19 @@ export function withoutAnswering(pending: PendingApproval | null | undefined): P
 
 /** Whether an `approval.stale` reply is about this prompt. */
 export function staleFor(pending: PendingApproval | null | undefined, callId: string, streamId: string | undefined): boolean {
-  if (!pending || pending.callId !== callId) return false;
+  if (pending?.callId !== callId) return false;
   return !streamId || !pending.streamId || pending.streamId === streamId;
+}
+
+/**
+ * The server says the run waits on a person (`conversation.run` activity),
+ * and this device has neither a prompt nor a location request to show for
+ * it: something that should have arrived did not.
+ */
+export function approvalMissing(
+  activity: string | undefined,
+  pending: PendingApproval | null | undefined,
+  deviceRequest: unknown,
+): boolean {
+  return activity === 'awaiting_approval' && !pending && !deviceRequest;
 }

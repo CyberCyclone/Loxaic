@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ANSWER_CONFIRM_MS,
   answerOverdue,
+  approvalMissing,
   approvalKey,
   approvalStreamId,
   localDeadline,
@@ -121,5 +122,16 @@ describe('an answer, until the server confirms it', () => {
     expect(staleFor(asked, 'c1', 's2')).toBe(false);
     expect(staleFor(asked, 'c2', 's1')).toBe(false);
     expect(staleFor(null, 'c1', 's1')).toBe(false);
+  });
+});
+
+describe('approvalMissing', () => {
+  const asked = toPendingApproval({ call_id: 'c1', tool: 'bash', args: {} }, 1, undefined, 's1');
+  it('is when the server says the run waits on a person and nothing here shows what for', () => {
+    expect(approvalMissing('awaiting_approval', null, null)).toBe(true);
+    expect(approvalMissing('awaiting_approval', asked, null)).toBe(false);
+    expect(approvalMissing('awaiting_approval', null, { callId: 'c1' })).toBe(false);
+    expect(approvalMissing('running', null, null)).toBe(false);
+    expect(approvalMissing(undefined, null, null)).toBe(false);
   });
 });

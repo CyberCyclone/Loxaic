@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   cardKey,
   describeCall,
+  formatPhaseElapsed,
   liveToolStates,
   replyOutput,
   runningCall,
   runPhase,
+  threadRunView,
   toolCardState,
   type CardMessage,
   type RunPhaseInput,
@@ -159,5 +161,54 @@ describe('replyOutput', () => {
     expect(replyOutput([{ role: 'assistant', text: 'Let me check', tools: [{ tool: 'bash' }] }])).toBeNull();
     expect(replyOutput([{ role: 'user', text: 'hi' }])).toBeNull();
     expect(replyOutput([])).toBeNull();
+  });
+});
+
+describe('formatPhaseElapsed', () => {
+  it('says seconds, then minutes, then hours', () => {
+    expect(formatPhaseElapsed(0)).toBe('0s');
+    expect(formatPhaseElapsed(59_999)).toBe('59s');
+    expect(formatPhaseElapsed(192_000)).toBe('3m 12s');
+    expect(formatPhaseElapsed(3_840_000)).toBe('1h 4m');
+    expect(formatPhaseElapsed(-5)).toBe('0s');
+  });
+});
+
+describe('threadRunView', () => {
+  const msgs: CardMessage[] = [
+    { id: 'u1', role: 'user', text: 'what is nvfp4' },
+    { id: 'a1', role: 'assistant', text: 'Let me check', tools: [{ tool: 'bash', callId: 'c1', args: { command: 'curl -sL x' } }, { tool: 'bash', callId: 'c2', args: { command: 'curl -sL y' } }] },
+  ];
+
+  it('says what the run waits on, and marks the call it waits on and the one queued behind it', () => {
+    const { phase, cards } = threadRunView({ msgs, live: true, reachable: true, approval: { callId: 'c1', tool: 'bash', args: { command: 'curl -sL x' } } });
+    expect(phase).toMatchObject({ phase: 'awaitingApproval', text: 'Waiting for your permission to run curl -sL x' });
+    expect(cards.get(cardKey('a1', 'c1'))).toBe('awaiting');
+    // The second call has not been asked about yet; its run is going.
+    expect(cards.get(cardKey('a1', 'c2'))).toBe('running');
+  });
+
+  it('names the checked command from the thread', () => {
+    const { phase, cards } = threadRunView({ msgs, live: true, reachable: true, checking: { callId: 'c2', tool: 'bash' } });
+    expect(phase?.text).toBe('Checking curl -sL y before it runs (auto mode)');
+    expect(cards.get(cardKey('a1', 'c2'))).toBe('checking');
+  });
+
+  it('leaves a sub-agent’s approval off this thread’s cards', () => {
+    const { phase, cards } = threadRunView({
+      msgs,
+      live: true,
+      reachable: true,
+      approval: { callId: 'c1', tool: 'fs_write', args: { path: 'notes.md' } },
+      approvalFromSubAgent: true,
+    });
+    expect(phase?.text).toBe('A sub-agent is waiting for your permission to run notes.md');
+    expect(cards.get(cardKey('a1', 'c1'))).toBe('running');
+  });
+
+  it('says nothing, and no call will run, once the run is over', () => {
+    const { phase, cards } = threadRunView({ msgs, live: false, reachable: true });
+    expect(phase).toBeNull();
+    expect(cards.get(cardKey('a1', 'c1'))).toBe('notRun');
   });
 });

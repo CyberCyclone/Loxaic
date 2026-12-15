@@ -219,7 +219,7 @@ export function toolCardState(hasResult: boolean, key: string, states: ReadonlyM
  */
 export function replyOutput(msgs: readonly CardMessage[]): 'text' | 'thinking' | null {
   const last = msgs.at(-1);
-  if (!last || last.role !== 'assistant' || (last.tools?.length ?? 0) > 0) return null;
+  if (last?.role !== 'assistant' || (last.tools?.length ?? 0) > 0) return null;
   if (last.text) return 'text';
   if (last.thinking) return 'thinking';
   return null;
@@ -233,6 +233,85 @@ export function runningCall(msgs: readonly CardMessage[], states: ReadonlyMap<st
       const tool = tools[j];
       if (states.get(cardKey(msgs[i].id, tool.callId)) === 'running') return { tool: tool.tool, args: tool.args ?? {} };
     }
+  }
+  return null;
+}
+
+/** How long a phase has lasted, as the line says it: `12s`, `3m 12s`, `1h 4m`. */
+export function formatPhaseElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  if (total < 60) return `${String(total)}s`;
+  const minutes = Math.floor(total / 60);
+  if (minutes < 60) return `${String(minutes)}m ${String(total % 60)}s`;
+  return `${String(Math.floor(minutes / 60))}h ${String(minutes % 60)}m`;
+}
+
+/** What a screen knows about the thread on screen and its run. */
+export interface ThreadRunState {
+  msgs: readonly CardMessage[];
+  live: boolean;
+  stopping?: boolean;
+  reachable: boolean;
+  /** The approval on screen, and whether it is a sub-agent's. */
+  approval?: { callId: string; tool: string; args: Record<string, unknown>; answeringAt?: number } | null;
+  approvalFromSubAgent?: boolean;
+  location?: 'ask' | 'other' | null;
+  questions?: boolean;
+  plan?: boolean;
+  restoring?: boolean;
+  /** The call under the permission check, from the run's state. */
+  checking?: { callId: string; tool: string } | null;
+  queuePosition?: number | null;
+  loadingModel?: boolean;
+  reviewPaused?: boolean;
+  subagentsRunning?: number;
+}
+
+/**
+ * The run status line and every card's state for a thread, in one place, so
+ * the line and the cards never disagree and the chat and agent screens say
+ * the same thing about the same run.
+ */
+export function threadRunView(state: ThreadRunState): { phase: RunPhaseView | null; cards: Map<string, ToolCardState> } {
+  const ownApproval = state.approval && !state.approvalFromSubAgent ? state.approval : null;
+  const cards = liveToolStates(state.msgs, {
+    runLive: state.live,
+    checkingCallId: state.checking?.callId ?? null,
+    awaitingCallId: ownApproval?.callId ?? null,
+  });
+  const checked = state.checking ? (callNamed(state.msgs, state.checking.callId) ?? { tool: state.checking.tool, args: {} }) : null;
+  const phase = runPhase({
+    live: state.live,
+    stopping: state.stopping,
+    reachable: state.reachable,
+    approval: state.approval
+      ? {
+          tool: state.approval.tool,
+          args: state.approval.args,
+          answering: state.approval.answeringAt !== undefined,
+          fromSubAgent: state.approvalFromSubAgent,
+        }
+      : null,
+    location: state.location,
+    questions: state.questions,
+    plan: state.plan,
+    restoring: state.restoring,
+    checking: checked,
+    queuePosition: state.queuePosition,
+    loadingModel: state.loadingModel,
+    reviewPaused: state.reviewPaused,
+    subagentsRunning: state.subagentsRunning,
+    runningTool: runningCall(state.msgs, cards),
+    output: replyOutput(state.msgs),
+  });
+  return { phase, cards };
+}
+
+/** The newest call with this id that has no result yet. */
+function callNamed(msgs: readonly CardMessage[], callId: string): PhaseCall | null {
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const tool = msgs[i].tools?.find((t) => t.callId === callId && !t.hasResult);
+    if (tool) return { tool: tool.tool, args: tool.args ?? {} };
   }
   return null;
 }
