@@ -83,11 +83,13 @@ describe('tool call details', () => {
       { timeout: 20_000, timeoutMsg: 'the bash call was never stored' },
     );
 
-    // The card, while the call waits: every argument, and no result yet.
+    // The card, while the call waits: every argument, and in place of the
+    // result, that it waits for permission — in its header too, collapsed.
     await scrollTo(`chat.toolCall.header.${callId}`);
+    await waitForFreshText(`chat.toolCall.awaiting.${callId}`, 'Waiting for approval');
     await tap(`chat.toolCall.header.${callId}`);
     await waitForFreshText(`chat.toolCall.arg.${callId}.command`, TAIL);
-    await waitForFreshText(`chat.toolCall.pending.${callId}`, 'No result yet');
+    await waitForFreshText(`chat.toolCall.pending.${callId}`, 'Waiting for your permission to run.');
     await shot('tool-details-card-waiting');
 
     // The bar's Details: the whole command, and the answers under it.

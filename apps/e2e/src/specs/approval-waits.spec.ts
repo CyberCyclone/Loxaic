@@ -19,6 +19,28 @@ import { platform, tap, testIdSelector, waitForAbsent, waitForGone, waitForVisib
 import { TOOL_PROMPT, goToSurface, patchPrefs, sendMessage, signUp, startNewAgentRun } from '../helpers/app.ts';
 import { getWindowSize, setWindowSize } from '../helpers/window.ts';
 
+/** Waits for a sheet to finish sliding in: displayed is true from its first
+ * frame, well below the window, and a measurement then says nothing. */
+async function waitForSheetSettled(id: string): Promise<void> {
+  await waitForVisible(id);
+  const rectOf = () =>
+    browser.execute((selector: string) => {
+      const r = document.querySelector(selector)?.getBoundingClientRect();
+      return r ? { top: Math.round(r.top), bottom: Math.round(r.bottom), ih: window.innerHeight } : null;
+    }, testIdSelector(id));
+  let last = await rectOf();
+  await browser.waitUntil(
+    async () => {
+      await browser.pause(150);
+      const now = await rectOf();
+      const settled = now !== null && last !== null && now.top === last.top && now.bottom === last.bottom && now.bottom <= now.ih + 1;
+      last = now;
+      return settled;
+    },
+    { timeout: 10_000, timeoutMsg: `${id} never came to rest inside the window` },
+  );
+}
+
 /** The shortest window the server accepts; the wait must outlast it. */
 const WINDOW_MS = 5_000;
 
@@ -61,7 +83,6 @@ describe('a tool approval waits for the person', () => {
     await waitForVisible('chat.approval.bar', 60_000);
     await waitForAbsent('chat.approval.deadline');
     await shot('approval-waits-chat');
-    await tap('chat.approval.details');
 
     // The last row of the body: the file's content (fs_write's last argument).
     const lastRow = testIdSelector('chat.approval.sheet.arg.content');
@@ -69,9 +90,13 @@ describe('a tool approval waits for the person', () => {
     try {
       // Stepped down rather than fixed: how tall the sheet is depends on the
       // call being approved, and a window it still fits in proves nothing.
+      // Opened at each size, as someone on a short window opens it: a sheet
+      // already open does not follow the window shrinking under it.
       let verdict = { found: false, overflowing: false, scrollable: false, inView: false };
-      for (const height of [420, 340, 280]) {
+      for (const height of [420, 380, 340, 320, 300, 280]) {
         await setWindowSize(before.width, height);
+        await tap('chat.approval.details');
+        await waitForSheetSettled('chat.approval.sheet.panel');
         verdict = await browser.execute((selector: string) => {
           const el = document.querySelector<HTMLElement>(selector);
           if (!el) return { found: false, overflowing: false, scrollable: false, inView: false };
@@ -92,6 +117,8 @@ describe('a tool approval waits for the person', () => {
           return { found: true, overflowing, scrollable, inView: r.top >= 0 && r.bottom <= window.innerHeight };
         }, lastRow);
         if (!verdict.found || verdict.overflowing) break;
+        await tap('chat.approval.sheet.close');
+        await waitForAbsent('chat.approval.sheet.panel');
       }
 
       if (!verdict.found) throw new Error("the approval's last row is not rendered");
