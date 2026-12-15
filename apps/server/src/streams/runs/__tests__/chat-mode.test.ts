@@ -182,15 +182,18 @@ describe("a chat's mode", () => {
     expect(await storedMode(conv.id)).toBe("manual");
   }, 40_000);
 
-  it("retries in the mode the retry names", async () => {
+  it("retries in the mode the retry names, and remembers it", async () => {
     const match = useWrite();
     const first = await startChatRun({ userId: ownerId, content: `please ${match}`, model: MODEL, mode: "auto" });
     convIds.push(first.conversationId);
     await ended(first.conversationId);
+    expect(await storedMode(first.conversationId)).toBe("auto");
+    // The finished command is kept (a retry redoes only what did not finish),
+    // so nothing is asked: what is said is the run's mode.
     const retried = await retryChatRun({ userId: ownerId, conversationId: first.conversationId, model: MODEL, mode: "manual" });
     expect(getRun(retried.streamId)?.mode).toBe("manual");
-    const answer = await waitFor("the approval", () => getRun(retried.streamId)?.approvals.values().next().value ?? null);
-    answer(false, { userId: ownerId, always: false });
     await ended(first.conversationId);
+    expect((await events(retried.streamId)).find((e) => e.kind === "run.mode")).toEqual({ kind: "run.mode", mode: "manual" });
+    expect(await storedMode(first.conversationId)).toBe("manual");
   }, 40_000);
 });
