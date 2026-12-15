@@ -66,4 +66,18 @@ describe('hydrateStorage on native', () => {
     await hydrateStorage();
     expect(seen).toEqual([1]);
   });
+
+  it('notifies the rest and still resolves when a listener throws', async () => {
+    // One broken reader must not cost the others their only notification, nor
+    // reject the bootstrap that awaits hydration.
+    const seen: number[] = [];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    onStorageHydrated(() => { seen.push(1); });
+    onStorageHydrated(() => { throw new Error('broken reader'); });
+    onStorageHydrated(() => { seen.push(3); });
+    await expect(hydrateStorage()).resolves.toBeUndefined();
+    expect(seen).toEqual([1, 3]);
+    expect(isStorageHydrated()).toBe(true);
+    warn.mockRestore();
+  });
 });

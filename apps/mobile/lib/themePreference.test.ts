@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const asyncStore = new Map<string, string>();
+// A hydration read in flight sees what storage held when getAllKeys ran, not
+// later writes — what the real AsyncStorage read racing a setItem can do.
+// lib/themePreference.ts's chosen guard only has teeth against this stale read.
+let readSnapshot: Map<string, string> | null = null;
 
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
@@ -8,8 +12,14 @@ vi.mock('react-native', () => ({
 
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
-    getAllKeys: () => Promise.resolve([...asyncStore.keys()]),
-    multiGet: (keys: string[]) => Promise.resolve(keys.map((k) => [k, asyncStore.get(k) ?? null])),
+    getAllKeys: () => {
+      readSnapshot = new Map(asyncStore);
+      return Promise.resolve([...readSnapshot.keys()]);
+    },
+    multiGet: (keys: string[]) =>
+      Promise.resolve(
+        keys.map((k) => [k, (readSnapshot ?? asyncStore).get(k) ?? null]),
+      ),
     setItem: (k: string, v: string) => {
       asyncStore.set(k, v);
       return Promise.resolve();
@@ -72,21 +82,36 @@ describe('themePreference on native', () => {
 
   it('keeps a choice made before hydration finished', async () => {
     // Someone changed the theme while the cache was still filling: the
-    // post-hydration adoption must not clobber it.
+    // hydration read already in flight still holds the old value, and the
+    // adoption must not clobber the choice. The subscription is what
+    // registers the adoption watcher (watch(), from a mounting component),
+    // so without it this test would pass with the watcher's chosen guard
+    // deleted — there would be no adoption to stand down.
     asyncStore.set('loxaic-theme', 'light');
-    setThemePreference('dark'); // writes through to the cache and AsyncStorage
-    await hydrateStorage();
+    expect(themePreference()).toBe('dark'); // first read latches the default
+    const unsubscribe = subscribeThemePreference(() => undefined);
+
+    const hydrating = hydrateStorage(); // the read of 'light' is in flight
+    setThemePreference('dark'); // the choice lands mid-hydration
+    await hydrating;
     expect(themePreference()).toBe('dark');
+    unsubscribe();
   });
 
   it('ignores a stored value that is not a preference', async () => {
+    // Subscribed so the adoption watcher runs: a junk value must survive
+    // hydration without being adopted, leaving the default.
     asyncStore.set('loxaic-theme', 'solarized');
+    const unsubscribe = subscribeThemePreference(() => undefined);
     await hydrateStorage();
     expect(themePreference()).toBe('dark');
+    unsubscribe();
   });
 
   it('keeps the default when nothing is stored', async () => {
+    const unsubscribe = subscribeThemePreference(() => undefined);
     await hydrateStorage();
     expect(themePreference()).toBe('dark');
+    unsubscribe();
   });
 });

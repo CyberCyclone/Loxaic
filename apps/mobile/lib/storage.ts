@@ -100,7 +100,15 @@ export async function hydrateStorage(): Promise<void> {
     }
   } finally {
     hydrated = true;
-    for (const listener of [...hydrationListeners]) listener();
+    // One listener throwing must not cost the rest their only notification,
+    // and must not escape through the finally and reject the bootstrap.
+    for (const listener of [...hydrationListeners]) {
+      try {
+        listener();
+      } catch (err) {
+        console.warn('storage hydration listener failed', err);
+      }
+    }
     hydrationListeners.clear();
   }
 }

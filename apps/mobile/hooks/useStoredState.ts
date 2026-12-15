@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getJson, onStorageHydrated, setJson } from '@/lib/storage';
+import { getItem, getJson, onStorageHydrated, setJson } from '@/lib/storage';
 
 /** Every mounted copy of a key, so a write reaches the others. */
 const listeners = new Map<string, Set<(value: unknown) => void>>();
@@ -60,9 +60,15 @@ export function useStoredState<T>(key: string, initial: T) {
     }
     const onWritten = () => { writtenThisMount = true; };
     set.add(onWritten);
+    // Compared as the raw string, not the parsed value: getJson re-parses, so
+    // an object value never reference-equals what the mount read, and every
+    // later mount would re-broadcast a value that did not change.
+    const mountRaw = getItem(key);
     const unsubscribe = onStorageHydrated(() => {
       set.delete(onWritten);
       if (writtenThisMount) return;
+      const raw = getItem(key);
+      if (raw === mountRaw) return;
       const stored = getJson<T>(key, mountValue.current);
       if (stored === mountValue.current) return;
       latest.current = stored;
