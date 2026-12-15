@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const asyncStore = new Map<string, string>();
+// A hydration read in flight sees what storage held when getAllKeys ran, not
+// later writes — what the real AsyncStorage read racing a setItem can do.
+let readSnapshot: Map<string, string> | null = null;
 
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
@@ -8,8 +11,14 @@ vi.mock('react-native', () => ({
 
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
-    getAllKeys: () => Promise.resolve([...asyncStore.keys()]),
-    multiGet: (keys: string[]) => Promise.resolve(keys.map((k) => [k, asyncStore.get(k) ?? null])),
+    getAllKeys: () => {
+      readSnapshot = new Map(asyncStore);
+      return Promise.resolve([...readSnapshot.keys()]);
+    },
+    multiGet: (keys: string[]) =>
+      Promise.resolve(
+        keys.map((k) => [k, (readSnapshot ?? asyncStore).get(k) ?? null]),
+      ),
     setItem: (k: string, v: string) => {
       asyncStore.set(k, v);
       return Promise.resolve();
@@ -21,12 +30,13 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
   },
 }));
 
-const { hydrateStorage, getItem, onStorageHydrated, isStorageHydrated, __resetStorageForTest } =
+const { hydrateStorage, getItem, setItem, removeItem, onStorageHydrated, isStorageHydrated, __resetStorageForTest } =
   await import('./storage');
 
 describe('hydrateStorage on native', () => {
   beforeEach(() => {
     __resetStorageForTest();
+    readSnapshot = null;
     asyncStore.clear();
     asyncStore.set('loxaic-theme', 'light');
     asyncStore.set('loxaic-smart-routing', '{"enabled":true}');
@@ -79,5 +89,36 @@ describe('hydrateStorage on native', () => {
     expect(seen).toEqual([1, 3]);
     expect(isStorageHydrated()).toBe(true);
     warn.mockRestore();
+  });
+
+  it('keeps a write made while hydration was in flight', async () => {
+    // The read of 'light' is already in flight; the choice lands mid-read and
+    // setItem put 'dark' in the cache. The stale multiGet result must not
+    // replace it — until the next launch AsyncStorage and the cache must agree
+    // on what the person just chose.
+    asyncStore.set('loxaic-theme', 'light');
+    const hydrating = hydrateStorage();
+    setItem('loxaic-theme', 'dark');
+    await hydrating;
+    expect(getItem('loxaic-theme')).toBe('dark');
+
+    // Untouched keys still hydrate normally around it.
+    asyncStore.set('loxaic-smart-routing', '{"enabled":true}');
+    __resetStorageForTest();
+    const hydrate2 = hydrateStorage();
+    setItem('loxaic-endpoint', 'https://box.tail1234.ts.net');
+    await hydrate2;
+    expect(getItem('loxaic-smart-routing')).toBe('{"enabled":true}');
+    expect(getItem('loxaic-endpoint')).toBe('https://box.tail1234.ts.net');
+  });
+
+  it('honours a removal made while hydration was in flight', async () => {
+    // Same race the other way: removing a key mid-read must leave it gone,
+    // not let the stale read put it back.
+    asyncStore.set('loxaic-theme', 'light');
+    const hydrating = hydrateStorage();
+    removeItem('loxaic-theme');
+    await hydrating;
+    expect(getItem('loxaic-theme')).toBe(null);
   });
 });

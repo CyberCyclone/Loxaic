@@ -2,11 +2,16 @@
  * The theme choice survives the app's next start.
  *
  * The preference is a device setting: set to Light or Automatic, it has to be
- * what the app shows after a relaunch, not the dark default. On native the
- * storage cache fills after the first render (hydrateStorage, SessionProvider's
- * effect), so a read taken at mount missed the stored key and latched the
- * default — the exact bug this spec pins. Web and Electron reload the page;
- * the unit suite (lib/themePreference.test.ts) covers the native cold start.
+ * what the app shows after a relaunch, not the dark default.
+ *
+ * What this spec actually pins is the web/Electron reload path: the choice is
+ * written to localStorage and must be the theme on the next page load. It
+ * cannot go red with the original bug reverted — web reads localStorage
+ * synchronously and always saw the stored value. The native bug (the cache
+ * filling after first render, so the mount-time read latched the default) is
+ * pinned by the unit suite (lib/themePreference.test.ts, which models the
+ * cold start and the mid-hydration race); no native e2e relaunch case exists
+ * yet — native relaunch is listed as not verified on the PR.
  *
  * The applied theme is read from the document: the gluestack provider puts the
  * theme class on <html> (components/ui/gluestack-ui-provider/script.ts) and

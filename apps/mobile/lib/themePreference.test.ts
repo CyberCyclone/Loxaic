@@ -2,8 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const asyncStore = new Map<string, string>();
 // A hydration read in flight sees what storage held when getAllKeys ran, not
-// later writes — what the real AsyncStorage read racing a setItem can do.
-// lib/themePreference.ts's chosen guard only has teeth against this stale read.
+// later writes — what the real AsyncStorage read racing a setItem can do. The
+// mid-hydration test below pins that a choice landing in this window survives
+// (lib/storage.ts skips stale-fill for keys written during the read, and the
+// store's chosen guard stands the adoption down).
 let readSnapshot: Map<string, string> | null = null;
 
 vi.mock('react-native', () => ({
