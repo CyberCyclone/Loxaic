@@ -55,7 +55,7 @@ interface ToolApprovalSheetProps {
 
 /**
  * A permission request with everything the tool was given, in full (#267):
- * the agent bar's Details, and chat's request itself. The sheet fits a short
+ * the permission bar's Details, on every surface. The sheet fits a short
  * call and scrolls a long one, with the answers fixed under it. "Allow always"
  * is offered on the bar's terms (`permissionBarView`).
  */
