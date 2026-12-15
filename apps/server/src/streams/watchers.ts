@@ -103,3 +103,29 @@ export function watchConversationRenames(onRenamed: (event: ConversationRenamed)
   emitter.on(RENAME_CHANNEL, onRenamed);
   return () => emitter.off(RENAME_CHANNEL, onRenamed);
 }
+
+/** A notification, as it goes out on `NOTIFY_CHANNEL`. */
+export type NotificationNotice = Extract<ServerMessage, { type: "notification.item" }>;
+
+const NOTIFY_CHANNEL = "notification";
+
+/**
+ * Process-local channel for "this person has something new" — the in-app half
+ * of a notification, for the devices that are connected right now.
+ *
+ * One channel per *person* rather than one per conversation, for the reason the
+ * rename channel is one channel at all: a device sitting on its sidebar never
+ * subscribes to the conversation it is not looking at, and a finished run in a
+ * thread nobody has open is exactly the case a notification exists for.
+ *
+ * Push is the other half and does not go through here at all — it reaches a
+ * device with no socket, which is the whole reason both exist.
+ */
+export function announceNotification(event: NotificationNotice): void {
+  emitter.emit(NOTIFY_CHANNEL, event);
+}
+
+export function watchNotifications(onNotification: (event: NotificationNotice) => void): () => void {
+  emitter.on(NOTIFY_CHANNEL, onNotification);
+  return () => emitter.off(NOTIFY_CHANNEL, onNotification);
+}

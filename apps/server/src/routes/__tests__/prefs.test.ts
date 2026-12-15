@@ -99,6 +99,13 @@ describe("GET /v1/prefs", () => {
       shareTimeZone: true,
       planAcceptMode: null,
       defaultThinkingLevel: null,
+      // The notification switches: on by default, previews off. A user with no
+      // prefs row reads the same as one whose row says nothing.
+      notifyEnabled: true,
+      notifyRunFinished: true,
+      notifyNeedsYou: true,
+      notifyRoutines: true,
+      notifyPreviews: false,
     });
   });
 

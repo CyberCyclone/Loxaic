@@ -8,6 +8,7 @@ import { deleteConversation } from "../conversations/delete.ts";
 import { ModelRefError, assertModelResolvable } from "../inference/providers.ts";
 import { getRunByConversation } from "../streams/registry.ts";
 import { scheduleRoutine, unscheduleRoutine, executeRoutine } from "../routines/scheduler";
+import { unreadMarks } from "../notifications/unread.ts";
 
 async function findOwnedRoutine(id: string, userId: string) {
   return db.query.routines.findFirst({
@@ -251,10 +252,14 @@ export function routineRoutes(app: FastifyInstance) {
       .orderBy(desc(routineRuns.startedAt))
       .limit(50);
 
+    // The same dot a chat or agent thread carries, so a routine's history reads
+    // like every other list rather than needing its own rule.
+    const marks = await unreadMarks(userId, rows.map((row) => row.conversation.id));
     return rows.map(({ conversation, run }) => ({
       ...conversation,
       role: "owner" as const,
       active_run: getRunByConversation(conversation.id) !== undefined,
+      unread: marks.get(conversation.id) === true,
       run,
     }));
   });

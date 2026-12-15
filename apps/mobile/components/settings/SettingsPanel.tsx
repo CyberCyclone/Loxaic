@@ -16,6 +16,7 @@ import { SettingsMenu } from './SettingsMenu';
 import { SettingsPanelContext, type SettingsPanelApi } from './SettingsPanelContext';
 import { AccountPage } from './pages/AccountPage';
 import { CheckinsPage } from './pages/CheckinsPage';
+import { NotificationsPage } from './pages/NotificationsPage';
 import { DefaultsPage } from './pages/DefaultsPage';
 import { DevicesPage } from './pages/DevicesPage';
 import { GithubPage } from './pages/GithubPage';
@@ -37,6 +38,7 @@ function PageView({ page }: { page: SettingsPage }) {
     case 'account': return <AccountPage />;
     case 'defaults': return <DefaultsPage />;
     case 'checkins': return <CheckinsPage />;
+    case 'notifications': return <NotificationsPage />;
     case 'location': return <LocationPage />;
     case 'permissions': return <PermissionsPage />;
     case 'mcp': return <McpPage />;

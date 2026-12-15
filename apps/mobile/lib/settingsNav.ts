@@ -11,6 +11,7 @@ export const SETTINGS_PAGES = [
   'account',
   'defaults',
   'checkins',
+  'notifications',
   'location',
   'permissions',
   'mcp',

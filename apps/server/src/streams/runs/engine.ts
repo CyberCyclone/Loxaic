@@ -117,6 +117,7 @@ import type { StreamProducer } from "../broker.ts";
 import { answerLocationCall, type LocationMemo } from "./location.ts";
 import { clearRunApproval, clearRunQueuePosition, getRun, onRunModeChange, seedRunLimits, setRunApproval, setRunQueuePosition, unregisterRun } from "../registry.ts";
 import { loadRunLimits } from "../../conversations/run-limits.ts";
+import { notifyApproval, notifyHandover, rememberHandover } from "../../notifications/runEvents.ts";
 import { acquireRunSlot, RunSlotAbortedError, type RunSlot } from "../../inference/scheduler.ts";
 import { recentSwitch } from "../../llama/context-stage-switch.ts";
 import { markBackendErrors, shownTurnError, TOOL_FAILED, turnErrorText } from "../error-text.ts";
@@ -1966,6 +1967,12 @@ export async function runToolLoop(ctx: {
       // the plan's own call still ends the turn cancelled.
       if (handedOver) {
         await endTurnComplete(toolMsgId, true);
+        // The turn ended with a plan or questions, so the run is over and the
+        // person has a decision to make: announced as a question rather than as
+        // a finished answer. `rememberHandover` is what stops the stream's own
+        // completion being announced a second time (notifications/runEvents.ts).
+        notifyHandover({ conversationId: convId, streamId: ctx.streamId });
+        rememberHandover(ctx.streamId);
         break;
       }
 
@@ -2304,6 +2311,7 @@ async function runOneToolCall(
     return answerLocationCall(
       {
         streamId: ctx.streamId,
+        convId: ctx.convId,
         userId,
         producer,
         assistantMsgId,
@@ -2352,6 +2360,10 @@ async function runOneToolCall(
       // a client then shows no countdown.
       ...(deadline ? { timeout_ms: deadline.ms, expires_at: deadline.expiresAt, timeout_basis: deadline.basis } : {}),
     });
+    // The run is parked on a person: tell the devices that are not looking at
+    // it. Fire-and-forget, and keyed on the call id so the re-offer a mode
+    // switch produces says nothing twice.
+    notifyApproval({ conversationId: ctx.convId, tool: toolName, args, callId: call.id });
     // The slot goes back while the question is on screen. A manual-mode
     // approval routinely sits for minutes, and holding an inference slot
     // through it would stall every other conversation on the deployment for

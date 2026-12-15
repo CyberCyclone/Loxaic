@@ -1081,6 +1081,34 @@ export interface StreamSnapshot {
  */
 export type RunActivity = "queued" | "running" | "awaiting_approval";
 
+/**
+ * Why somebody is being told about a conversation.
+ *
+ * Closed, and the same vocabulary the server's notifier uses
+ * (apps/server/src/notifications/types.ts): a new trigger is a change on both
+ * sides at once, not a string a client happens not to recognise yet.
+ *
+ * - `run_finished`: a chat or agent run finished answering.
+ * - `needs_you`: a run stopped and is waiting for this person — a tool
+ *   approval, a location question, or a plan/questions hand-over.
+ */
+export type NotificationTrigger = "run_finished" | "needs_you";
+
+export const NOTIFICATION_TRIGGERS: readonly NotificationTrigger[] = ["run_finished", "needs_you"];
+
+export function isNotificationTrigger(value: unknown): value is NotificationTrigger {
+  return typeof value === "string" && (NOTIFICATION_TRIGGERS as readonly string[]).includes(value);
+}
+
+/** Unread counts per surface — the sidebar's numbers. Per surface rather than
+ * one total because the badge sits on Chat, Agent and Routines separately, and
+ * a total would have to be undone by hand on the one list someone opens. */
+export interface NotificationCounts {
+  chat: number;
+  agent: number;
+  routine: number;
+}
+
 export type ServerMessage =
   /** A watched conversation's run started, changed what it is doing, or ended
    * (`run: null`) — see `conversations.watch`. Replacement semantics per
@@ -1185,6 +1213,37 @@ export type ServerMessage =
   | { type: "conversation.mode"; conversation_id: string; mode: PermissionMode }
   /** Its owner turned the progress review off or on, maybe on another device. */
   | { type: "conversation.limits"; conversation_id: string; progress_review_off: boolean }
+  /**
+   * Something happened in a conversation this device is not looking at: a run
+   * finished answering, or a run stopped and is waiting on a person.
+   *
+   * The in-app half of a notification. A device with no socket gets the same
+   * thing as a push instead (see apps/server/src/notifications/), which is why
+   * this is not folded into `conversation.run`: that message is per-watched-
+   * conversation and only reaches a socket that asked, while a notification is
+   * about a thread nobody has open.
+   *
+   * `notification_id` is stable per event so a client can drop a repeat: the
+   * same run finishing twice, or a client that reconnects and re-reads.
+   */
+  | {
+      type: "notification.item";
+      notification_id: string;
+      conversation_id: string;
+      conversation_title: string;
+      trigger: NotificationTrigger;
+      /** The sentence to show. Empty when the recipient has previews off, in
+       * which case the client shows the title alone. */
+      body: string;
+      /** Which list this belongs on, so the badge lands on the right surface. */
+      surface: "chat" | "agent" | "routine";
+    }
+  /**
+   * Unread counts per surface, sent when they change. The thread list reads its
+   * dots from the conversations list, which carries `unread` per row; this is
+   * the sidebar's number, and a device that has not loaded a list yet.
+   */
+  | { type: "notification.summary"; counts: NotificationCounts }
   | {
       type: "error";
       error: string;
@@ -1382,4 +1441,17 @@ export type ClientMessage =
    * (required: call ids repeat across runs). From anyone but the run's
    * sender, or for a request no longer waiting, it does nothing. */
   | ({ type: "device.answer"; stream_id: string; call_id: string } & DeviceAnswer)
-  | { type: "agent.deny"; call_id: string; stream_id?: string };
+  | { type: "agent.deny"; call_id: string; stream_id?: string }
+  /**
+   * This device is (or stopped) looking at a conversation.
+   *
+   * It is the only input to notification suppression: the server keeps it per
+   * device, and a push is withheld from a device whose focus is the very
+   * conversation the notification is about. Null means the app is open with no
+   * thread — the list, a settings panel — which suppresses nothing.
+   *
+   * A device that goes away takes its focus with it: a socket that closes clears
+   * it, because a phone that was shut while a run finished is exactly the device
+   * that must be woken.
+   */
+  | { type: "notifications.focus"; conversation_id: string | null };

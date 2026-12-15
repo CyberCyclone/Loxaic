@@ -5,6 +5,7 @@ import { and, eq, lt } from "@loxaic/db";
 import { db } from "@loxaic/db";
 import { routines, routineRuns, conversations, messages, user } from "@loxaic/db/schema";
 import type { ContentBlock } from "@loxaic/types";
+import { notifyRoutineFinished } from "../notifications/runEvents.ts";
 import { ModelRefError, assertModelUsable } from "../inference/providers.ts";
 import { startChatRun } from "../streams/runs/chatRun.ts";
 import type { RunSettled } from "../streams/runs/chatRun.ts";
@@ -183,7 +184,7 @@ export async function executeRoutine(routineId: string): Promise<string | undefi
       // Dated in the owner's last known zone: no device sent it.
       localTime: "schedule",
       onSettled: (info) => {
-        void settleRun(runId, routine.ownerId, routine.name, info);
+        void settleRun(runId, routine.ownerId, routine.name, convId, info);
       },
     });
   } catch (err) {
@@ -261,7 +262,7 @@ async function recordFailedStart(
     .catch((err: unknown) => {
       console.error(`routine ${routine.id} could not record its failure:`, err);
     });
-  await settleRun(runId, routine.ownerId, routine.name, { status: "error", error: reason });
+  await settleRun(runId, routine.ownerId, routine.name, convId, { status: "error", error: reason });
 }
 
 /**
@@ -273,7 +274,15 @@ async function recordFailedStart(
  * rewritten by a late settle. Nothing came back means nothing to announce —
  * which is exactly what should happen for a run the user deleted.
  */
-async function settleRun(runId: string, ownerId: string, name: string, info: RunSettled) {
+async function settleRun(
+  runId: string,
+  ownerId: string,
+  name: string,
+  /** The conversation this run's transcript went into: what a notification is
+   * about, and what its "open the thread" action opens. */
+  conversationId: string,
+  info: RunSettled,
+) {
   const status = info.status === "complete" ? "completed" : info.status === "cancelled" ? "cancelled" : "failed";
   try {
     const rows = await db
@@ -283,26 +292,20 @@ async function settleRun(runId: string, ownerId: string, name: string, info: Run
       .returning({ id: routineRuns.id });
     if (rows.length === 0) return;
     // A user who pressed stop knows the run stopped; only the two outcomes
-    // they did not ask for are worth a push.
+    // they did not ask for are worth telling anyone about. The notification
+    // itself (channels, suppression, per-person switches) is decided by
+    // apps/server/src/notifications — this only names the event and the
+    // conversation it happened in.
     if (status === "cancelled") return;
-    await sendNtfyNotification(
+    notifyRoutineFinished({
+      conversationId,
+      routineName: name,
+      outcome: status === "completed" ? "completed" : "failed",
+      ...(info.error === undefined ? {} : { error: info.error }),
       ownerId,
-      name,
-      status === "completed" ? "Routine completed" : `Routine failed: ${info.error ?? "unknown error"}`,
-    ).catch(() => undefined);
+    });
   } catch (err) {
     console.error(`routine run ${runId} could not be finalized:`, err);
   }
 }
 
-async function sendNtfyNotification(userId: string, title: string, message: string) {
-  const ntfyUrl = process.env.NTFY_URL ?? "http://localhost:4003";
-  try {
-    await fetch(`${ntfyUrl}/loxaic-${userId}`, {
-      method: "POST",
-      body: JSON.stringify({ topic: `loxaic-${userId}`, title, message }),
-    });
-  } catch {
-    // ntfy may not be running in dev
-  }
-}

@@ -449,6 +449,13 @@
       "when": 1796621402653,
       "tag": "0063_illegal_maddog",
       "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1797157969112,
+      "tag": "0064_rich_the_fallen",
+      "breakpoints": true
     }
   ]
 }

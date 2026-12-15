@@ -48,6 +48,7 @@ import { listSubagents } from "../streams/runs/subagentRun.ts";
 import { getRunReview, listRunReviews } from "../streams/runs/run-reviews.ts";
 import { latestTodos } from "../conversations/latest-todos.ts";
 import { hasRole, resolveAccess } from "../streams/authz";
+import { unreadMarks } from "../notifications/unread.ts";
 
 /**
  * Moves a conversation's sandbox to `next`, holding the conversation for the
@@ -147,9 +148,14 @@ export function conversationRoutes(app: FastifyInstance) {
       .orderBy(desc(conversations.updatedAt))
       .limit(50);
 
+    // Unread is a dot, not a count: `conversations.activity_at` against this
+    // reader's own mark (`notifications/unread.ts`). Computed for the whole
+    // page in one query rather than per row.
+    const marks = await unreadMarks(userId, rows.map((row) => row.id));
     return rows.map((row) => ({
       ...publicConversation(row),
       role: row.ownerId === userId ? "owner" : (sharedRoles.get(row.id) ?? "viewer"),
+      unread: marks.get(row.id) === true,
     }));
   });
 
