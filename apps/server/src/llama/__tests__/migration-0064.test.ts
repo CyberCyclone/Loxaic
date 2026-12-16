@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { db, eq, sql } from "@loxaic/db";
 import { localModels } from "@loxaic/db/schema";
+import { normalizeContextStages } from "../context-stages.ts";
 import { presetLines, type LoadSettings } from "../load-settings.ts";
 
 /**
@@ -59,10 +60,12 @@ describe("migration 0064's context per conversation", () => {
     const implicit = await model({ ctxSize: 65536, parallel: 2 });
     // Stages with a blank base context.
     const blank = await model({ parallel: 4 }, { ...stages, stages: [{ ctxSize: 4194304 }] });
-    // What would be refused is left as it was: a context under the 512
-    // floor once shared out, and stages that would stop growing.
+    // Converted too, but kept valid: a context under the 512 floor once
+    // shared out, stages that would stop growing, and a stage past 32 bits
+    // once per slot.
     const tiny = await model({ ctxSize: 1024, parallel: 4 });
-    const collapsing = await model({ ctxSize: 4096, parallel: 4 }, { ...stages, stages: [{ ctxSize: 4097 }] });
+    const collapsing = await model({ ctxSize: 4096, parallel: 4 }, { ...stages, stages: [{ ctxSize: 4097 }, { ctxSize: 4098 }] });
+    const huge = await model({ ctxSize: 2147483644, parallel: 4 }, { ...stages, stages: [{ ctxSize: 2147483645 }] });
 
     const unified = await model({ ctxSize: 1048576, parallel: 4, kvUnified: true }, stages);
     const one = await model({ ctxSize: 65536, parallel: 1 });
@@ -77,8 +80,16 @@ describe("migration 0064's context per conversation", () => {
 
     expect((await rowOf(implicit)).loadSettings).toEqual({ ctxSize: 32768, parallel: 2 });
     expect(await rowOf(blank)).toEqual({ loadSettings: { parallel: 4 }, contextStages: { ...stages, stages: [{ ctxSize: 1048576 }] } });
-    expect((await rowOf(tiny)).loadSettings).toEqual({ ctxSize: 1024, parallel: 4 });
-    expect(await rowOf(collapsing)).toEqual({ loadSettings: { ctxSize: 4096, parallel: 4 }, contextStages: { ...stages, stages: [{ ctxSize: 4097 }] } });
+    const meta = { nCtxTrain: 262144, nLayers: 28 };
+    const tinyAfter = await rowOf(tiny);
+    expect(tinyAfter.loadSettings).toEqual({ ctxSize: 512, parallel: 4 });
+    expect(presetLines(tinyAfter.loadSettings as LoadSettings, { mmprojPath: null })).toContain("ctx-size = 2048");
+    const collapsed = await rowOf(collapsing);
+    expect(collapsed).toEqual({ loadSettings: { ctxSize: 1024, parallel: 4 }, contextStages: { ...stages, stages: [{ ctxSize: 1025 }, { ctxSize: 1026 }] } });
+    expect(() => normalizeContextStages(collapsed.contextStages, meta, collapsed.loadSettings as LoadSettings)).not.toThrow();
+    const hugeAfter = await rowOf(huge);
+    expect(hugeAfter).toEqual({ loadSettings: { ctxSize: 536870911, parallel: 4 }, contextStages: { ...stages, stages: [] } });
+    expect(presetLines(hugeAfter.loadSettings as LoadSettings, { mmprojPath: null })).toContain("ctx-size = 2147483644");
 
     expect(await rowOf(unified)).toEqual({ loadSettings: { ctxSize: 1048576, parallel: 4, kvUnified: true }, contextStages: stages });
     expect((await rowOf(one)).loadSettings).toEqual({ ctxSize: 65536, parallel: 1 });

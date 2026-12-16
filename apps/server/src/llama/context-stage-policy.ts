@@ -10,8 +10,8 @@ import { activeStageIndex, rowStages, settingsForStage, yarnFactorOf, type WhenF
 import { fitFor } from "./downloads.ts";
 import { loadContext } from "./load-settings.ts";
 import { rowWeights } from "./weight-report.ts";
-import { defaultFitCtx, type FitEstimate } from "./fit.ts";
-import { availableMemory, refreshMemory } from "./memory.ts";
+import type { FitEstimate } from "./fit.ts";
+import { refreshMemory } from "./memory.ts";
 import { NoRoomError, checkStageRoom } from "./room.ts";
 
 /**
@@ -155,7 +155,8 @@ export interface StageView {
   index: number;
   /** The window one request gets at this stage (per slot). */
   context_tokens: number | null;
-  /** The whole load's context (what `ctx-size` is set to). */
+  /** The whole load's context: what `ctx-size` is set to, or for a blank
+   * one the trained length it loads at, `context_tokens` for each slot. */
   load_tokens: number | null;
   yarn: boolean;
   /** The YaRN factor this stage loads with (2 = 2×); null for standard. */
@@ -189,15 +190,12 @@ export async function stageInfo(input: { row: LocalModelRow; isAdmin: boolean; c
   const { row } = input;
   const config = rowStages(row);
   const windows = stageWindows(row);
+  // A blank context loads at the trained length, split between the slots as
+  // the windows are (`standardContext`). The fit prices less, the floor
+  // `--fit` may shrink it to (`defaultFitCtx`), since that decides whether
+  // it loads at all.
+  const loads = [0, ...(config?.stages ?? []).map((_, i) => i + 1)].map((i) => loadContext(settingsForStage(row, i)) ?? (rowMeta(row).nCtxTrain ?? null));
   await refreshMemory();
-  // A blank context is the one the fit prices: the trained length, or
-  // where `--fit` sizes the model the floor it keeps for each slot.
-  const trained = rowMeta(row).nCtxTrain ?? null;
-  const cpu = availableMemory(row.id).cpu;
-  const loads = [0, ...(config?.stages ?? []).map((_, i) => i + 1)].map((i) => {
-    const settings = settingsForStage(row, i);
-    return loadContext(settings) ?? (trained !== null ? defaultFitCtx(trained, settings, cpu) : null);
-  });
   const active = activeStageIndex(row);
   const fits = windows.map((_, i) => {
     const settings = settingsForStage(row, i);

@@ -99,15 +99,17 @@ export interface MtpFitInput {
 
 /**
  * The whole context a model with no context length set is judged at: the
- * least llama.cpp's `--fit` may shrink it to (`FIT_CTX_FLOOR`, the preset's
- * `fit-ctx`, or the trained length when that is shorter) for each sequence
- * sharing it. A model `--fit` leaves alone (`fitSizes`; the CPU, where Loxaic
- * sets every layer there) loads at its trained length.
+ * least llama.cpp's `--fit` may shrink it to, `FIT_CTX_FLOOR` (the preset's
+ * `fit-ctx`) for each sequence sharing it. Never past the trained length: a
+ * blank context loads at that whole, split between the slots, and `--fit`
+ * only ever shrinks it. A model `--fit` leaves alone (`fitSizes`; the CPU,
+ * where Loxaic sets every layer there) loads at its trained length.
  */
 export function defaultFitCtx(nCtxTrain: number | null | undefined, settings: LoadSettings = {}, cpu = false): number {
   const trained = typeof nCtxTrain === "number" && nCtxTrain > 0 ? nCtxTrain : null;
   if (cpu || !fitSizes(settings)) return trained ?? FIT_CTX_FLOOR;
-  return Math.min(trained ?? FIT_CTX_FLOOR, FIT_CTX_FLOOR) * kvSequences(settings);
+  const floor = FIT_CTX_FLOOR * kvSequences(settings);
+  return trained === null ? floor : Math.min(trained, floor);
 }
 
 /** A typical grouped-query KV width (8 heads × 128), for a model whose file

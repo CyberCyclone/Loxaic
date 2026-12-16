@@ -325,7 +325,10 @@ describe("fit", () => {
   it("counts the floor once per sequence, as --fit does when the KV cache is not unified", () => {
     // b12930 with four slots: -c 16384 without the floor, -c 131072 with it.
     expect(defaultFitCtx(262144, { parallel: 4 })).toBe(4 * 32768);
-    expect(defaultFitCtx(8192, { parallel: 4 })).toBe(4 * 8192);
+    // Never past the trained length: --fit only shrinks a blank context,
+    // which is the trained length in all, split between the slots.
+    expect(defaultFitCtx(8192, { parallel: 4 })).toBe(8192);
+    expect(defaultFitCtx(65536, { parallel: 4 })).toBe(65536);
     expect(defaultFitCtx(262144, { parallel: 4, kvUnified: true })).toBe(32768);
     expect(defaultFitCtx(262144, { parallel: 1 })).toBe(32768);
   });

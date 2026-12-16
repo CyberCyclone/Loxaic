@@ -189,15 +189,15 @@ describe("GET /v1/models/context-stage", () => {
     ]);
   });
 
-  it("gives each stage's whole load: the context once per separate slot, and a blank one as the fit prices it", async () => {
-    // Blank, four separate slots, sized by --fit: the trained 8K for each.
+  it("gives each stage's whole load: the context once per separate slot, a blank one the trained length shared out", async () => {
+    // Blank, four separate slots: the trained 8K split four ways, as the window says.
     await setModel({ loadSettings: { parallel: 4, kvUnified: false } });
     try {
       const res = await app.inject({ method: "GET", url: `/v1/models/context-stage?model=${encodeURIComponent(model)}&conversation_id=${aliceConv}` });
       expect(res.statusCode).toBe(200);
       const stages = res.json<{ stages: { context_tokens: number; load_tokens: number }[] }>().stages;
       expect(stages.map((s) => [s.context_tokens, s.load_tokens])).toEqual([
-        [2048, 32768], [16384, 65536], [32768, 131072],
+        [2048, 8192], [16384, 65536], [32768, 131072],
       ]);
     } finally {
       await setModel({ loadSettings: { ctxSize: 8192 } });
