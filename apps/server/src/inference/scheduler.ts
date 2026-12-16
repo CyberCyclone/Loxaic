@@ -205,18 +205,28 @@ export function admissible(
   return (state.byModel.get(k) ?? 0) < limits.of(entrant.model);
 }
 
-/** The limits of one provider's queue, as they stand now. */
-async function resolveLimits(providerId: string): Promise<Limits> {
+/**
+ * The limits of one provider's queue, as they stand now: a device's per-model
+ * limits, or a provider's one limit as `resolveMaxConcurrent` gives it (read
+ * it through `asLimits`). Deliberately not async: a provider's queue then
+ * waits on exactly the one promise it always did, so a run joins the line in
+ * the same turn of the event loop as before.
+ */
+function resolveLimits(providerId: string): Promise<Limits | number> {
   const deviceId = deviceIdOfProvider(providerId);
-  if (deviceId !== null) {
-    const { liveNode } = await import("../devices/registry.ts");
-    // One snapshot: the checks that follow are one synchronous step. Offline,
-    // the floor — its runs fail at their first request rather than wait.
-    const node = liveNode(deviceId);
-    return { perModel: true, of: (model) => deviceModelSlots(node, model) ?? 1 };
-  }
-  const max = await resolveMaxConcurrent(providerId);
-  return { perModel: false, of: () => max };
+  return deviceId === null ? resolveMaxConcurrent(providerId) : deviceLimits(deviceId);
+}
+
+async function deviceLimits(deviceId: string): Promise<Limits> {
+  const { liveNode } = await import("../devices/registry.ts");
+  // One snapshot: the checks that follow are one synchronous step. Offline,
+  // the floor — its runs fail at their first request rather than wait.
+  const node = liveNode(deviceId);
+  return { perModel: true, of: (model) => deviceModelSlots(node, model) ?? 1 };
+}
+
+function asLimits(resolved: Limits | number): Limits {
+  return typeof resolved === "number" ? { perModel: false, of: () => resolved } : resolved;
 }
 
 /**
@@ -341,7 +351,7 @@ export async function tryAcquireRunSlot(
    * ones counted. */
   modelRef?: string,
 ): Promise<{ release(): void } | null> {
-  const limits = await resolveLimits(providerId);
+  const limits = asLimits(await resolveLimits(providerId));
   const model = modelKey(modelRef);
   const q = queueFor(providerId);
   if (q.waiting.length > 0 || !admissible(q, { exclusive: false, model }, limits)) return null;
@@ -402,7 +412,7 @@ export async function tryAcquireReviewLane(
 ): Promise<{ release(): void } | null> {
   // On a device both are the model's own count, so the lane never opens there
   // (see `reviewSlots`); elsewhere the limit is the provider's.
-  const max = (await resolveLimits(providerId)).of(modelKey(model));
+  const max = asLimits(await resolveLimits(providerId)).of(modelKey(model));
   const slots = await reviewSlots(providerId, model);
   // After both awaits, so the checks and the take are one synchronous step.
   const q = queueFor(providerId);
@@ -446,7 +456,7 @@ async function enter(
   // the await below gives it every chance to change.
   const stopped = () => signal.aborted;
   if (stopped()) return false;
-  const limits = await resolveLimits(providerId);
+  const limits = asLimits(await resolveLimits(providerId));
   // Both re-checks exist because of that await. resolveLimits can hit
   // the network on a cold cache, which is easily long enough for the run to be
   // stopped, or for slots to free or fill.
@@ -510,7 +520,7 @@ async function enter(
 /** Admits as many waiters as there is room for, on one provider's queue. */
 function pump(providerId: string): void {
   void (async () => {
-    const limits = await resolveLimits(providerId);
+    const limits = asLimits(await resolveLimits(providerId));
     const q = queueFor(providerId);
     // Head of line: an exclusive waiter at the front waits for the running
     // runs to finish and lets nobody past it; an exclusive holder admits no

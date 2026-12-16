@@ -339,7 +339,7 @@ describe("a device's queue, model by model", () => {
     const want = JSON.stringify(models.map((m) => [m.id, m.slots]));
     for (let i = 0; i < 200; i++) {
       const node = registry.liveNode(deviceId);
-      if (node && node.slots === slots && JSON.stringify(node.models.map((m) => [m.id, m.slots])) === want) return;
+      if (node?.slots === slots && JSON.stringify(node.models.map((m) => [m.id, m.slots])) === want) return;
       await new Promise((r) => setTimeout(r, 5));
     }
     throw new Error("the host never took in the model list");
