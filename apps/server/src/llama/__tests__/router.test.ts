@@ -197,11 +197,12 @@ describe("managed runtime", () => {
     await collect(servable);
     const loads = readFileSync(loadLog, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { event: string; model: string; section: Record<string, string> });
     const last = loads.filter((l) => l.event === "load" && l.model === routerModelName(servable)).at(-1);
-    expect(last?.section["ctx-size"]).toBe("2048");
+    // The context length is per conversation: two separate slots load it twice.
+    expect(last?.section["ctx-size"]).toBe("4096");
     expect(last?.section.parallel).toBe("2");
     // And the window reported to clients is per slot.
     __resetModelCachesForTest();
-    expect((await modelRunInfo(servable))?.windowTokens).toBe(1024);
+    expect((await modelRunInfo(servable))?.windowTokens).toBe(2048);
   });
 
   it("restarts a router that dies", async () => {

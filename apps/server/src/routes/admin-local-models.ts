@@ -152,6 +152,10 @@ function modelView(
     /** Why a pinned model is not loaded, or null. */
     pinError: row.pinned ? pinErrorFor(row.id) : null,
     loadSettings: row.loadSettings,
+    /** The context length, a stage's included, is per conversation
+     * (load-settings.ts `loadContext`). A client edits an older server's,
+     * which lacks this, as the whole load. */
+    contextPerConversation: true as const,
     /** Options passed to llama.cpp as the admin typed them, and the keys
      * among them the build running now does not accept (left out of the
      * preset, so the router still starts). */

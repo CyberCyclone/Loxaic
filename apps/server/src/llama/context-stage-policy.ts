@@ -8,9 +8,10 @@ import { mtpFitInput, rowMeta, type LocalModelRow } from "./catalog.ts";
 import { pendingStage, pendingSwitch, stageCooldownRemaining, stageWindows } from "./context-stage-switch.ts";
 import { activeStageIndex, rowStages, settingsForStage, yarnFactorOf, type WhenFull, type WhoMayChange } from "./context-stages.ts";
 import { fitFor } from "./downloads.ts";
+import { loadContext } from "./load-settings.ts";
 import { rowWeights } from "./weight-report.ts";
-import type { FitEstimate } from "./fit.ts";
-import { refreshMemory } from "./memory.ts";
+import { defaultFitCtx, type FitEstimate } from "./fit.ts";
+import { availableMemory, refreshMemory } from "./memory.ts";
 import { NoRoomError, checkStageRoom } from "./room.ts";
 
 /**
@@ -188,11 +189,15 @@ export async function stageInfo(input: { row: LocalModelRow; isAdmin: boolean; c
   const { row } = input;
   const config = rowStages(row);
   const windows = stageWindows(row);
-  const loads = [0, ...(config?.stages ?? []).map((_, i) => i + 1)].map((i) => {
-    const ctx = settingsForStage(row, i).ctxSize;
-    return typeof ctx === "number" ? ctx : (rowMeta(row).nCtxTrain ?? null);
-  });
   await refreshMemory();
+  // A blank context is the one the fit prices: the trained length, or
+  // where `--fit` sizes the model the floor it keeps for each slot.
+  const trained = rowMeta(row).nCtxTrain ?? null;
+  const cpu = availableMemory(row.id).cpu;
+  const loads = [0, ...(config?.stages ?? []).map((_, i) => i + 1)].map((i) => {
+    const settings = settingsForStage(row, i);
+    return loadContext(settings) ?? (trained !== null ? defaultFitCtx(trained, settings, cpu) : null);
+  });
   const active = activeStageIndex(row);
   const fits = windows.map((_, i) => {
     const settings = settingsForStage(row, i);

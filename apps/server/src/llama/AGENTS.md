@@ -29,6 +29,7 @@ The managed llama.cpp router: runtime install, preset file, HF downloads, GGUF p
 - Weight bytes come only from `weight-report.ts`, which asks the running build's `llama-fit-params`; never decide in Loxaic which tensors stay off the GPU. Until measured, the file size stands in and the fit says `weightsBasis: "estimate"`.
 - Measure a quant not downloaded from a sparse stub (real header, grown to the real size), only after `sparseFilesWork()`; remove it after. Key results by `repo@revision:quant` and `fitToolContext()`; never show one context's result in another.
 - A blank context length gets `fit-ctx = FIT_CTX_FLOOR` (`presetLines`) only for a build whose `--help` lists it, and only where `--fit` sizes the model (`fitSizes`); `defaultFitCtx` judges it the same way (per sequence; the trained length where `--fit` gives up). Keep the two in step.
+- `ctxSize`, a stage's included, is per conversation. Windows, YaRN factors and stage order use it as it is; `ctx-size`, memory and `load_tokens` go through `loadContext` (× `kvSequences`), never the raw setting.
 - Every consumer of "what this model loads with" (preset, `footprintBytes`, `fitFor`, listing window) goes through `settingsForStage`/`effectiveSettings`, never `loadSettings`.
 
 ## Pinning

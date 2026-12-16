@@ -59,6 +59,22 @@ describe("context stages", () => {
     expect(yarnFactorOf({ ctxSize: 512 * K, ropeScale: 3 }, meta)).toBe(3);
   });
 
+  it("takes each stage per conversation, like the base context: four separate slots load it four times over", () => {
+    const slots = row({
+      loadSettings: { ctxSize: 256 * K, parallel: 4, kvUnified: false },
+      contextStages: { enabled: true, stages: [{ ctxSize: 1024 * K }] },
+      activeStage: 1,
+    });
+    expect(stageContexts(slots)).toEqual([256 * K, 1024 * K]);
+    // The factor is what one conversation is stretched by: 4×, not 16×.
+    expect(yarnLines(slots, 1)).toEqual(["rope-scaling = yarn", "rope-scale = 4", "yarn-orig-ctx = 262144"]);
+    expect(renderPreset([slots], { devices: null })).toContain("ctx-size = 4194304");
+    // A blank standard is the trained length shared between the slots.
+    expect(stageContexts(row({ loadSettings: { parallel: 4 }, contextStages: { enabled: true, stages: [{ ctxSize: 128 * K }] } }))).toEqual([64 * K, 128 * K]);
+    // Once per slot, a stage must still be a 32-bit context.
+    expect(() => normalizeContextStages({ enabled: true, stages: [{ ctxSize: 600 * K * K }] }, meta, { parallel: 4 })).toThrow(/With 4 separate slots, stage 1's context can be at most 536870911/);
+  });
+
   it("refuses stages that do not grow, and a factor nothing can derive", () => {
     expect(() => normalizeContextStages({ enabled: true, stages: [{ ctxSize: 200_000 }] }, meta, {})).toThrow(/larger than the standard context \(262144\)/);
     expect(() => normalizeContextStages({ enabled: true, stages: [{ ctxSize: 600_000 }, { ctxSize: 600_000 }] }, meta, {})).toThrow(/larger than stage 1/);

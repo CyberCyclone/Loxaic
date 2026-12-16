@@ -990,6 +990,8 @@ export interface ContextStageStatus {
   model: string;
   from_stage: number;
   to_stage: number;
+  /** The window one conversation gets at each stage (per slot), not the
+   * whole load's `ctx-size`. */
   from_tokens: number | null;
   to_tokens: number | null;
   /** The YaRN factor the target stage loads with; null for standard. */

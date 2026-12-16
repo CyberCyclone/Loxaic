@@ -1,4 +1,4 @@
-import { FIT_CTX_FLOOR, fitSizes, kvSequences, type LoadSettings } from "./load-settings.ts";
+import { FIT_CTX_FLOOR, fitSizes, kvSequences, loadContext, type LoadSettings } from "./load-settings.ts";
 import type { MemoryBreakdown } from "./memory.ts";
 import type { WeightReason } from "./weight-report.ts";
 import { CACHE_BYTES, DEFAULT_DRAFT_MAX, DEFAULT_SLOTS, DEFAULT_UBATCH, mtpCost, mtpKvBytes, shapeCost, type ModelShape } from "./shape.ts";
@@ -46,6 +46,23 @@ export interface FitEstimate {
   weightsReason?: WeightReason;
   /** For `cannot-load`, llama.cpp's own words. */
   weightsDetail?: string;
+  /** What `requiredBytes` is made of, so the settings sheet can show what the
+   * context and slots cost. Absent from an older server. */
+  parts?: FitParts;
+}
+
+export interface FitParts {
+  /** The weights (a separate MTP head's included) that go where the estimate
+   * is measured: the GPU's share of them on a partial offload. */
+  weightsBytes: number;
+  /** The KV cache, counted only where it is kept on the device measured: the
+   * model's, and an MTP head's or drafter's cache beside it. */
+  kvBytes: number;
+  /** Recurrent state and compute buffers, a draft's included. */
+  otherBytes: number;
+  /** The context each conversation is priced at, and how many conversations
+   * hold one: the whole load is `perSequence × sequences` cells. */
+  context: { perSequence: number; sequences: number };
 }
 
 export interface FitInput {
@@ -109,7 +126,8 @@ export function kvCacheBytes(ctx: number, nLayers: number, settings: LoadSetting
 export function estimateFit(input: FitInput): FitEstimate {
   const settings = input.settings ?? {};
   const nLayers = input.shape?.nLayers ?? input.nLayers ?? DEFAULT_LAYERS;
-  const ctx = typeof settings.ctxSize === "number" ? settings.ctxSize : defaultFitCtx(input.nCtxTrain, settings, input.cpu);
+  // The whole load's cells: a set context length is per conversation.
+  const ctx = loadContext(settings) ?? defaultFitCtx(input.nCtxTrain, settings, input.cpu);
 
   let contextBytes: number;
   let kv: number;
@@ -159,24 +177,33 @@ export function estimateFit(input: FitInput): FitEstimate {
   // A separate head's weights go wherever the model's do.
   const headBytes = mtp?.headBytes ?? 0;
 
-  let required: number;
+  let weightsHere: number;
+  let kvHere: number;
   if (input.cpu) {
-    required = input.weightBytes + headBytes + kv + contextBytes;
+    weightsHere = input.weightBytes + headBytes;
+    kvHere = kv;
   } else {
     // A partial offload only needs its share of the weights on the GPU. The
     // KV cache follows it unless offloading the cache was switched off.
     const layers = settings.gpuLayers;
     const share = typeof layers === "number" ? Math.min(1, layers / (nLayers + 1)) : 1;
-    const kvOnGpu = settings.kvOffload === false ? 0 : kv;
-    required = (input.weightBytes + headBytes) * share + kvOnGpu + contextBytes;
+    weightsHere = (input.weightBytes + headBytes) * share;
+    kvHere = settings.kvOffload === false ? 0 : kv;
   }
-  required = Math.round(required);
+  const required = Math.round(weightsHere + kvHere + contextBytes);
+  const sequences = kvSequences(settings);
+  const parts: FitParts = {
+    weightsBytes: Math.round(weightsHere),
+    kvBytes: Math.round(kvHere),
+    otherBytes: Math.round(contextBytes),
+    context: { perSequence: Math.floor(ctx / sequences), sequences },
+  };
 
   const target = input.cpu ? "cpu" : "gpu";
   if (input.memoryBytes === null || input.memoryBytes <= 0) {
-    return { label: "unknown", requiredBytes: required, availableBytes: null, target, basis };
+    return { label: "unknown", requiredBytes: required, availableBytes: null, target, basis, parts };
   }
-  return { label: labelFor(required, input.memoryBytes), requiredBytes: required, availableBytes: input.memoryBytes, target, basis };
+  return { label: labelFor(required, input.memoryBytes), requiredBytes: required, availableBytes: input.memoryBytes, target, basis, parts };
 }
 
 /** The label for needing `required` bytes out of `memory`. */

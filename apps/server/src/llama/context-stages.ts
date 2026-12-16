@@ -1,5 +1,5 @@
 import type { LocalModelMeta, LocalModelRow } from "./catalog.ts";
-import { INT32_MAX, LoadSettingsError, normalizeLoadSettings, type LoadSettings } from "./load-settings.ts";
+import { INT32_MAX, kvSequences, LoadSettingsError, normalizeLoadSettings, perRequestWindow, type LoadSettings } from "./load-settings.ts";
 
 /**
  * YaRN context stages: the larger contexts a model can be reloaded at, one at a
@@ -21,8 +21,11 @@ import { INT32_MAX, LoadSettingsError, normalizeLoadSettings, type LoadSettings 
  *
  * **The factor follows the context.** YaRN's scale is target ÷ original
  * (1M ÷ 256K = 4), so it is derived from the stage's context unless the admin
- * pins one. `rope-scale` and `rope-freq-scale` set the same parameter in
- * llama.cpp, so stages are refused while the base settings carry the latter.
+ * pins one. Like the base setting, a stage's context is per conversation
+ * (load-settings.ts `loadContext`): positions run per sequence, so the factor
+ * is the same however many slots there are. `rope-scale` and
+ * `rope-freq-scale` set the same parameter in llama.cpp, so stages are
+ * refused while the base settings carry the latter.
  *
  * **YaRN is static in llama.cpp**: the scaling applies to every position of
  * every request, short prompts included, which costs a little quality on
@@ -74,9 +77,11 @@ const STAGE_NUMBERS: Record<string, Range & { label: string }> = {
   ropeFreqBase: { min: 1, max: 1e10, label: "The RoPE frequency base" },
 };
 
-/** The standard stage's context: the admin's setting, else the trained one. */
+/** The standard stage's context for one conversation: the admin's setting,
+ * else the trained length, which llama.cpp splits between separate slots. */
 export function standardContext(settings: LoadSettings, meta: LocalModelMeta): number | null {
-  return typeof settings.ctxSize === "number" ? settings.ctxSize : (meta.nCtxTrain ?? null);
+  if (typeof settings.ctxSize === "number") return settings.ctxSize;
+  return meta.nCtxTrain ? perRequestWindow(settings, meta.nCtxTrain) : null;
 }
 
 /** The YaRN factor a stage loads with, to two decimals. */
@@ -157,6 +162,10 @@ export function normalizeContextStages(raw: unknown, meta: LocalModelMeta, base:
       }
     }
     if (!stage.ctxSize) throw new LoadSettingsError(`Stage ${String(n)} needs a context length`);
+    const seq = kvSequences(base);
+    if (stage.ctxSize * seq > INT32_MAX) {
+      throw new LoadSettingsError(`With ${String(seq)} separate slots, stage ${String(n)}'s context can be at most ${String(Math.floor(INT32_MAX / seq))}`);
+    }
     if (stage.ctxSize <= previous) {
       throw new LoadSettingsError(
         n === 1
@@ -194,7 +203,8 @@ export function activeStageIndex(row: Pick<LocalModelRow, "contextStages" | "met
   return Math.max(0, Math.min(row.activeStage, config.stages.length));
 }
 
-/** Every stage's context, standard first. Null entries where unknown. */
+/** Every stage's context for one conversation, standard first. Null entries
+ * where unknown. */
 export function stageContexts(row: Pick<LocalModelRow, "contextStages" | "meta" | "loadSettings">): (number | null)[] {
   const base = (row.loadSettings ?? {}) as LoadSettings;
   const standard = standardContext(base, row.meta as LocalModelMeta);

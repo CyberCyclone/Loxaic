@@ -6,7 +6,7 @@ import { bestFit, defaultFitCtx, estimateFit } from "../fit.ts";
 import { hasNextnTensor, readGgufFacts } from "../gguf.ts";
 import { cudaFlavourForDriver, defaultDevices, parseDeviceList, resolveFlavour } from "../hardware.ts";
 import { groupQuants, isMtpHeadFile, isProjectorFile, isRepoId, quantOf } from "../hf.ts";
-import { checkMtpSetting, LoadSettingsError, normalizeLoadSettings, perRequestWindow, presetLines } from "../load-settings.ts";
+import { checkMtpSetting, INT32_MAX, LoadSettingsError, loadContext, normalizeLoadSettings, perRequestWindow, presetLines } from "../load-settings.ts";
 import { isSafeSectionName, modelIdFromRouterName, renderPreset, routerModelName } from "../preset.ts";
 import { explainRouterExit, helpOutcome, listDevicesOutcome } from "../router.ts";
 import { buildGguf, denseModel } from "./gguf-fixture.ts";
@@ -111,6 +111,27 @@ describe("load settings", () => {
       expect(() => { checkMtpSetting({ mtp: false }, null); }).not.toThrow();
       expect(() => normalizeLoadSettings({ mtpDraftMax: 9 })).toThrow(/1 to 8/);
     });
+  });
+
+  it("takes the context length per conversation, and gives llama.cpp it once for each separate slot", () => {
+    // 256K for each of four separate slots is a 1M load.
+    expect(presetLines({ ctxSize: 262144, parallel: 4, kvUnified: false }, { mmprojPath: null })).toContain("ctx-size = 1048576");
+    // `parallel` set leaves the cache split unless unified is asked for.
+    expect(loadContext({ ctxSize: 262144, parallel: 4 })).toBe(1048576);
+    // A unified cache, one slot or the default slots: any conversation can
+    // fill the whole context, so it is the setting itself.
+    expect(presetLines({ ctxSize: 262144, parallel: 4, kvUnified: true }, { mmprojPath: null })).toContain("ctx-size = 262144");
+    expect(loadContext({ ctxSize: 262144, parallel: 1 })).toBe(262144);
+    expect(loadContext({ ctxSize: 262144 })).toBe(262144);
+    expect(loadContext({ parallel: 4 })).toBeUndefined();
+  });
+
+  it("refuses a context that, once per slot, would pass llama.cpp's 32-bit limit", () => {
+    const most = Math.floor(INT32_MAX / 4);
+    expect(normalizeLoadSettings({ ctxSize: most, parallel: 4, kvUnified: false })).toEqual({ ctxSize: most, parallel: 4, kvUnified: false });
+    expect(() => normalizeLoadSettings({ ctxSize: most + 1, parallel: 4, kvUnified: false })).toThrow(`With 4 separate slots, each conversation's context can be at most ${String(most)}`);
+    // One pool: the setting alone is the load.
+    expect(normalizeLoadSettings({ ctxSize: most + 1, parallel: 4, kvUnified: true })).toMatchObject({ ctxSize: most + 1 });
   });
 
   it("predicts the per-request window: split between slots unless the KV cache is unified", () => {
@@ -266,6 +287,28 @@ describe("fit", () => {
     expect(estimateFit(base).label).toBe("will-fit");
     expect(estimateFit({ ...base, settings: { ctxSize: 131072 } }).label).toBe("wont-fit");
     expect(estimateFit({ ...base, weightBytes: 30 * GiB, settings: { gpuLayers: 20 } }).label).toBe("will-fit");
+  });
+
+  it("prices a split load at the context once per slot, and says what the total is made of", () => {
+    const model = { weightBytes: 10 * GiB, memoryBytes: 24 * GiB, cpu: false, nLayers: 48 };
+    const one = estimateFit({ ...model, settings: { ctxSize: 32768, parallel: 1 } });
+    const four = estimateFit({ ...model, settings: { ctxSize: 32768, parallel: 4, kvUnified: false } });
+    const pooled = estimateFit({ ...model, settings: { ctxSize: 32768, parallel: 4, kvUnified: true } });
+    expect(four.parts?.kvBytes).toBe(4 * (one.parts?.kvBytes ?? 0));
+    expect(pooled.parts?.kvBytes).toBe(one.parts?.kvBytes);
+    expect(four.parts?.context).toEqual({ perSequence: 32768, sequences: 4 });
+    expect(pooled.parts?.context).toEqual({ perSequence: 32768, sequences: 1 });
+    for (const fit of [one, four, pooled]) {
+      const p = fit.parts;
+      expect(p && p.weightsBytes + p.kvBytes + p.otherBytes).toBeCloseTo(fit.requiredBytes, -1);
+    }
+    expect(one.parts?.weightsBytes).toBe(10 * GiB);
+    // What stays off the GPU is not counted on it.
+    const half = estimateFit({ ...model, settings: { ctxSize: 32768, gpuLayers: 24, kvOffload: false } });
+    expect(half.parts?.weightsBytes).toBe(Math.round(10 * GiB * (24 / 49)));
+    expect(half.parts?.kvBytes).toBe(0);
+    // A blank context is priced where --fit would keep it, per sequence.
+    expect(estimateFit({ ...model, nCtxTrain: 262144, settings: { parallel: 4 } }).parts?.context).toEqual({ perSequence: 32768, sequences: 4 });
   });
 
   it("judges a model with no context length at the floor --fit keeps, or its trained length when shorter", () => {

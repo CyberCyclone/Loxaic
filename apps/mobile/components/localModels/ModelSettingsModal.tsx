@@ -32,11 +32,16 @@ import {
   GROUP_ORDER,
   GROUP_TITLES,
   configFromDraft,
+  contextHint,
+  contextView,
   describeFit,
+  describeFitParts,
   draftFromConfig,
   isEstimate,
+  kvSequences,
   parseNumericInput,
   setDraft,
+  slotLimitError,
   specMax,
   standardCtx,
   stageErrors,
@@ -94,9 +99,6 @@ export function ModelSettingsModal({ model, live, specs, hostMemory, onClose, on
   const [draft, setDraftState] = useState<LoadSettings>({});
   const [text, setText] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
-  // Advice rather than errors: a value that works but that the admin should
-  // know about (a context past what the model was trained for). Never blocks Save.
-  const [warnings, setWarnings] = useState<Record<string, string>>({});
   const [stagesDraft, setStagesDraft] = useState<StagesDraft>(EMPTY_STAGES);
   const [stageFits, setStageFits] = useState<FitEstimate[]>([]);
   const [extraRows, setExtraRows] = useState<OptionRow[]>([]);
@@ -138,7 +140,6 @@ export function ModelSettingsModal({ model, live, specs, hostMemory, onClose, on
     setDraftState(model.loadSettings);
     setText(Object.fromEntries(Object.entries(model.loadSettings).map(([k, v]) => [k, typeof v === 'number' ? String(v) : ''])));
     setErrors({});
-    setWarnings({});
     setStagesDraft(draftFromConfig(model.contextStages));
     setStageFits([]);
     setExtraRows(model.extraOptions ?? []);
@@ -148,12 +149,29 @@ export function ModelSettingsModal({ model, live, specs, hostMemory, onClose, on
     setNotice(null);
   }, [model]);
 
+  // The draft as the context is judged: without slots for an older server,
+  // whose context length is the whole load.
+  const judged = contextView(draft, model?.contextPerConversation === true);
+  // Derived from the whole draft on every change, so changing the slots
+  // re-checks a context typed before them, both ways.
+  const slotError = slotLimitError(judged);
   // What the stage editor is judged against.
-  const standard = model ? standardCtx(draft, model.meta) : null;
-  const stageProblems = model ? stageErrors(stagesDraft, standard, model.meta) : [];
+  const standard = model ? standardCtx(judged, model.meta) : null;
+  const stageProblems = model ? stageErrors(stagesDraft, standard, model.meta, kvSequences(judged)) : [];
   // A device's stages (set on the device itself) are neither shown nor sent
   // from here, so they must not block or price a save either (#371).
   const stagesInvalid = offers.contextStages && stagesDraft.enabled && stageProblems.some((p) => p !== null);
+  // Stage 1 at or below the standard context is refused on the stage row, far
+  // below the field that caused it: say so beside the field too.
+  // A blank or malformed stage is the stage row's own error, not this, and so
+  // is a clash with a blank context (the trained length): nothing typed here
+  // could be raised.
+  const firstText = offers.contextStages && stagesDraft.enabled ? (stagesDraft.stages[0]?.ctx.trim() ?? '') : '';
+  const firstStage = firstText === '' ? NaN : Number(firstText);
+  const stageClash =
+    typeof draft.ctxSize === 'number' && standard !== null && Number.isInteger(firstStage) && firstStage >= 512 && firstStage <= standard
+      ? `Extended context's stage 1 (${firstStage.toLocaleString()}) must stay larger than this. Raise or remove it below.`
+      : null;
 
   // The live estimate: debounced, and only the newest answer lands.
   useEffect(() => {
@@ -195,6 +213,8 @@ export function ModelSettingsModal({ model, live, specs, hostMemory, onClose, on
 
   const typeNumber = (spec: LoadSettingSpec, raw: string) => {
     setText((t) => ({ ...t, [spec.key]: raw }));
+    // The value alone: what it comes to with the slots is `slotError`, derived
+    // from the draft, so it follows a later change to them.
     const parsed = parseNumericInput(spec, raw, model.meta);
     if ('error' in parsed) {
       setErrors((e) => ({ ...e, [spec.key]: parsed.error }));
@@ -205,13 +225,17 @@ export function ModelSettingsModal({ model, live, specs, hostMemory, onClose, on
       Reflect.deleteProperty(next, spec.key);
       return next;
     });
-    setWarnings((w) => {
-      if (parsed.warning) return { ...w, [spec.key]: parsed.warning };
-      const next = { ...w };
-      Reflect.deleteProperty(next, spec.key);
-      return next;
-    });
     choose(spec.key, parsed.value);
+  };
+
+  // Advice rather than errors: a value that works but that the admin should
+  // know about (a context past what the model was trained for). Read from the
+  // draft each render, so it follows every change to it. Never blocks Save.
+  const warningFor = (spec: LoadSettingSpec): string | null => {
+    const value = draft[spec.key];
+    if (typeof value !== 'number') return null;
+    const parsed = parseNumericInput(spec, String(value), model.meta, judged);
+    return 'warning' in parsed ? (parsed.warning ?? null) : null;
   };
 
   // A server from before extra options sends none, and is sent none. A device
@@ -223,7 +247,7 @@ export function ModelSettingsModal({ model, live, specs, hostMemory, onClose, on
   const extraBlocked =
     extraProblems.some((p) => p !== null) ||
     (llamaOptions.options === null && extraToSave.length > 0 && JSON.stringify(extraToSave) !== JSON.stringify(model.extraOptions ?? []));
-  const hasErrors = Object.keys(errors).length > 0 || stagesInvalid || (extraSupported && extraBlocked);
+  const hasErrors = Object.keys(errors).length > 0 || slotError !== null || stagesInvalid || (extraSupported && extraBlocked);
 
   const save = async () => {
     setSaving(true);
@@ -279,9 +303,16 @@ export function ModelSettingsModal({ model, live, specs, hostMemory, onClose, on
           <VStack space="lg">
             <HStack testID="localModels.settingsSheet.estimate" space="sm" className="items-center rounded-md bg-muted/50 p-2">
               {fit && <FitBadge label={fit.label} estimate={isEstimate(fit)} pending={fit.pending} testID="localModels.settingsSheet.fit" />}
-              <Text size="xs" className="min-w-0 flex-1 text-muted-foreground">
-                {fit ? describeFit(fit) : 'Estimating…'}
-              </Text>
+              <VStack space="xs" className="min-w-0 flex-1">
+                <Text size="xs" className="text-muted-foreground">
+                  {fit ? describeFit(fit) : 'Estimating…'}
+                </Text>
+                {fit && describeFitParts(fit) !== null && (
+                  <Text testID="localModels.settingsSheet.fitParts" size="2xs" className="text-muted-foreground">
+                    {describeFitParts(fit)}
+                  </Text>
+                )}
+              </VStack>
             </HStack>
 
             {current.runtimeStatus === 'loaded' && current.placement && (
@@ -352,9 +383,10 @@ export function ModelSettingsModal({ model, live, specs, hostMemory, onClose, on
                       spec={spec}
                       value={draft[spec.key]}
                       text={text[spec.key] ?? ''}
-                      error={errors[spec.key] ?? null}
-                      warning={warnings[spec.key] ?? null}
+                      error={errors[spec.key] ?? (spec.key === 'ctxSize' ? (slotError ?? stageClash) : null)}
+                      warning={warningFor(spec)}
                       max={specMax(spec, model.meta)}
+                      hint={spec.key === 'ctxSize' ? contextHint(judged, model.meta, spec.min ?? 0) : undefined}
                       onChoose={(v) => { choose(spec.key, v); }}
                       onType={(raw) => { typeNumber(spec, raw); }}
                     />
@@ -436,11 +468,13 @@ interface SettingControlProps {
   error: string | null;
   warning: string | null;
   max: number | null;
+  /** Replaces the range shown beside a number field. */
+  hint?: string;
   onChoose: (value: LoadSettings[string] | null) => void;
   onType: (raw: string) => void;
 }
 
-function SettingControl({ spec, value, text, error, warning, max, onChoose, onType }: SettingControlProps) {
+function SettingControl({ spec, value, text, error, warning, max, hint, onChoose, onType }: SettingControlProps) {
   const id = `localModels.setting.${spec.key}`;
   let control: ReactNode;
   if (spec.type === 'bool') {
@@ -499,16 +533,15 @@ function SettingControl({ spec, value, text, error, warning, max, onChoose, onTy
                 inputMode={spec.type === 'int' ? 'numeric' : 'decimal'}
               />
             </Input>
-            <Text size="2xs" className="text-muted-foreground">
-              {spec.key === 'gpuLayers' && max !== null
-                ? `of ${String(max)} layers on the GPU`
-                : max !== null && spec.softMax
-                  ? `${String(spec.min ?? 0)}+ · trained for ${String(max)}`
-                : max !== null
-                  ? `${String(spec.min ?? 0)}–${String(max)}`
-                  : spec.min !== undefined
-                    ? `from ${String(spec.min)}`
-                    : ''}
+            <Text testID={`${id}.hint`} size="2xs" className="min-w-0 shrink text-muted-foreground">
+              {hint ??
+                (spec.key === 'gpuLayers' && max !== null
+                  ? `of ${String(max)} layers on the GPU`
+                  : max !== null
+                    ? `${String(spec.min ?? 0)}–${String(max)}`
+                    : spec.min !== undefined
+                      ? `from ${String(spec.min)}`
+                      : '')}
             </Text>
           </HStack>
         )}
