@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import Fastify, { type FastifyInstance } from "fastify";
 import { NODE_CALLER_HEADER, nodeCallerAuthorizer } from "../../auth/middleware";
 import { adminLocalModelRoutes } from "../../routes/admin-local-models.ts";
-import { createNodeService, deviceRuntimeLine, toNodeFailure } from "../service.ts";
+import { createNodeService, deviceRuntimeLine, nodeAdmits, toNodeFailure } from "../service.ts";
 import { RouterUnavailableError } from "../../llama/router.ts";
 
 /**
@@ -97,5 +97,28 @@ describe("createNodeService", () => {
     controller.abort();
     expect(await first).toMatchObject({ code: "aborted" });
     expect(await second).toMatchObject({ code: "aborted" });
+  });
+
+  it("counts each model on its own, against that model's slots", async () => {
+    // "a" said two slots; "b" could not say (the host's floor of one).
+    const s = createNodeService({ admin, secret, slots: (model) => (model === "a:Q4" ? 2 : null) });
+    const controller = new AbortController();
+    const call = (model: string) =>
+      s.handle("complete", { model, messages: [{ role: "user", content: "take your time please" }] }, controller.signal, () => undefined);
+    const inFlight = [call("a:Q4"), call("a:Q4"), call("a:Q4"), call("b:Q4"), call("b:Q4")].map((p) => p.catch((e: unknown) => e));
+    // "a" is full at its slots plus one, and "b" at one plus one; neither
+    // model's runs were refused for the other's.
+    await expect(call("a:Q4")).rejects.toMatchObject({ code: "busy" });
+    await expect(call("b:Q4")).rejects.toMatchObject({ code: "busy" });
+    controller.abort();
+    for (const p of inFlight) expect(await p).toMatchObject({ code: "aborted" });
+  });
+
+  it("takes a model's slots plus one, and one plus one when it could not say", () => {
+    expect(nodeAdmits(0, null)).toBe(true);
+    expect(nodeAdmits(1, null)).toBe(true);
+    expect(nodeAdmits(2, null)).toBe(false);
+    expect(nodeAdmits(2, 2)).toBe(true);
+    expect(nodeAdmits(3, 2)).toBe(false);
   });
 });

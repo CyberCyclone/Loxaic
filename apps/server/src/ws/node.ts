@@ -14,8 +14,9 @@
  * the call that asked for them (devices/registry.ts).
  */
 import type { FastifyInstance } from "fastify";
+import { deviceProviderId } from "@loxaic/types";
 import { resolveSessionFromToken } from "../auth/middleware";
-import { cleanLabel, sanitizeNodeModels } from "../devices/policy.ts";
+import { cleanLabel, sanitizeNodeModels, slotCount } from "../devices/policy.ts";
 import {
   handleNodeChunk,
   handleNodePong,
@@ -24,6 +25,7 @@ import {
   updateNodeModels,
 } from "../devices/registry.ts";
 import { DeviceLimitError, deviceExists, saveDeviceModels, touchDevice, upsertDevice } from "../devices/store.ts";
+import { kickScheduler } from "../inference/scheduler.ts";
 import {
   NODE_CLOSE,
   NODE_HELLO_DEADLINE_MS,
@@ -49,7 +51,6 @@ interface WsConnection {
 const SESSION_RECHECK_MS = 60_000;
 /** The desktop's instanceId (a UUID); kept to the executor's shape. */
 const NODE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
-const MAX_SLOTS = 64;
 
 /** The encodings this host knows, from those a node claims to read. */
 function encodingsOf(raw: unknown): string[] {
@@ -59,10 +60,6 @@ function encodingsOf(raw: unknown): string[] {
 export type HelloVerdict =
   | { ok: true; hello: Omit<NodeHello, "models"> & { models: NonNullable<ReturnType<typeof sanitizeNodeModels>> } }
   | { ok: false; code: number; reason: string };
-
-function slotsOf(raw: unknown): number | null {
-  return typeof raw === "number" && Number.isInteger(raw) && raw >= 1 && raw <= MAX_SLOTS ? raw : null;
-}
 
 /** A node's first frame, checked. A version mismatch gets its own close code
  * and a reason the desktop shows its user (WebSocket close reasons are capped
@@ -95,7 +92,7 @@ export function validateNodeHello(raw: Record<string, unknown>): HelloVerdict {
       nodeId: raw.nodeId,
       name,
       platform: raw.platform,
-      slots: slotsOf(raw.slots),
+      slots: slotCount(raw.slots),
       models,
       encodings: encodingsOf(raw.encodings),
     },
@@ -224,7 +221,11 @@ export function nodeWsHandler(app: FastifyInstance) {
         const models = sanitizeNodeModels(msg.models);
         if (!models) return;
         const id = deviceId;
-        updateNodeModels(id, models, slotsOf(msg.slots));
+        updateNodeModels(id, models, slotCount(msg.slots));
+        // A model that just loaded can say it has more slots than the floor
+        // it was queued under: let its waiting runs in now, not at the next
+        // release.
+        kickScheduler(deviceProviderId(id));
         void saveDeviceModels(id, models).catch((err: unknown) => {
           request.log.warn({ err }, "could not store a device's model list");
         });

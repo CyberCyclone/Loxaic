@@ -53,10 +53,24 @@
  * that gap evicts the prefix and the yielding run then re-evaluates its whole
  * prompt on return. Per-user fairness and a cap on hold time are follow-ups.
  *
+ * ## A device's queue is per model
+ *
+ * A device (#371) serves several models from one llama.cpp router, each with
+ * its own slots, and says how many each has (`deviceModelSlots`). Its queue
+ * admits a run on a model while that model has a free slot **and no other
+ * model's run holds the device**: runs on two models side by side would make
+ * the device's router load the second while the first is mid-generation, and
+ * loading it may unload the first between that run's tool calls — the same
+ * reason the built-in backend holds one run at a time once it serves several
+ * models (`builtinSlots`). The line stays one FIFO for the device: a run on
+ * another model at the front waits for the device to drain and holds everyone
+ * behind it, so neither model can starve the other. `admissible` decides.
+ *
  * Process-local, like the run registry beside it. #78 owns making this work
  * across a cluster.
  */
 import { DEFAULT_PROVIDER_ID, deviceIdOfProvider, parseModelRef } from "@loxaic/types";
+import { deviceModelSlots } from "../devices/policy.ts";
 import { getInferenceSettings } from "../settings.ts";
 // Type-only, so it is erased: the value import stays dynamic below, because
 // `providers.ts` → `models.ts` → this module is a real runtime cycle.
@@ -95,6 +109,8 @@ interface Waiter {
    * everyone behind it until it lets go. A context-stage switch reloads the
    * model under every run on it. */
   exclusive?: boolean;
+  /** The device model it runs on (`modelKey`); null where it does not matter. */
+  model: string | null;
   notify: QueuedListener;
   admit: () => void;
   /** Resolves the acquire call with "aborted" rather than rejecting. */
@@ -108,6 +124,9 @@ interface Waiter {
  * would lose the accounting that decides who runs next. */
 interface Queue {
   running: number;
+  /** Of `running`, how many hold each model (`modelKey`), for a device's
+   * per-model limit. Every holder counts under its key, null as "". */
+  byModel: Map<string, number>;
   /** An exclusive holder has the backend: nothing else is admitted. */
   exclusive: boolean;
   waiting: Waiter[];
@@ -124,10 +143,80 @@ const queues = new Map<string, Queue>();
 function queueFor(providerId: string): Queue {
   let q = queues.get(providerId);
   if (!q) {
-    q = { running: 0, exclusive: false, waiting: [], probed: null, reviewLane: false, modelSlots: new Map() };
+    q = { running: 0, byModel: new Map(), exclusive: false, waiting: [], probed: null, reviewLane: false, modelSlots: new Map() };
     queues.set(providerId, q);
   }
   return q;
+}
+
+/** The model a device queue counts a run under: the ref's bare id, the one
+ * the device listed it as. Null when no model was given. */
+function modelKey(model: string | undefined): string | null {
+  return model === undefined ? null : parseModelRef(model).upstreamModel;
+}
+
+function take(q: Queue, model: string | null): void {
+  q.running++;
+  const k = model ?? "";
+  q.byModel.set(k, (q.byModel.get(k) ?? 0) + 1);
+}
+
+function give(q: Queue, model: string | null): void {
+  q.running--;
+  const k = model ?? "";
+  const n = (q.byModel.get(k) ?? 0) - 1;
+  if (n > 0) q.byModel.set(k, n);
+  else q.byModel.delete(k);
+}
+
+/**
+ * How many runs a queue may hold. `perModel` for a device: `of(model)` is that
+ * model's own limit, and `admissible` keeps other models' runs off the device
+ * meanwhile. Otherwise one limit for the whole provider.
+ */
+export interface Limits {
+  perModel: boolean;
+  of(model: string | null): number;
+}
+
+/**
+ * Whether a queue in `state` lets `entrant` in now. Pure: the queue's counts,
+ * the entrant and the limits are all it reads. Callers keep FIFO by asking
+ * only for the head of the line (or for a newcomer when nobody waits).
+ *
+ * - Nothing gets in past an exclusive holder; an exclusive entrant needs an
+ *   idle backend.
+ * - A provider: fewer than its limit running.
+ * - A device: no run on any other model, and fewer than this model's limit on
+ *   it (see the module comment).
+ */
+export function admissible(
+  state: { running: number; byModel: ReadonlyMap<string, number>; exclusive: boolean },
+  entrant: { exclusive: boolean; model: string | null },
+  limits: Limits,
+): boolean {
+  if (state.exclusive) return false;
+  if (entrant.exclusive) return state.running === 0;
+  if (!limits.perModel) return state.running < limits.of(null);
+  const k = entrant.model ?? "";
+  for (const [other, n] of state.byModel) {
+    if (other !== k && n > 0) return false;
+  }
+  return (state.byModel.get(k) ?? 0) < limits.of(entrant.model);
+}
+
+/** The limits of one provider's queue, as they stand now. */
+async function resolveLimits(providerId: string): Promise<Limits> {
+  const deviceId = deviceIdOfProvider(providerId);
+  if (deviceId !== null) {
+    const { liveNode } = await import("../devices/registry.ts");
+    // One snapshot: the checks that follow are one synchronous step. Offline,
+    // the floor — its runs fail at their first request rather than wait.
+    const node = liveNode(deviceId);
+    return { perModel: true, of: (model) => deviceModelSlots(node, model) ?? 1 };
+  }
+  const max = await resolveMaxConcurrent(providerId);
+  return { perModel: false, of: () => max };
 }
 
 /**
@@ -152,33 +241,38 @@ export async function acquireRunSlot(opts: {
   /** Which backend's queue to join. Defaults to the built-in one, so every
    * caller that predates providers keeps its previous behaviour exactly. */
   providerId?: string;
+  /** The model reference the run sends to. A device's queue limits each of
+   * its models by that model's own slots; other queues ignore it. */
+  model?: string;
 }): Promise<RunSlot | null> {
   const providerId = opts.providerId ?? DEFAULT_PROVIDER_ID;
-  const admitted = await enter(providerId, opts.signal, opts.onQueued, false, false, opts.onAdmitted);
+  const model = modelKey(opts.model);
+  const admitted = await enter(providerId, opts.signal, opts.onQueued, false, false, opts.onAdmitted, model);
   if (!admitted) return null;
-  return makeSlot(providerId, opts.signal, opts.onQueued, opts.onAdmitted);
+  return makeSlot(providerId, model, opts.signal, opts.onQueued, opts.onAdmitted);
 }
 
 function makeSlot(
   providerId: string,
+  model: string | null,
   signal: AbortSignal,
   onQueued: QueuedListener,
   onAdmitted?: () => void,
 ): RunSlot {
   let held = true;
   let parked = 0;
-  const give = () => {
+  const letGo = () => {
     if (!held) return;
     held = false;
-    queueFor(providerId).running--;
+    give(queueFor(providerId), model);
     pump(providerId);
   };
   return {
-    release: give,
+    release: letGo,
     parkedMs: () => parked,
     async yieldWhile<T>(work: () => Promise<T>): Promise<T> {
       const leftAt = Date.now();
-      give();
+      letGo();
       let result: T;
       try {
         result = await work();
@@ -187,11 +281,11 @@ function makeSlot(
         // releases exactly one — then let the original error through, which is
         // always the more informative of the two. Deliberately not a `finally`
         // with a throw in it: that would swallow this error entirely.
-        held = await enter(providerId, signal, onQueued, true, false, onAdmitted);
+        held = await enter(providerId, signal, onQueued, true, false, onAdmitted, model);
         parked += Date.now() - leftAt;
         throw err;
       }
-      held = await enter(providerId, signal, onQueued, true, false, onAdmitted);
+      held = await enter(providerId, signal, onQueued, true, false, onAdmitted, model);
       parked += Date.now() - leftAt;
       if (!held) throw new RunSlotAbortedError();
       return result;
@@ -226,7 +320,7 @@ export async function acquireExclusiveSlot(opts: {
       if (!held) return;
       held = false;
       const q = queueFor(providerId);
-      q.running--;
+      give(q, null);
       q.exclusive = false;
       pump(providerId);
     },
@@ -241,17 +335,23 @@ export async function acquireExclusiveSlot(opts: {
  * spare, never worth making someone's queued chat wait behind it. Without one
  * the run lends the review its own slot instead.
  */
-export async function tryAcquireRunSlot(providerId: string = DEFAULT_PROVIDER_ID): Promise<{ release(): void } | null> {
-  const max = await resolveMaxConcurrent(providerId);
+export async function tryAcquireRunSlot(
+  providerId: string = DEFAULT_PROVIDER_ID,
+  /** The model reference the review goes to; on a device, its slots are the
+   * ones counted. */
+  modelRef?: string,
+): Promise<{ release(): void } | null> {
+  const limits = await resolveLimits(providerId);
+  const model = modelKey(modelRef);
   const q = queueFor(providerId);
-  if (q.exclusive || q.waiting.length > 0 || q.running >= max) return null;
-  q.running++;
+  if (q.waiting.length > 0 || !admissible(q, { exclusive: false, model }, limits)) return null;
+  take(q, model);
   let held = true;
   return {
     release() {
       if (!held) return;
       held = false;
-      q.running--;
+      give(q, model);
       pump(providerId);
     },
   };
@@ -300,7 +400,9 @@ export async function tryAcquireReviewLane(
   /** The model reference the review will be sent to. */
   model: string,
 ): Promise<{ release(): void } | null> {
-  const max = await resolveMaxConcurrent(providerId);
+  // On a device both are the model's own count, so the lane never opens there
+  // (see `reviewSlots`); elsewhere the limit is the provider's.
+  const max = (await resolveLimits(providerId)).of(modelKey(model));
   const slots = await reviewSlots(providerId, model);
   // After both awaits, so the checks and the take are one synchronous step.
   const q = queueFor(providerId);
@@ -336,20 +438,22 @@ async function enter(
   /** Fires on every admission — the fast path, after a wait, and on a
    * `yieldWhile` re-entry — so a caller can undo what `onQueued` said (#282). */
   onAdmitted?: () => void,
+  /** The device model it runs on (`modelKey`). */
+  model: string | null = null,
 ): Promise<boolean> {
   // Read through a call, not as `signal.aborted` directly: the type checker
   // narrows the property to false after the first check and cannot see that
   // the await below gives it every chance to change.
   const stopped = () => signal.aborted;
   if (stopped()) return false;
-  const max = await resolveMaxConcurrent(providerId);
-  // Both re-checks exist because of that await. resolveMaxConcurrent can hit
+  const limits = await resolveLimits(providerId);
+  // Both re-checks exist because of that await. resolveLimits can hit
   // the network on a cold cache, which is easily long enough for the run to be
   // stopped, or for slots to free or fill.
   if (stopped()) return false;
   const q = queueFor(providerId);
-  if (!q.exclusive && q.waiting.length === 0 && (exclusive ? q.running === 0 : q.running < max)) {
-    q.running++;
+  if (q.waiting.length === 0 && admissible(q, { exclusive, model }, limits)) {
+    take(q, model);
     if (exclusive) q.exclusive = true;
     onAdmitted?.();
     return true;
@@ -359,10 +463,11 @@ async function enter(
     const waiter: Waiter = {
       priority,
       exclusive,
+      model,
       notify: onQueued,
       admit: () => {
         signal.removeEventListener("abort", waiter.onAbort);
-        q.running++;
+        take(q, model);
         if (exclusive) q.exclusive = true;
         onAdmitted?.();
         resolve(true);
@@ -405,13 +510,14 @@ async function enter(
 /** Admits as many waiters as there is room for, on one provider's queue. */
 function pump(providerId: string): void {
   void (async () => {
-    const max = await resolveMaxConcurrent(providerId);
+    const limits = await resolveLimits(providerId);
     const q = queueFor(providerId);
     // Head of line: an exclusive waiter at the front waits for the running
-    // runs to finish and lets nobody past it; an exclusive holder admits no one.
-    while (q.waiting.length > 0 && !q.exclusive) {
+    // runs to finish and lets nobody past it; an exclusive holder admits no
+    // one; on a device, a run on another model waits for the device to drain.
+    while (q.waiting.length > 0) {
       const next = q.waiting[0];
-      if (next.exclusive ? q.running > 0 : q.running >= max) break;
+      if (!admissible(q, { exclusive: next.exclusive === true, model: next.model }, limits)) break;
       q.waiting.shift();
       next.admit();
     }
@@ -485,9 +591,9 @@ const PROBE_TTL_MS = 60_000;
  * own default.
  */
 export async function resolveMaxConcurrent(providerId: string = DEFAULT_PROVIDER_ID): Promise<number> {
-  // A user's device (#371): as many as it said it serves at once, or the
-  // floor — also while it is offline, when its runs fail at their first
-  // request rather than wait.
+  // A user's device (#371): as many as it said it serves at once across its
+  // models, or the floor. Its queue does not use this: it limits each model by
+  // that model's own count (`resolveLimits`).
   const deviceId = deviceIdOfProvider(providerId);
   if (deviceId !== null) {
     const { liveNode } = await import("../devices/registry.ts");
@@ -526,11 +632,12 @@ export async function resolveMaxConcurrent(providerId: string = DEFAULT_PROVIDER
  * never probed (see `resolveMaxConcurrent`).
  */
 async function reviewSlots(providerId: string, model: string): Promise<number | null> {
-  // A device's own count; it never runs a review beside a run past it.
+  // The device's count for this model, the same one its runs are limited by,
+  // so it never runs a review beside a run past it.
   const deviceId = deviceIdOfProvider(providerId);
   if (deviceId !== null) {
     const { liveNode } = await import("../devices/registry.ts");
-    return liveNode(deviceId)?.slots ?? null;
+    return deviceModelSlots(liveNode(deviceId), modelKey(model));
   }
   if (providerId !== DEFAULT_PROVIDER_ID) {
     const { getProviderById } = await import("./providers.ts");

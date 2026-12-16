@@ -25,6 +25,9 @@ const MAX_ID_LENGTH = 256;
 const MAX_LABEL_LENGTH = 128;
 const MAX_CONTEXT_TOKENS = 16 * 1024 * 1024;
 const MAX_WIRE_LENGTH = 64;
+/** The most requests a device may claim to serve at once, for one model or
+ * the whole device; a larger claim is read as no claim. */
+export const MAX_NODE_SLOTS = 64;
 
 /** A model as a device offers it: the fields of its own listing the host
  * shows, under the device's bare id (`<repo>:<quant>`). */
@@ -43,6 +46,10 @@ export interface NodeModel {
   thinking: ModelThinking | null;
   /** Whether it can be shown an image (the device's `modelSupportsImages`). */
   vision: boolean;
+  /** How many requests this model serves at once, as the device says
+   * (`deviceModelSlots`). Absent: not told — an older device, or one that
+   * cannot say — never 0. */
+  slots?: number;
 }
 
 /** The parts of a `devices` row these decisions read. */
@@ -106,6 +113,11 @@ function cleanId(raw: unknown): string | null {
   return HAS_UNSAFE_RE.test(raw) ? null : raw;
 }
 
+/** A slot count a device claims, or null for none or nonsense. */
+export function slotCount(raw: unknown): number | null {
+  return typeof raw === "number" && Number.isInteger(raw) && raw >= 1 && raw <= MAX_NODE_SLOTS ? raw : null;
+}
+
 function tokenCount(raw: unknown): number | null {
   return typeof raw === "number" && Number.isInteger(raw) && raw > 0 && raw <= MAX_CONTEXT_TOKENS ? raw : null;
 }
@@ -164,6 +176,7 @@ function sanitizeNodeModel(raw: unknown): NodeModel | null {
   const source = typeof m.context_source === "string" && CONTEXT_SOURCES.has(m.context_source as ModelInfo["context_source"])
     ? (m.context_source as ModelInfo["context_source"])
     : "default";
+  const slots = slotCount(m.slots);
   return {
     id,
     display_name: cleanLabel(m.display_name) ?? capChars(id, MAX_LABEL_LENGTH),
@@ -178,6 +191,7 @@ function sanitizeNodeModel(raw: unknown): NodeModel | null {
     pinned: m.pinned === true,
     thinking: sanitizeThinking(m.thinking),
     vision: m.vision === true,
+    ...(slots !== null ? { slots } : {}),
   };
 }
 
@@ -198,6 +212,30 @@ export function sanitizeNodeModels(raw: unknown): NodeModel[] | null {
     out.push(model);
   }
   return out;
+}
+
+/** A connected node as the scheduler reads it (`devices/registry.ts` `liveNode`). */
+export interface NodeSlots {
+  models: Pick<NodeModel, "id" | "slots">[];
+  /** The device-wide count an older node sends instead: what it serves at
+   * once across all its models, null when it cannot say. */
+  slots: number | null;
+}
+
+/**
+ * How many runs one of a device's models may hold at once, or null when the
+ * device does not say. The model's own count first; else the device-wide
+ * count, which is all an older node sends (and which such a node only gives
+ * when it serves one model, so it is that model's); else null.
+ *
+ * The scheduler reads null as 1 for admission (`resolveLimits`) and as "no
+ * spare slot" for the review lane. Only one model's runs are on a device at a
+ * time (`admissible`), so the device-wide count never has to be split.
+ */
+export function deviceModelSlots(node: NodeSlots | null, modelId: string | null): number | null {
+  if (!node) return null;
+  const own = modelId === null ? undefined : node.models.find((m) => m.id === modelId)?.slots;
+  return own ?? node.slots;
 }
 
 /** The parts of a device a model's listing entry is stamped with. */

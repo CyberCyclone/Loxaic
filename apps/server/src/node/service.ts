@@ -50,6 +50,16 @@ export function toNodeFailure(err: unknown, signal: AbortSignal): NodeCallFailur
   return new NodeCallFailure(err instanceof Error ? err.message : String(err));
 }
 
+/**
+ * Whether the node takes one more completion on a model already running
+ * `running` of them, with `slots` as it told the host (null: could not say,
+ * which the host reads as 1). One more than the slots waits on the router;
+ * beyond that the node answers "busy".
+ */
+export function nodeAdmits(running: number, slots: number | null): boolean {
+  return running < (slots ?? 1) + 1;
+}
+
 export interface NodeService {
   handle(method: NodeMethod, params: unknown, signal: AbortSignal, onChunk: (event: unknown) => void): Promise<unknown>;
 }
@@ -57,25 +67,31 @@ export interface NodeService {
 export function createNodeService(deps: {
   admin: FastifyInstance;
   secret: string;
-  /** How many completions this node runs at once; one more waits on the
-   * router, and beyond that the node answers "busy". */
-  slots: () => number | null;
+  /** How many completions this node runs at once on a model, as it told the
+   * host; null when it could not say. */
+  slots: (model: string) => number | null;
 }): NodeService {
-  let running = 0;
+  /** Completions in flight, by model: the host limits each model by its own
+   * slots, so a count across models would refuse runs it admitted. */
+  const running = new Map<string, number>();
 
   async function complete(params: unknown, signal: AbortSignal, onChunk: (event: unknown) => void): Promise<null> {
     const checked = checkCompleteParams(params);
-    if (running >= (deps.slots() ?? 1) + 1) {
+    const model = checked.model;
+    const now = running.get(model) ?? 0;
+    if (!nodeAdmits(now, deps.slots(model))) {
       throw new NodeCallFailure("This device is answering as many requests as it can. Try again shortly.", "busy");
     }
-    running += 1;
+    running.set(model, now + 1);
     try {
-      for await (const event of streamCompletion(checked.model, checked.messages, { ...checked.options, signal })) {
+      for await (const event of streamCompletion(model, checked.messages, { ...checked.options, signal })) {
         onChunk(event);
       }
       return null;
     } finally {
-      running -= 1;
+      const left = (running.get(model) ?? 1) - 1;
+      if (left > 0) running.set(model, left);
+      else running.delete(model);
     }
   }
 
