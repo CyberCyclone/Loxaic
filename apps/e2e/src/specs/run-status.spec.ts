@@ -259,9 +259,13 @@ describe('a run says what it is doing or waiting for', () => {
     // Its Details hold the answers too: a second one cannot follow the first.
     await tap('chat.approval.details');
     await waitForVisible('chat.approval.sheet.allow');
-    expect(await isDisabled('chat.approval.sheet.allow')).toBe(true);
-    expect(await isDisabled('chat.approval.sheet.deny')).toBe(true);
-    await tap('chat.approval.sheet.close');
+    try {
+      expect(await isDisabled('chat.approval.sheet.allow')).toBe(true);
+      expect(await isDisabled('chat.approval.sheet.deny')).toBe(true);
+    } finally {
+      // Closed even when it fails, or the next case cannot reach the sidebar.
+      await tap('chat.approval.sheet.close');
+    }
     await waitForAbsent('chat.approval.sheet.allow');
 
     // No word comes: the question is asked again, buttons and all.

@@ -509,6 +509,7 @@ describe('sub-agents', () => {
     const p = platform();
     if (p !== 'web' && p !== 'electron') this.skip();
 
+    await goToSurface('agent');
     await startNewAgentRun();
     await tap('agent.mode.manual');
     const convId = await sendInNewRun(creds, APPROVAL_SUBAGENT_PROMPT);
