@@ -165,6 +165,8 @@ describe('a run says what it is doing or waiting for', () => {
     this.timeout(3 * 60_000);
     await goToSurface('chat');
     await startNewThread('chat');
+    // Chats start in Auto; this case needs one that asks.
+    await tap('chat.mode.manual');
     const before = new Set((await listConversations(creds)).map((c) => c.id));
     await sendMessage(TWO_CALLS);
     await waitForVisible('chat.approval.bar', 60_000);
@@ -365,7 +367,8 @@ describe('a run says what it is doing or waiting for', () => {
       setTimeout(() => { window.WebSocket = Native; }, 2_000);
     });
     await browser.pause(3_000);
-
+    // Chats start in Auto; this case needs one that asks.
+    await tap('chat.mode.manual');
     await sendMessage(TOOL_PROMPT);
     await waitForVisible('chat.approval.bar', 60_000);
     await tap('chat.approval.reject');
