@@ -61,6 +61,27 @@ vi.mock("../../inference/providers.ts", async (importOriginal) => {
   };
 });
 
+// Where a case says so, what the run's log held each time the workspace was
+// opened for it: the check reads the scripts a command runs from there.
+const sandboxOpens = vi.hoisted(() => ({ watch: false, seen: [] as string[][] }));
+vi.mock("../../agent/sandbox-manager.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../agent/sandbox-manager.ts")>();
+  return {
+    ...actual,
+    getConversationSandbox: async (...args: Parameters<typeof actual.getConversationSandbox>) => {
+      if (sandboxOpens.watch) {
+        const { getRunByConversation: runOf } = await import("../../streams/registry.ts");
+        const { getStreamBroker: broker } = await import("../../streams/index.ts");
+        const streamId = runOf(args[1])?.streamId;
+        // Long enough for anything already said to be in the log.
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        if (streamId) sandboxOpens.seen.push((await broker().readFrom(streamId, 0)).map((r) => r.event.kind));
+      }
+      return actual.getConversationSandbox(...args);
+    },
+  };
+});
+
 const { initStreamBroker, getStreamBroker } = await import("../../streams/index.ts");
 const { getRun, getRunByConversation } = await import("../../streams/registry.ts");
 const { startAgentRun } = await import("../../streams/runs/agentRun.ts");
@@ -105,6 +126,8 @@ beforeAll(async () => {
 beforeEach(() => {
   isolation.forced = false;
   othersDevice.forced = false;
+  sandboxOpens.watch = false;
+  sandboxOpens.seen = [];
   checkModel.ref = null;
   process.env.SANDBOX_MODE = "host";
   process.env.SANDBOX_HOST_ROOT = path.join(dir, "sandboxes");
@@ -613,6 +636,30 @@ describe("what a run says while it checks, and once a person answers", () => {
     const t = await turn(await newConversation(), "auto", bash("touch said-checking.txt"), null);
     expect(about(t)).toEqual(["tool.call", "check.start", "check.end:allow", "tool.result"]);
     expect(t.events.find((e) => e.kind === "check.start")).toMatchObject({ tool: "bash" });
+  }, 30_000);
+
+  it("says it is checking before it reads what the check is sent", async () => {
+    sandboxOpens.watch = true;
+    const t = await turn(await newConversation(), "auto", bash("bash ./said-before-reads.sh"), null);
+    expect(about(t)).toEqual(["tool.call", "check.start", "check.end:allow", "tool.result"]);
+    // Every time the workspace was opened once the call was made (the check
+    // reading the script, then the call itself), the check had been said.
+    const afterCall = sandboxOpens.seen.filter((kinds) => kinds.includes("tool.call"));
+    expect(afterCall.length).toBeGreaterThan(0);
+    for (const kinds of afterCall) expect(kinds).toContain("check.start");
+  }, 30_000);
+
+  it("brackets the check it does not send to someone else's device", async () => {
+    othersDevice.forced = true;
+    const t = await turn(await newConversation(), "auto", bash("touch said-on-their-device.txt"), { approve: false });
+    expect(about(t)).toEqual([
+      "tool.call",
+      "check.start",
+      "check.end:error",
+      "approval.request",
+      "approval.resolved:denied",
+      "tool.result",
+    ]);
   }, 30_000);
 
   it("says a check sent the call back to the agent", async () => {

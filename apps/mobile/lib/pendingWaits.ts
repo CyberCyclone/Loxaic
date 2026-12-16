@@ -189,3 +189,20 @@ export function approvalMissing(
 ): boolean {
   return activity === 'awaiting_approval' && !pending && !deviceRequest;
 }
+
+/**
+ * `approvalMissing`, while the server's notice saying so has not yet had its
+ * one fresh look. `spent` is the notice that look was spent on: a run that
+ * does wait on a person brings its prompt with that look, so one that brings
+ * none means the notice itself is out of date (a lost "running", a lost end)
+ * and is not believed again. Notices are compared by identity, so the next
+ * notice the server sends, even one saying the same, gets a look of its own.
+ */
+export function restoringApproval(
+  notice: { activity: string } | undefined,
+  spent: unknown,
+  pending: PendingApproval | null | undefined,
+  deviceRequest: unknown,
+): boolean {
+  return notice !== undefined && notice !== spent && approvalMissing(notice.activity, pending, deviceRequest);
+}

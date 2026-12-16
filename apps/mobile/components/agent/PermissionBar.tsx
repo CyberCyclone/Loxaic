@@ -171,6 +171,7 @@ export function PermissionBar({
           onAllow={answer(onAllow)}
           onAllowAlways={onAllowAlways ? answer(onAllowAlways) : undefined}
           onDeny={answer(onDeny)}
+          answering={answering}
         />
       ) : null}
     </VStack>

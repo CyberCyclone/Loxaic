@@ -40,9 +40,9 @@ import { applyEventToMsgs, applySnapshotToMsgs, isServerConvId, reconstructMessa
 import { useToastHelper } from './useToastHelper';
 import {
   ANSWER_CONFIRM_MS,
-  approvalMissing,
   approvalStreamId,
   pendingAfterSnapshot,
+  restoringApproval,
   settlesApproval,
   staleFor,
   toPendingApproval,
@@ -58,9 +58,10 @@ import { foldPromptStats, loadingAfter } from '@/lib/promptStats';
 import { foldPromptCache } from '@/lib/promptCache';
 import { foldStageCard, isStageActive, shouldInstallStageSnapshot, type StageCard } from '@/lib/stageCard';
 import type { Promotion } from '@/lib/mcpSwitches';
-import { localRunStart } from '@/lib/runStart';
+import { localRunStart, syncFollowsRun } from '@/lib/runStart';
 import { ConversationWatches } from '@/lib/conversationWatch';
 import { rowBadgesFor, useRunNotices } from './useRunNotices';
+import type { RunNotice } from '@/lib/runWatch';
 import { isSubAgentEvent } from '@/lib/subAgents';
 import { openingOnLoad } from '@/lib/chatOpening';
 import { useSubAgentState } from './useSubAgentState';
@@ -90,6 +91,9 @@ interface StreamState {
    * until the reply's first output. */
   promptCache?: PromptCacheStatus | null;
   responseStartedAt: number;
+  /** When the run began, on the server's clock (`stream.sync`'s
+   * `started_at`), to tell which of two runs is the newer (`syncFollowsRun`). */
+  startedAt?: number;
   model: string;
 }
 
@@ -102,6 +106,9 @@ const RESTORE_DELAY_MS = 1_500;
 /** At most this often per thread, so a notice that is itself out of date does
  * not have the device asking again and again. */
 const RESTORE_COOLDOWN_MS = 15_000;
+/** How long that fresh look has to bring the prompt before the notice is
+ * taken to be out of date (`restoringApproval`). */
+const RESTORE_ANSWER_MS = 5_000;
 
 /** This hook's socket, as the connection monitor knows it. The routine chat
  * screen uses this hook too; only one of the two is ever mounted. */
@@ -281,6 +288,8 @@ export function useChatSession(
   /** When each conversation last asked for a run afresh because the server
    * said it waits on a person this device has no prompt for. */
   const restoreAskedAtRef = useRef<Partial<Record<string, number>>>({});
+  /** Per conversation, the notice whose fresh look brought no prompt. */
+  const [restoreSpent, setRestoreSpent] = useState<Partial<Record<string, RunNotice>>>({});
   /** A progress review under way, per conversation — keyed for the same
    * reason as the approvals above. Nobody answers it; it is only said. */
   const [reviewingByConv, setReviewingByConv] = useState<Partial<Record<string, ReviewMode>>>({});
@@ -371,7 +380,16 @@ export function useChatSession(
   // A thread's sub-agents — see useAgentSession. Plain chat never spawns one
   // (the server does not offer it the tool), but a routine's run does, and its
   // chats are this hook's too.
-  const subAgents = useSubAgentState({ wsRef, cursorsRef, showToast });
+  /** Asks for a conversation's run afresh: a subscribe naming it at cursor 0
+   * is answered with a whole snapshot (delivery.ts), which says what the run
+   * waits on now. */
+  const resyncRun = useCallback((convId: string, streamId?: string) => {
+    const ws = wsRef.current;
+    if (!ws) return;
+    const stream = streamId ?? streamingByConvRef.current[convId]?.streamId;
+    subscribeStreams(ws, convId, stream ? { [stream]: 0 } : {});
+  }, []);
+  const subAgents = useSubAgentState({ wsRef, cursorsRef, showToast, resyncParent: resyncRun });
   // Location requests (`get_location`) waiting on this person's device.
   const device = useDeviceRequests({ wsRef, me: user?.id, showToast });
   const deviceRef = useRef(device);
@@ -386,6 +404,7 @@ export function useChatSession(
     loadFor: loadSubAgents,
     resubscribe: resubscribeSubAgents,
     forgetSpawnedBy,
+    onStale: onSubAgentStale,
   } = subAgents;
 
   // Which of the listed conversations have a run going (#282). Rides this
@@ -412,16 +431,6 @@ export function useChatSession(
     },
     [],
   );
-
-  /** Asks for a conversation's run afresh: a subscribe naming it at cursor 0
-   * is answered with a whole snapshot (delivery.ts), which says what the run
-   * waits on now. */
-  const resyncRun = useCallback((convId: string, streamId?: string) => {
-    const ws = wsRef.current;
-    if (!ws) return;
-    const stream = streamId ?? streamingByConvRef.current[convId]?.streamId;
-    subscribeStreams(ws, convId, stream ? { [stream]: 0 } : {});
-  }, []);
 
   const clearStream = useCallback(
     (id: string) => {
@@ -815,13 +824,13 @@ export function useChatSession(
           ),
         );
         // Same "is this sync for the run we're actually tracking" guard as
-        // clearStream below — an older, already-finished run's catch-up sync
-        // must not clobber a still-active different run's approval state. An
-        // active run's sync always counts: it is the run being followed from
-        // here on (tracking moves to it below), and a stale tracked id — a
-        // `stream.end` lost with a socket — used to drop its question for good.
-        const trackedForApproval = streamingByConvRef.current[convId];
-        if (!trackedForApproval || trackedForApproval.streamId === event.stream_id || event.status === 'active') {
+        // clearStream below — an older run's catch-up sync must not clobber a
+        // still-active different run's approval state. A newer active run's
+        // does count: it is the run followed from here on (tracking moves to
+        // it below), and a stale tracked id — a `stream.end` lost with a
+        // socket — used to drop its question for good (`syncFollowsRun`).
+        const follows = syncFollowsRun(streamingByConvRef.current[convId], event);
+        if (follows) {
           setPendingApprovalByConv((prev) => {
             const pa = event.snapshot.pending_approval;
             const next = pendingAfterSnapshot(prev[convId], pa ? toPendingApproval(pa, arrivedAt, event.server_now, event.stream_id) : null);
@@ -869,7 +878,7 @@ export function useChatSession(
           // protect).
           const tracked = streamingByConvRef.current[convId];
           if (!tracked || tracked.streamId === event.stream_id) clearStream(convId);
-        } else {
+        } else if (follows) {
           // Either updates a stream we already knew was in flight, or
           // discovers one we didn't (app restart mid-stream, another
           // device's send) — in the latter case there's no local record of
@@ -896,6 +905,7 @@ export function useChatSession(
                     queuePosition: event.snapshot.queued?.position ?? null,
                     // From the run's real start — see lib/runStart.ts.
                     responseStartedAt: localRunStart(event.started_at, event.server_now),
+                    ...(event.started_at !== undefined ? { startedAt: event.started_at } : {}),
                     model: assistantMsg?.model ?? '',
                   },
           }));
@@ -1085,6 +1095,8 @@ export function useChatSession(
           });
           resyncRun(convId, event.stream_id ?? pending?.streamId);
         }
+        // Or a sub-agent's question answered here.
+        onSubAgentStale(event.call_id, event.stream_id);
       } else if (event.type === 'conversation.limits') {
         // Its owner flipped a switch, maybe on another device.
         runLimits?.current?.onChange(event.conversation_id, {
@@ -1250,7 +1262,7 @@ export function useChatSession(
       untrackSocket(SOCKET_KEY);
       wsRef.current?.close();
     };
-  }, [token, endpoint, setActiveId, showToast, clearStream, setStreamingByConv, promotePendingUserMsg, hasOlderHistory, isSubAgentConv, onSubAgentEvent, onSubAgentSync, onSubAgentStreamSync, onSubAgentStreamEvent, onSubAgentStreamEnd, resubscribeSubAgents, forgetSpawnedBy, forgetRemovedCursor, observeRunNotice, onRunSocketOpen, runLimits, loadRunReviews, onReviewSync, onReviewEvent, onReviewEnd, resyncRun]);
+  }, [token, endpoint, setActiveId, showToast, clearStream, setStreamingByConv, promotePendingUserMsg, hasOlderHistory, isSubAgentConv, onSubAgentEvent, onSubAgentSync, onSubAgentStreamSync, onSubAgentStreamEvent, onSubAgentStreamEnd, resubscribeSubAgents, forgetSpawnedBy, forgetRemovedCursor, observeRunNotice, onRunSocketOpen, runLimits, loadRunReviews, onReviewSync, onReviewEvent, onReviewEnd, resyncRun, onSubAgentStale]);
 
   const handleSend = useCallback(
     (text: string, model: string, attachments?: AttachmentRef[]) => {
@@ -1429,9 +1441,10 @@ export function useChatSession(
    * server says it landed (`approval.resolved`, the call's result, the run's
    * end) — or it turns out not to have, and the prompt comes back. */
   const markAnswering = useCallback((convId: string, callId: string) => {
+    const now = Date.now();
     setPendingApprovalByConv((prev) => {
       const have = prev[convId];
-      const next = withAnswering(have, callId, Date.now());
+      const next = withAnswering(have, callId, now);
       return next && next !== have ? { ...prev, [convId]: next } : prev;
     });
   }, []);
@@ -1669,21 +1682,31 @@ export function useChatSession(
   // The server says the open thread's run waits on a person, and this device
   // has no prompt for it: an approval lost with a socket, or a snapshot that
   // never came. Ask for the run afresh, once in a while, rather than show a
-  // run that looks idle (`restoring` says so meanwhile).
+  // run that looks idle (`restoring` says so meanwhile). One look per
+  // notice: nothing else corrects a notice whose successor was lost, and an
+  // idle thread must not say it is fetching a request for good.
+  const activeNotice = activeId ? runNotices[activeId] : undefined;
   const restoring =
     activeId !== null &&
-    approvalMissing(runNotices[activeId]?.activity, pendingApprovalByConv[activeId], device.pendingByConv[activeId]);
+    restoringApproval(activeNotice, restoreSpent[activeId], pendingApprovalByConv[activeId], device.pendingByConv[activeId]);
   useEffect(() => {
-    if (!restoring || !activeId) return;
+    if (!restoring || !activeId || !activeNotice) return;
     const convId = activeId;
-    const timer = setTimeout(() => {
+    const notice = activeNotice;
+    const ask = setTimeout(() => {
       const now = Date.now();
       if (now - (restoreAskedAtRef.current[convId] ?? 0) < RESTORE_COOLDOWN_MS) return;
       restoreAskedAtRef.current[convId] = now;
       resyncRun(convId);
     }, RESTORE_DELAY_MS);
-    return () => { clearTimeout(timer); };
-  }, [restoring, activeId, resyncRun]);
+    const giveUp = setTimeout(() => {
+      setRestoreSpent((prev) => (prev[convId] === notice ? prev : { ...prev, [convId]: notice }));
+    }, RESTORE_DELAY_MS + RESTORE_ANSWER_MS);
+    return () => {
+      clearTimeout(ask);
+      clearTimeout(giveUp);
+    };
+  }, [restoring, activeId, activeNotice, resyncRun]);
 
   const activePaging = activeId ? (olderMessages.paging[activeId] as HistoryPaging | undefined) : undefined;
   return {

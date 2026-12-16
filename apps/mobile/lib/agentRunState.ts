@@ -88,6 +88,21 @@ export const IDLE_RUN: AgentRunLevel = Object.freeze({
 
 export type RunLevels = Partial<Record<string, AgentRunLevel>>;
 
+/**
+ * The answers on their way, one entry per thread, as a string: the timer that
+ * waits for their confirmation is set again only when one is sent or settled,
+ * not on every streamed event that gives `levels` a new identity.
+ */
+export function answeringKeyOf(levels: RunLevels): string {
+  const out: string[] = [];
+  for (const [convId, level] of Object.entries(levels)) {
+    const pending = level?.pendingApproval;
+    if (pending?.answeringAt === undefined) continue;
+    out.push(`${convId}:${pending.streamId ?? ''}:${pending.callId}:${String(pending.answeringAt)}`);
+  }
+  return out.sort().join('|');
+}
+
 /** A conversation's run, or the idle state when nothing has been heard. */
 export function runLevelOf(levels: RunLevels, convId: string | null | undefined): AgentRunLevel {
   return (convId ? levels[convId] : undefined) ?? IDLE_RUN;

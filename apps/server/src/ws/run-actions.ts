@@ -13,6 +13,9 @@ import {
 } from "../streams/registry.ts";
 import { getStreamBroker } from "../streams/index.ts";
 
+/** A run's id: every run is given a random UUID. */
+const STREAM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
  * Whether this user may stop a run or answer its approvals.
  *
@@ -89,7 +92,11 @@ export async function answerApproval(
     }
     break;
   }
-  if (typeof streamId !== "string") return null;
+  // Only a run id can name a run: anything else is not read for at all, so a
+  // junk id costs no lookup. A real id takes longer to refuse than a made-up
+  // one, as a live run's always has; the id is a random UUID, known only to
+  // someone who was shown the run.
+  if (typeof streamId !== "string" || !STREAM_ID.test(streamId)) return null;
   // A named run that held no such call. Its conversation from the live run,
   // else from the log's meta (a run that has ended), and said only to someone
   // who could have answered it.

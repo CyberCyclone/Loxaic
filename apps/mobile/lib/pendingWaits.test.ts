@@ -7,6 +7,7 @@ import {
   approvalStreamId,
   localDeadline,
   pendingAfterSnapshot,
+  restoringApproval,
   settlesApproval,
   staleFor,
   toPendingApproval,
@@ -133,5 +134,24 @@ describe('approvalMissing', () => {
     expect(approvalMissing('awaiting_approval', null, { callId: 'c1' })).toBe(false);
     expect(approvalMissing('running', null, null)).toBe(false);
     expect(approvalMissing(undefined, null, null)).toBe(false);
+  });
+});
+
+describe('restoringApproval', () => {
+  const awaiting = { activity: 'awaiting_approval' };
+  const prompt = { callId: 'c1', tool: 'bash', args: {} };
+
+  it('fetches while the notice says a person is wanted and nothing is here to show', () => {
+    expect(restoringApproval(awaiting, undefined, null, null)).toBe(true);
+    expect(restoringApproval(awaiting, undefined, prompt, null)).toBe(false);
+    expect(restoringApproval(awaiting, undefined, null, { callId: 'loc' })).toBe(false);
+    expect(restoringApproval({ activity: 'running' }, undefined, null, null)).toBe(false);
+    expect(restoringApproval(undefined, undefined, null, null)).toBe(false);
+  });
+
+  it('stops once that notice has had its fresh look, and looks again for the next notice', () => {
+    expect(restoringApproval(awaiting, awaiting, null, null)).toBe(false);
+    // The server says it again: a new notice, its own look.
+    expect(restoringApproval({ activity: 'awaiting_approval' }, awaiting, null, null)).toBe(true);
   });
 });

@@ -1,3 +1,4 @@
+import { SUBAGENT_TOOL_NAME } from '@loxaic/types';
 import { toolSummary } from './streamMessages';
 
 /**
@@ -138,9 +139,10 @@ export function runPhase(input: RunPhaseInput): RunPhaseView | null {
  *
  * `pending = !hasResult` could not tell a call waiting for a person from one
  * running, or from one that never will (its run ended first): each said
- * "No result yet".
+ * "No result yet". A run takes a message's calls one at a time, in order, so
+ * of its unfinished calls only the first is under way; the rest are `queued`.
  */
-export type ToolCardState = 'done' | 'checking' | 'awaiting' | 'running' | 'notRun';
+export type ToolCardState = 'done' | 'checking' | 'awaiting' | 'running' | 'queued' | 'notRun';
 
 /** The fields of a thread's messages this needs. */
 export interface CardMessage {
@@ -154,6 +156,9 @@ export interface CardMessage {
 export interface LiveCallWaits {
   /** A run is going on this thread. */
   runLive: boolean;
+  /** The server says the run waits on a person this device has no prompt for
+   * yet (`restoring`): the run is going, but which call waits is not known. */
+  restoring?: boolean;
   /** The call under auto mode's permission check, and the call waiting for a
    * person, by call id. */
   checkingCallId?: string | null;
@@ -172,12 +177,22 @@ export function cardKey(messageId: string | undefined, callId: string | undefine
  * wait names the newest unfinished call with its id, never an older one.
  * Calls with no result before that, or in a run that has ended, never will
  * have one: `notRun`.
+ *
+ * Of the current run's other unfinished calls, in call order: behind a wait,
+ * all are `queued`; with none, the first is `running` (sub-agent calls start
+ * together, so with it every unfinished sub-agent call) and the rest are
+ * `queued`. While `restoring`, which call waits is not known, so those cards
+ * get no state and say only that no result has come.
  */
 export function liveToolStates(msgs: readonly CardMessage[], waits: LiveCallWaits): Map<string, ToolCardState> {
   const states = new Map<string, ToolCardState>();
-  let checking = waits.runLive ? (waits.checkingCallId ?? null) : null;
-  let awaiting = waits.runLive ? (waits.awaitingCallId ?? null) : null;
-  let currentRun = waits.runLive;
+  const going = waits.runLive || waits.restoring === true;
+  let checking = going ? (waits.checkingCallId ?? null) : null;
+  let awaiting = going ? (waits.awaitingCallId ?? null) : null;
+  let currentRun = going;
+  let waitHeld = false;
+  /** The current run's unfinished calls under no wait, newest first. */
+  const rest: { key: string; tool: string }[] = [];
   for (let i = msgs.length - 1; i >= 0; i--) {
     const msg = msgs[i];
     if (msg.role === 'user') {
@@ -189,16 +204,31 @@ export function liveToolStates(msgs: readonly CardMessage[], waits: LiveCallWait
       const tool = tools[j];
       if (tool.hasResult || !tool.callId) continue;
       const key = cardKey(msg.id, tool.callId);
-      if (currentRun && checking === tool.callId) {
+      if (!currentRun) {
+        states.set(key, 'notRun');
+      } else if (checking === tool.callId) {
         states.set(key, 'checking');
         checking = null;
-      } else if (currentRun && awaiting === tool.callId) {
+        waitHeld = true;
+      } else if (awaiting === tool.callId) {
         states.set(key, 'awaiting');
         awaiting = null;
+        waitHeld = true;
       } else {
-        states.set(key, currentRun ? 'running' : 'notRun');
+        rest.push({ key, tool: tool.tool });
       }
     }
+  }
+  if (rest.length === 0) return states;
+  if (waitHeld) {
+    for (const call of rest) states.set(call.key, 'queued');
+    return states;
+  }
+  if (waits.restoring) return states;
+  const first = rest[rest.length - 1];
+  const group = first.tool === SUBAGENT_TOOL_NAME;
+  for (const call of rest) {
+    states.set(call.key, call === first || (group && call.tool === SUBAGENT_TOOL_NAME) ? 'running' : 'queued');
   }
   return states;
 }
@@ -276,6 +306,7 @@ export function threadRunView(state: ThreadRunState): { phase: RunPhaseView | nu
   const ownApproval = state.approval && !state.approvalFromSubAgent ? state.approval : null;
   const cards = liveToolStates(state.msgs, {
     runLive: state.live,
+    restoring: state.restoring,
     checkingCallId: state.checking?.callId ?? null,
     awaitingCallId: ownApproval?.callId ?? null,
   });

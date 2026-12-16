@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
   ApiError,
   approveTool,
@@ -12,13 +12,17 @@ import {
   type SubAgentEvent,
 } from '@loxaic/api-client';
 import { NOT_SENT_RECONNECTING, isOffline } from '@/lib/connection';
+import { ANSWER_CONFIRM_MS, staleFor } from '@/lib/pendingWaits';
 import { isServerConvId, reconstructMessages } from '@/lib/streamMessages';
 import {
   applySubAgentEvent,
   applySubAgentSnapshot,
+  childAnsweringKey,
+  childrenAnswering,
   findSubAgent,
   mergeListedSubAgents,
-  type SubAgentView,
+  withChildAnswering,
+  withoutChildAnswering,
   type SubAgentsByParent,
 } from '@/lib/subAgents';
 import {
@@ -67,10 +71,15 @@ export function useSubAgentState(opts: {
    * covers a child's stream exactly as it covers a thread's. */
   cursorsRef: RefObject<Partial<Record<string, number>>>;
   showToast: (text: string, ms?: number) => void;
+  /** Asks for a parent's run afresh: its snapshot carries every child's
+   * question, which confirms an unconfirmed answer's or takes it away. */
+  resyncParent: (parentConvId: string) => void;
 }) {
   const { wsRef, cursorsRef } = opts;
   const showToastRef = useRef(opts.showToast);
   showToastRef.current = opts.showToast;
+  const resyncParentRef = useRef(opts.resyncParent);
+  resyncParentRef.current = opts.resyncParent;
 
   const [byParent, setByParentState] = useState<SubAgentsByParent>({});
   const byParentRef = useRef<SubAgentsByParent>({});
@@ -271,10 +280,11 @@ export function useSubAgentState(opts: {
   }, [wsRef]);
 
   /**
-   * Answers a child's approval. The prompt closes only once the answer is on
-   * the wire — the rule the parent's own approval follows (#231) — and the
-   * answer names the child's run, since the parent may hold the same call id.
-   * `always` is "Allow always", as for the thread's own approval.
+   * Answers a child's approval. The answer names the child's run, since the
+   * parent may hold the same call id, and `always` is "Allow always", as for
+   * the thread's own approval. As for that one, the prompt stays, buttons
+   * held, until the server says the answer landed; one it has not confirmed
+   * in time, or says reached nothing (`onStale`), comes back.
    */
   const answer = useCallback((childId: string, approved: boolean, always = false): boolean => {
     const view = findSubAgent(byParentRef.current, childId);
@@ -291,19 +301,35 @@ export function useSubAgentState(opts: {
       showToastRef.current(NOT_SENT_RECONNECTING, 4000);
       return false;
     }
-    setByParent((prev) => {
-      const next: SubAgentsByParent = {};
-      for (const [parentId, list] of Object.entries(prev)) {
-        next[parentId] = list?.map((s): SubAgentView => {
-          if (s.conversation_id !== childId) return s;
-          const { approval: _approval, pending_approval: _pending, ...rest } = s;
-          return { ...rest, state: 'running' };
-        });
-      }
-      return next;
-    });
+    const now = Date.now();
+    setByParent((prev) => withChildAnswering(prev, childId, approval.callId, now));
     return true;
   }, [setByParent, wsRef]);
+
+  /** An `approval.stale` reply: if it is about a child's question answered
+   * here, the question comes back and the parent's run is asked for afresh. */
+  const onStale = useCallback((callId: string, streamId: string | undefined) => {
+    const { state, parents } = withoutChildAnswering(byParentRef.current, (a) => staleFor(a, callId, streamId));
+    setByParent(() => state);
+    for (const parent of parents) resyncParentRef.current(parent);
+  }, [setByParent]);
+
+  // An answer unconfirmed in time brings the question back — see
+  // useChatSession. Timed again only when the set of answers on their way
+  // changes, read from the ref.
+  const answeringKey = useMemo(() => childAnsweringKey(byParent), [byParent]);
+  useEffect(() => {
+    const timers = childrenAnswering(byParentRef.current).map(({ approval, sentAt }) =>
+      setTimeout(() => {
+        const same = (a: { streamId: string; callId: string; answeringAt?: number }) =>
+          a.streamId === approval.streamId && a.callId === approval.callId && a.answeringAt === sentAt;
+        const { state, parents } = withoutChildAnswering(byParentRef.current, same);
+        setByParent(() => state);
+        for (const parent of parents) resyncParentRef.current(parent);
+      }, Math.max(0, sentAt + ANSWER_CONFIRM_MS - Date.now())),
+    );
+    return () => { timers.forEach(clearTimeout); };
+  }, [answeringKey, setByParent]);
 
   /** Forgets the sub-agents spawned by messages a rewind removed. */
   const forgetSpawnedBy = useCallback((parentConvId: string, messageIds: readonly string[]) => {
@@ -336,9 +362,10 @@ export function useSubAgentState(opts: {
       close,
       stop,
       answer,
+      onStale,
       forgetSpawnedBy,
     }),
-    [answer, byParent, forgetSpawnedBy, close, isChild, listFailed, loadFor, onChildEnd, onChildEvent, onChildSync, onParentEvent, onParentSync, open, openId, resubscribe, stop, stopping, transcripts],
+    [answer, onStale, byParent, forgetSpawnedBy, close, isChild, listFailed, loadFor, onChildEnd, onChildEvent, onChildSync, onParentEvent, onParentSync, open, openId, resubscribe, stop, stopping, transcripts],
   );
 }
 

@@ -119,23 +119,73 @@ describe('a tool card with no result yet', () => {
     // An earlier run: a call it never finished, with the same id the model uses again.
     { id: 'a0', role: 'assistant', tools: [{ tool: 'bash', callId: 'call_0' }] },
     { id: 'u1', role: 'user' },
-    { id: 'a1', role: 'assistant', tools: [{ tool: 'bash', callId: 'call_0', hasResult: true }, { tool: 'bash', callId: 'call_1' }] },
-    { id: 'a2', role: 'assistant', tools: [{ tool: 'bash', callId: 'call_0', args: { command: 'npm test' } }] },
+    { id: 'a1', role: 'assistant', tools: [{ tool: 'bash', callId: 'call_0', hasResult: true }] },
+    // The run's newest message: three calls, taken in order.
+    {
+      id: 'a2',
+      role: 'assistant',
+      tools: [
+        { tool: 'bash', callId: 'call_0', args: { command: 'npm test' } },
+        { tool: 'bash', callId: 'call_1', args: { command: 'npm run lint' } },
+        { tool: 'fs_read', callId: 'call_2', args: { path: 'notes.md' } },
+      ],
+    },
   ];
 
   it('is waiting for a person, or under the check, by the newest unfinished call with that id', () => {
     const awaiting = liveToolStates(msgs, { runLive: true, awaitingCallId: 'call_0' });
     expect(awaiting.get(cardKey('a2', 'call_0'))).toBe('awaiting');
     expect(awaiting.get(cardKey('a0', 'call_0'))).toBe('notRun');
-    const checking = liveToolStates(msgs, { runLive: true, checkingCallId: 'call_1' });
-    expect(checking.get(cardKey('a1', 'call_1'))).toBe('checking');
-    expect(checking.get(cardKey('a2', 'call_0'))).toBe('running');
+    const checking = liveToolStates(msgs, { runLive: true, checkingCallId: 'call_0' });
+    expect(checking.get(cardKey('a2', 'call_0'))).toBe('checking');
+  });
+
+  it('runs one call at a time: the first unfinished one runs, and the calls after it, or after a wait, are queued', () => {
+    const running = liveToolStates(msgs, { runLive: true });
+    expect(running.get(cardKey('a2', 'call_0'))).toBe('running');
+    expect(running.get(cardKey('a2', 'call_1'))).toBe('queued');
+    expect(running.get(cardKey('a2', 'call_2'))).toBe('queued');
+    const behindWait = liveToolStates(msgs, { runLive: true, awaitingCallId: 'call_0' });
+    expect(behindWait.get(cardKey('a2', 'call_1'))).toBe('queued');
+    expect(behindWait.get(cardKey('a2', 'call_2'))).toBe('queued');
+    const behindCheck = liveToolStates(msgs, { runLive: true, checkingCallId: 'call_0' });
+    expect(behindCheck.get(cardKey('a2', 'call_1'))).toBe('queued');
+  });
+
+  it('runs a message’s sub-agent calls together', () => {
+    const group: CardMessage[] = [
+      { id: 'u1', role: 'user' },
+      {
+        id: 'a1',
+        role: 'assistant',
+        tools: [
+          { tool: 'subagent', callId: 's1' },
+          { tool: 'bash', callId: 'b1' },
+          { tool: 'subagent', callId: 's2' },
+        ],
+      },
+    ];
+    const states = liveToolStates(group, { runLive: true });
+    expect(states.get(cardKey('a1', 's1'))).toBe('running');
+    expect(states.get(cardKey('a1', 's2'))).toBe('running');
+    expect(states.get(cardKey('a1', 'b1'))).toBe('queued');
+  });
+
+  it('marks no call while the run is being asked what it waits on', () => {
+    for (const runLive of [false, true]) {
+      const states = liveToolStates(msgs, { runLive, restoring: true });
+      expect(states.has(cardKey('a2', 'call_0'))).toBe(false);
+      expect(states.has(cardKey('a2', 'call_1'))).toBe(false);
+      // An earlier run's call still never will run.
+      expect(states.get(cardKey('a0', 'call_0'))).toBe('notRun');
+      expect(toolCardState(false, cardKey('a2', 'call_0'), states)).toBeNull();
+    }
   });
 
   it('never will have one once its run is over, or if it came before the newest message sent', () => {
     const ended = liveToolStates(msgs, { runLive: false, awaitingCallId: 'call_0' });
     expect(ended.get(cardKey('a2', 'call_0'))).toBe('notRun');
-    expect(ended.get(cardKey('a1', 'call_1'))).toBe('notRun');
+    expect(ended.get(cardKey('a2', 'call_1'))).toBe('notRun');
     // A finished call is not in the map at all.
     expect(ended.has(cardKey('a1', 'call_0'))).toBe(false);
   });
@@ -147,9 +197,9 @@ describe('a tool card with no result yet', () => {
     expect(toolCardState(false, cardKey('a2', 'call_0'), null)).toBeNull();
   });
 
-  it('names the newest running call for the status line', () => {
-    const states = liveToolStates(msgs, { runLive: true, awaitingCallId: 'call_1' });
-    expect(runningCall(msgs, states)).toEqual({ tool: 'bash', args: { command: 'npm test' } });
+  it('names the running call for the status line, and none behind a wait', () => {
+    expect(runningCall(msgs, liveToolStates(msgs, { runLive: true }))).toEqual({ tool: 'bash', args: { command: 'npm test' } });
+    expect(runningCall(msgs, liveToolStates(msgs, { runLive: true, awaitingCallId: 'call_0' }))).toBeNull();
     expect(runningCall(msgs, liveToolStates(msgs, { runLive: false }))).toBeNull();
   });
 });
@@ -184,8 +234,8 @@ describe('threadRunView', () => {
     const { phase, cards } = threadRunView({ msgs, live: true, reachable: true, approval: { callId: 'c1', tool: 'bash', args: { command: 'curl -sL x' } } });
     expect(phase).toMatchObject({ phase: 'awaitingApproval', text: 'Waiting for your permission to run curl -sL x' });
     expect(cards.get(cardKey('a1', 'c1'))).toBe('awaiting');
-    // The second call has not been asked about yet; its run is going.
-    expect(cards.get(cardKey('a1', 'c2'))).toBe('running');
+    // The second call has not been asked about yet: it waits its turn.
+    expect(cards.get(cardKey('a1', 'c2'))).toBe('queued');
   });
 
   it('names the checked command from the thread', () => {
@@ -204,6 +254,13 @@ describe('threadRunView', () => {
     });
     expect(phase?.text).toBe('A sub-agent is waiting for your permission to run notes.md');
     expect(cards.get(cardKey('a1', 'c1'))).toBe('running');
+  });
+
+  it('marks no call while it fetches what the run waits on, even before the run is known', () => {
+    const { phase, cards } = threadRunView({ msgs, live: false, reachable: true, restoring: true });
+    expect(phase?.phase).toBe('restoring');
+    expect(cards.has(cardKey('a1', 'c1'))).toBe(false);
+    expect(cards.has(cardKey('a1', 'c2'))).toBe(false);
   });
 
   it('says nothing, and no call will run, once the run is over', () => {

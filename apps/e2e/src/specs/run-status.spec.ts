@@ -21,7 +21,7 @@
 import { browser } from '@wdio/globals';
 import { apiToken, provisionAdmin, provisionUser, uniqueCreds, type Credentials } from '../helpers/auth.ts';
 import { shot } from '../helpers/screenshot.ts';
-import { isVisible, platform, tap, waitForAbsent, waitForFreshText, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
+import { isDisabled, isVisible, platform, tap, waitForAbsent, waitForFreshText, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
 import { BASE_URL } from '../../scripts/standup.ts';
 import {
   SLOW_PROMPT,
@@ -44,6 +44,8 @@ import {
 /** fixtures/scenarios.json: a bash call the mock's permission check never
  * answers, so the check runs until its timeout. */
 const SLOW_CHECK = 'make a classifier-slow note';
+/** fixtures/scenarios.json: one message with two file writes, each asked for. */
+const TWO_CALLS = 'write two notes in one go';
 /** Long enough to look at the check, short enough for a case. */
 const CHECK_WINDOW_MS = 15_000;
 const MODEL = 'llama-3.1-8b-instruct';
@@ -63,15 +65,20 @@ async function newChat(creds: Credentials, before: Set<string>): Promise<string>
 
 /** The id of the conversation's first call to `tool`, once it is stored. */
 async function callOf(creds: Credentials, conversationId: string, tool: string): Promise<string> {
-  let id = '';
+  return (await callsOf(creds, conversationId, tool, 1))[0];
+}
+
+/** The ids of the conversation's first `count` calls to `tool`, in order. */
+async function callsOf(creds: Credentials, conversationId: string, tool: string, count: number): Promise<string[]> {
+  let ids: string[] = [];
   await browser.waitUntil(
     async () => {
-      id = (await getToolCalls(creds, conversationId)).find((c) => c.tool === tool)?.call_id ?? '';
-      return id !== '';
+      ids = (await getToolCalls(creds, conversationId)).filter((c) => c.tool === tool).map((c) => c.call_id);
+      return ids.length >= count;
     },
-    { timeout: 60_000, timeoutMsg: `the ${tool} call never arrived` },
+    { timeout: 60_000, timeoutMsg: `${String(count)} ${tool} calls never arrived` },
   );
-  return id;
+  return ids.slice(0, count);
 }
 
 /** Holds the only inference slot with a slow chat of the same person's, from
@@ -152,6 +159,27 @@ describe('a run says what it is doing or waiting for', () => {
     await waitForAbsent(`chat.toolCall.awaiting.${callId}`, 10_000);
   });
 
+  it('marks a call behind the one waiting for you as queued, and asks for it next', async function () {
+    this.timeout(3 * 60_000);
+    await goToSurface('chat');
+    await startNewThread('chat');
+    const before = new Set((await listConversations(creds)).map((c) => c.id));
+    await sendMessage(TWO_CALLS);
+    await waitForVisible('chat.approval.bar', 60_000);
+    const [first, second] = await callsOf(creds, await newChat(creds, before), 'fs_write', 2);
+    await waitForFreshText(`chat.toolCall.awaiting.${first}`, 'Waiting for approval');
+    // The run takes its calls in order: the second has not started.
+    await waitForFreshText(`chat.toolCall.queued.${second}`, 'Queued');
+    expect(await isVisible(`chat.toolCall.running.${second}`)).toBe(false);
+    await shot('run-status-queued-call');
+
+    await tap('chat.approval.reject');
+    await waitForFreshText(`chat.toolCall.awaiting.${second}`, 'Waiting for approval', 30_000);
+    await tap('chat.approval.reject');
+    await waitForAbsent('chat.approval.bar', 20_000);
+    await waitForAbsent('run.status', 60_000);
+  });
+
   it('says the permission check is under way, then that it waits for you', async function () {
     this.timeout(3 * 60_000);
     // Auto mode checks a command only where the sandbox has the network.
@@ -228,6 +256,13 @@ describe('a run says what it is doing or waiting for', () => {
     await waitForFreshText('chat.approval.answering', 'Sending your answer…', 5_000);
     await waitForTextIn('run.status.answering', 'Sending your answer…');
     await shot('run-status-answering');
+    // Its Details hold the answers too: a second one cannot follow the first.
+    await tap('chat.approval.details');
+    await waitForVisible('chat.approval.sheet.allow');
+    expect(await isDisabled('chat.approval.sheet.allow')).toBe(true);
+    expect(await isDisabled('chat.approval.sheet.deny')).toBe(true);
+    await tap('chat.approval.sheet.close');
+    await waitForAbsent('chat.approval.sheet.allow');
 
     // No word comes: the question is asked again, buttons and all.
     await waitForAbsent('chat.approval.answering', 20_000);
@@ -284,5 +319,50 @@ describe('a run says what it is doing or waiting for', () => {
     await shot('run-status-restored');
     await tap('chat.approval.reject');
     await waitForAbsent('chat.approval.bar', 20_000);
+  });
+
+  it('stops fetching once the run turns out to wait on nobody', async function () {
+    this.timeout(3 * 60_000);
+    const p = platform();
+    if (p !== 'web' && p !== 'electron') this.skip();
+    await goToSurface('chat');
+    await startNewThread('chat');
+
+    // The next socket hears that the run waits on a person, and never that
+    // it stopped waiting or ended: the notices after it are lost, as on a
+    // socket that only looks open. The page is sent to the background and
+    // back, which replaces the socket with one of these.
+    await browser.execute(() => {
+      const Native = window.WebSocket;
+      class Deaf extends Native {
+        set onmessage(handler: ((this: WebSocket, ev: MessageEvent) => unknown) | null) {
+          super.onmessage = handler
+            ? (ev: MessageEvent) => {
+                if (typeof ev.data === 'string' && ev.data.includes('"type":"conversation.run"') && !ev.data.includes('awaiting_approval')) return;
+                handler.call(this, ev);
+              }
+            : null;
+        }
+        get onmessage() {
+          return super.onmessage;
+        }
+      }
+      window.WebSocket = Deaf;
+      let state: DocumentVisibilityState = 'hidden';
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+      document.dispatchEvent(new Event('visibilitychange'));
+      state = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      setTimeout(() => { window.WebSocket = Native; }, 2_000);
+    });
+    await browser.pause(3_000);
+
+    await sendMessage(TOOL_PROMPT);
+    await waitForVisible('chat.approval.bar', 60_000);
+    await tap('chat.approval.reject');
+    await waitForAbsent('chat.approval.bar', 20_000);
+    // The run is over; the last word this page heard says it waits on a
+    // person. One fresh look finds no question, and the line goes.
+    await waitForAbsent('run.status', 30_000);
   });
 });

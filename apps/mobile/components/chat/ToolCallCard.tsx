@@ -44,6 +44,7 @@ const WAITING_COPY: Record<Exclude<ToolCardState, 'done'>, { header: string; bod
   checking: { header: 'Checking…', body: 'Auto mode is checking this before it runs.' },
   awaiting: { header: 'Waiting for approval', body: 'Waiting for your permission to run.' },
   running: { header: 'Running…', body: 'Running…' },
+  queued: { header: 'Queued', body: 'Runs once the calls before it have.' },
   notRun: { header: 'Did not run', body: 'Did not run: the run ended first.' },
 };
 

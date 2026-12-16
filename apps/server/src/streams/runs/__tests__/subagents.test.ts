@@ -667,6 +667,14 @@ describe("sub-agents", () => {
     expect(await answerApproval(strangerId, callId, false, info.streamId)).toBeNull();
     expect(await answerApproval(strangerId, callId, false, streamId)).toBeNull();
     expect(getRun(info.streamId)?.approvals.has(callId)).toBe(true);
+    // Anything but a run's id is not looked up at all.
+    const getMeta = vi.spyOn(getStreamBroker(), "getMeta");
+    try {
+      expect(await answerApproval(userId, callId, false, "not-a-run")).toBeNull();
+      expect(getMeta).not.toHaveBeenCalled();
+    } finally {
+      getMeta.mockRestore();
+    }
 
     // The owner, naming the child's run.
     expect(await answerApproval(userId, callId, false, info.streamId)).toBeNull();
