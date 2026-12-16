@@ -223,8 +223,10 @@ export function MessageList({ conversation, responseStartedAt, loadingModel, que
   const notesOnCards = useMemo(() => notesSaidByCards(msgsToRender, reviews), [msgsToRender, reviews]);
   // Nothing to rewind or retry while a run is going: the server would refuse.
   const live = actions && !pending ? actions : null;
-  const retryAt = live ? retryIndex(msgsToRender) : -1;
-  // The message that reply answers: the newest one someone typed.
+  // A long run can push the typed message out of the loaded page; Retry stays.
+  const retryAt = live ? retryIndex(msgsToRender, history?.hasOlder ?? false) : -1;
+  // The message that reply answers: the newest one someone typed. Unloaded,
+  // there is no "Edit message": it would need that message's id.
   const editTarget = retryAt >= 0 ? [...msgsToRender.slice(0, retryAt)].reverse().find(canRewind)?.id : undefined;
   const onEdit = useMemo(() => (live && editTarget ? () => { live.onEdit(editTarget); } : undefined), [live, editTarget]);
 

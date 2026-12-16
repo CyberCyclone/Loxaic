@@ -34,6 +34,12 @@ export interface LocalModelMeta {
    * Absent on rows downloaded before it was read (the boot backfill fills it);
    * null when the template takes none, or the file has no template. */
   thinking?: ModelThinking | null;
+  /** Which version of the template parsing produced `thinking` (the bump in
+   * `THINKING_PARSE_VERSION`). A stored control from an older version — the
+   * four-level ladder, no labels — is stale: the boot backfill re-reads the
+   * file rather than leaving Qwen4 offering Low and High for its own
+   * off/low/high/xhigh. */
+  thinkingVersion?: number | null;
   /** A multi-token-prediction head inside the model's own file (Qwen3.8-27B
    * carries one). Absent on rows downloaded before it was read (the boot
    * backfill fills it); null when the file carries none. */

@@ -21,6 +21,9 @@ export type { ComposerSeed };
 export function useRewindRetry(opts: {
   conversationId: string | null;
   messages: Message[] | undefined;
+  /** The thread has older history than `messages` still on the server
+   * (`retryIndex`). */
+  olderUnloaded: boolean;
   /** Whether this person may act here at all (an editor, online). */
   enabled: boolean;
   /** Sends the retry (`*.retry`); false when it could not be sent (already
@@ -82,9 +85,9 @@ export function useRewindRetry(opts: {
   // Sent as `*.continue` where a server from before that would otherwise
   // remove the steps (`retryAsContinue`).
   const onRetry = useCallback(() => {
-    const { conversationId: convId, messages } = optsRef.current;
+    const { conversationId: convId, messages, olderUnloaded } = optsRef.current;
     if (!convId) return;
-    if (retryAsContinue(messages ?? [])) optsRef.current.continueRun();
+    if (retryAsContinue(messages ?? [], olderUnloaded)) optsRef.current.continueRun();
     else optsRef.current.retry();
   }, []);
 

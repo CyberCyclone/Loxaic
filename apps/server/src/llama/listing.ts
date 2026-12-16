@@ -32,10 +32,11 @@ function toModelInfo(
   const stages = rowStages(row);
   const windows = stages ? stageWindows(row) : null;
   const configured = typeof settings.ctxSize === "number" ? settings.ctxSize : null;
-  // Before a load, predict the per-request window from the settings; once
-  // loaded, the router's own per-slot figure wins (see perRequestWindow).
-  const predicted = configured ?? trained;
-  const predictedWindow = predicted !== null ? perRequestWindow(settings, predicted) : null;
+  // Before a load, predict the per-request window from the settings: a set
+  // context length is per conversation already, and a blank one is the trained
+  // length shared between the slots. Once loaded, the router's own per-slot
+  // figure wins (see perRequestWindow).
+  const predictedWindow = configured ?? (trained !== null ? perRequestWindow(settings, trained) : null);
   const window = live.nCtx ?? predictedWindow;
   return {
     id: row.id,

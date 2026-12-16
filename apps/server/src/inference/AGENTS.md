@@ -45,6 +45,8 @@ Model requests, providers, the run scheduler, prompt-reuse and progress figures,
 - Parse chat templates with the linear `tagBodies` scan, never a regex (catastrophic on unclosed tags); cap at `MAX_CHAT_TEMPLATE_CHARS`; read listing/`/props` bodies through `readCapped`.
 - A send without `thinking_level` gets `DEFAULT_THINKING_LEVEL` (Medium), never the template's default.
 - Clamp an unoffered level with `effectiveThinkingLevel` (nearest, cheaper of two), identically on server and client.
+- A template's effort words go on the wire verbatim (`wire`/`labels`, every one at its own `THINKING_LEVELS` step): never drop or substitute one — a template that validates its efforts refuses anything else, and Qwen4's `xhigh`/`off` are not `high`/`none`.
+- Bump `THINKING_PARSE_VERSION` (`llama/downloads.ts`) whenever the parse changes what it offers or labels; stored controls from an older version are re-read at boot.
 
 ## Usage and progress figures
 

@@ -345,6 +345,10 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
  * that must act on the run while it holds, where 8 s can be gone before a
  * slow lane's lookup and tap land. */
 const MOCK_SLOW_MATCH = /\btake your time(?: (\d+))?\b/i;
+/** A retry's note asking to carry on with an interrupted task, whole: never a
+ * prompt of its own. Anchored, so neither a compaction's nudge nor a message
+ * someone typed with these words in it is taken for one. */
+const MOCK_CONTINUE_MATCH = /^the previous reply was interrupted\b.*\bcontinue the task from where it left off\.?\s*$/is;
 /** Long enough for a second conversation to be started by hand or by a test
  * and observed waiting; short enough not to dominate a suite. */
 const MOCK_SLOW_MS = 8_000;
@@ -652,9 +656,12 @@ async function* mockStream(
   // A note that says to answer turns tools off, which the mock honours below.
   const isProgressNote = (m: ChatMessage): boolean =>
     m.role === "user" && parseProgressNote(textOfContent(m.content)) !== null;
+  // So is a retry's note asking to continue an interrupted task:
+  // a real model takes up the task where it stopped, and so does the scenario.
+  const isContinueAsk = (m: ChatMessage): boolean => m.role === "user" && MOCK_CONTINUE_MATCH.test(textOfContent(m.content));
   let lastUserIndex = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].role === "user" && !isScreenshotMessage(messages[i]) && !isProgressNote(messages[i])) {
+    if (messages[i].role === "user" && !isScreenshotMessage(messages[i]) && !isProgressNote(messages[i]) && !isContinueAsk(messages[i])) {
       lastUserIndex = i;
       break;
     }

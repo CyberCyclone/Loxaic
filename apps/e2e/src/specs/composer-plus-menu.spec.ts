@@ -17,11 +17,12 @@ import { browser } from '@wdio/globals';
 import { apiToken, provisionUser, uniqueCreds, type Credentials } from '../helpers/auth.ts';
 import { BASE_URL } from '../../scripts/standup.ts';
 import { shot } from '../helpers/screenshot.ts';
-import { isVisible, platform, tap, waitForGone, waitForSwitch, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
+import { isVisible, platform, tap, waitForAbsent, waitForGone, waitForSwitch, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
 import {
   addMockMcpServer,
   closeContextPopover,
   closePlusMenu,
+  closeSettingsPanel,
   conversationMcpOverrides,
   goToSurface,
   lastToolSourceKeys,
@@ -67,6 +68,16 @@ describe('the composer + menu and per-chat MCP switches', () => {
     await waitForSwitch(`composer.mcp.toggle.${beta}`, true);
     await shot('plus-menu-mcp');
     await closePlusMenu();
+  });
+
+  it('opens MCP Servers from the list’s Manage link, with the menu gone rather than under it', async () => {
+    await openPlusMenu();
+    await openMcpFromPlusMenu();
+    await tap('composer.mcp.manage');
+    await waitForVisible('mcp.addServer');
+    await waitForAbsent('composer.mcp.manage');
+    await shot('plus-menu-mcp-manage');
+    await closeSettingsPanel();
   });
 
   it("leaves a server switched off before a new chat's first message out of that very message", async () => {

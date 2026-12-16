@@ -33,6 +33,19 @@ const CHAT_TEMPLATE = [
   "{%- for message in messages %}{{ message.content }}{%- endfor %}",
 ].join('\n');
 
+/** Qwen4's chat template, in miniature: the effort is validated against
+ * exactly 'xhigh', 'high', 'low' and 'off' — no medium step, and off is a word
+ * of the effort itself — with `enable_thinking` read beside it. The shape
+ * whose old parse left the picker with Off/Low/High and sent "high" for its
+ * top effort (inference/thinking.ts). */
+const QWEN4_TEMPLATE = [
+  "{%- if reasoning_effort is not none and reasoning_effort not in ('xhigh', 'high', 'low', 'off') -%}",
+  "    {{- raise_exception('Unexpected reasoning effort') -}}",
+  "{%- endif -%}",
+  "{%- if enable_thinking is not none and not enable_thinking -%}{%- set reasoning_effort = 'off' -%}{%- endif -%}",
+  "{{- 'Reasoning effort is set to ' ~ (reasoning_effort | default('high')) ~ '.' -}}",
+].join(String.fromCharCode(10));
+
 /** A small but valid GGUF: header, the metadata the server reads, padding.
  * `mtp` writes a multi-token-prediction head's key and tensor infos (with no
  * data behind them), which is what the server's reader looks for; `shared`
@@ -41,7 +54,7 @@ const CHAT_TEMPLATE = [
  * (Gemma 4's `gemma4-assistant` layout). */
 function buildGguf(
   padTo: number,
-  opts: { arch?: string; mtp?: boolean; shared?: boolean; table?: boolean; drafter?: boolean; tensors?: [string, number][] } = {},
+  opts: { arch?: string; mtp?: boolean; shared?: boolean; table?: boolean; drafter?: boolean; tensors?: [string, number][]; template?: string } = {},
 ): Buffer {
   const arch = opts.arch ?? 'llama';
   const u32 = (n: number) => {
@@ -64,7 +77,7 @@ function buildGguf(
     kv(`${arch}.context_length`, 4, u32(32768)),
     ...(opts.mtp ? [kv(`${arch}.nextn_predict_layers`, 4, u32(1))] : []),
     ...(opts.shared ? [kv(`${arch}.nextn_shared_target_tensors`, 7, Buffer.from([1]))] : []),
-    kv('tokenizer.chat_template', 8, str(CHAT_TEMPLATE)),
+    kv('tokenizer.chat_template', 8, str(opts.template ?? CHAT_TEMPLATE)),
   ];
   // A per-layer lookup table (Qwen3.8-Flash-Next's layout, 2 MiB here): the
   // server sizes it from the gap to the next tensor's data, so it sits between
@@ -116,6 +129,9 @@ export interface MockHfRepos {
    * model file named "LostAtLoad"), as a fresh child after an amdgpu reset
    * can, and loads it the next time. */
   lostAtLoad: string;
+  /** Downloadable; its chat template validates 'xhigh', 'high', 'low' and
+   * 'off' — Qwen4's own words, no medium step (thinking-levels.spec). */
+  qwen4: string;
   /** Qwen4's layout, headers only: its Q4_K_M is a 30 GiB file of which 22
    * GiB is an n-gram table llama.cpp keeps off the GPU — "Won't fit" by file
    * size, "Will fit" measured. Its Q8_0 has no header to read, so it stays an
@@ -171,6 +187,7 @@ export async function startMockHf(): Promise<MockHf> {
     table: `e2e-org/Tabled-${run}-GGUF`,
     lostAtLoad: `e2e-org/LostAtLoad-${run}-GGUF`,
     ngram: `e2e-org/Ngram-${run}-GGUF`,
+    qwen4: `e2e-org/Qwenny-${run}-GGUF`,
   };
   const sha = createHash('sha1').update(run).digest('hex');
   // 12 MB served at ~1.5 MB/s: about eight seconds, long enough to see
@@ -200,6 +217,10 @@ export async function startMockHf(): Promise<MockHf> {
     // BF16, so the download dialog's default (the smallest Q8_0) stays `good`.
     drafter: 'MTP/mtp-Sidecar-Drafter-BF16.gguf',
   };
+
+  // A Qwen4-shaped model: its template validates four effort words, and the
+  // body is small enough to download in the lane.
+  const qwen4Body = buildGguf(2 * 1024 * 1024, { arch: 'qwen4exp', template: QWEN4_TEMPLATE });
 
   // Qwen4 in miniature: a 256 MiB embedding, a 22 GiB n-gram table and 8 GiB
   // of layers, back to back after the header. Only the header exists; the
@@ -244,6 +265,7 @@ export async function startMockHf(): Promise<MockHf> {
     [repos.mtpCrashy]: [{ path: 'Crashy-Q4_K_M.gguf', size: crashyBody.length, sha: hash(crashyBody), body: crashyBody }],
     [repos.table]: [{ path: 'Table-Splitty-Q4_K_M.gguf', size: tableBody.length, sha: hash(tableBody), body: tableBody }],
     [repos.lostAtLoad]: [{ path: 'LostAtLoad-Q4_K_M.gguf', size: lostAtLoadBody.length, sha: hash(lostAtLoadBody), body: lostAtLoadBody }],
+    [repos.qwen4]: [{ path: 'Qwenny-Q4_K_M.gguf', size: qwen4Body.length, sha: hash(qwen4Body), body: qwen4Body }],
     [repos.ngram]: [
       { path: 'Ngram-Q4_K_M.gguf', size: ngramSize, sha: '1'.repeat(64), header: ngramHeader },
       { path: 'Ngram-Q8_0.gguf', size: 40 * GiB, sha: '2'.repeat(64) },
@@ -287,6 +309,10 @@ export async function startMockHf(): Promise<MockHf> {
     {
       id: repos.lostAtLoad, author: 'e2e-org', downloads: 80, likes: 1, pipeline_tag: 'text-generation',
       cardData: { license: 'apache-2.0' }, gguf: { total: 1_000_000_000, architecture: 'llama', context_length: 32768 },
+    },
+    {
+      id: repos.qwen4, author: 'e2e-org', downloads: 75, likes: 1, pipeline_tag: 'text-generation',
+      cardData: { license: 'apache-2.0' }, gguf: { total: 1_000_000_000, architecture: 'qwen4exp', context_length: 32768 },
     },
     {
       id: repos.ngram, author: 'e2e-org', downloads: 70, likes: 1, pipeline_tag: 'image-text-to-text',

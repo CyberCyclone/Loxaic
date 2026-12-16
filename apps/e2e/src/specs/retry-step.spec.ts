@@ -22,6 +22,7 @@ import {
   goToSurface,
   listConversations,
   myDevices,
+  patchPrefs,
   patchSandboxSettings,
   relaunchApp,
   resetSandboxSettings,
@@ -31,6 +32,7 @@ import {
   waitForComposerReady,
   waitForRunDone,
 } from '../helpers/app.ts';
+import { LONG_HISTORY_DONE, LONG_HISTORY_PROMPT } from '../../scripts/long-history.ts';
 
 const MODEL = 'e2e/desktop-model:Q4_K_M';
 /** The host's mock model. */
@@ -47,13 +49,36 @@ interface Row {
   content: { kind: string; text?: string; call_id?: string }[];
 }
 
-async function rowsOf(creds: Credentials, conversationId: string): Promise<Row[]> {
+interface Page {
+  messages: Row[];
+  hasMore: boolean;
+  before: string | null;
+}
+
+async function pageOf(creds: Credentials, conversationId: string, before?: string | null): Promise<Page> {
   const token = await apiToken(creds);
-  const res = await fetch(`${BASE_URL}/v1/conversations/${conversationId}/messages`, {
+  const query = before ? `?before=${encodeURIComponent(before)}` : '';
+  const res = await fetch(`${BASE_URL}/v1/conversations/${conversationId}/messages${query}`, {
     headers: { authorization: `Bearer ${token}` },
   });
   if (!res.ok) throw new Error(`[e2e] messages failed (${String(res.status)})`);
-  return ((await res.json()) as { messages: Row[] }).messages;
+  return (await res.json()) as Page;
+}
+
+/** The newest page of the thread: what the app opens on. */
+async function rowsOf(creds: Credentials, conversationId: string): Promise<Row[]> {
+  return (await pageOf(creds, conversationId)).messages;
+}
+
+/** Every row of the thread, oldest first. */
+async function allRowsOf(creds: Credentials, conversationId: string): Promise<Row[]> {
+  let page = await pageOf(creds, conversationId);
+  let rows = page.messages;
+  while (page.hasMore && page.before) {
+    page = await pageOf(creds, conversationId, page.before);
+    rows = [...page.messages, ...rows];
+  }
+  return rows;
 }
 
 const textOf = (row: Row) => row.content.filter((b) => b.kind === 'text').map((b) => b.text ?? '').join('\n');
@@ -229,5 +254,68 @@ describe('Retry keeps the steps a run finished', () => {
     expect(textOf(rows[3])).toBe(RUN_ANSWER_AGAIN_NUDGE);
     await waitForFreshText(`chat.message.retryNote.${rows[3].id}`, 'Retried the answer, keeping the steps before it', 15_000);
     await shot('retry-step-answer-again');
+  });
+
+  it('offers Retry on a long run whose typed message is older than the page it opens on', async function () {
+    this.timeout(10 * 60_000);
+    // A review every twenty steps would only slow the long run.
+    await patchPrefs(alice, { progressReview: false });
+    try {
+      const typed = `take your time 1000 and ${LONG_HISTORY_PROMPT}`;
+      const conversationId = await startRun(HOST_MODEL, typed);
+      await stepFinished(conversationId);
+      await tap('composer.stop');
+      await waitForRunDone(alice, conversationId);
+      // Retried after a step: a note with no author, then the run carries on
+      // for more than a page of rows. A page starts on a user row, so the
+      // newest one now opens on that note, and the typed message is older.
+      await waitForVisible('chat.message.retry', 15_000);
+      await tap('chat.message.retry');
+      let rows: Row[] = [];
+      await browser.waitUntil(
+        async () => {
+          rows = await rowsOf(alice, conversationId);
+          const last = rows[rows.length - 1];
+          return last.authorType === 'assistant' && last.status === 'complete' && textOf(last).includes(LONG_HISTORY_DONE);
+        },
+        { timeout: 6 * 60_000, interval: 2_000, timeoutMsg: 'the retried long run never finished' },
+      );
+      await waitForRunDone(alice, conversationId);
+      const note = rows.findIndex((r) => r.authorType === 'user' && r.authorUserId === null);
+      expect(textOf(rows[note])).toBe(RUN_CONTINUE_NUDGE);
+      // The premise: more than a page after the note.
+      expect(rows.length - note - 1).toBeGreaterThan(200);
+
+      // The newest page leaves the typed message out; the whole thread has it.
+      expect(rows.some((r) => r.authorType === 'user' && r.authorUserId !== null)).toBe(false);
+      const typedRow = (await allRowsOf(alice, conversationId)).find((r) => r.authorType === 'user' && r.authorUserId !== null);
+      expect(typedRow).toBeDefined();
+
+      await relaunchApp();
+      await waitForComposerReady(30_000);
+      await waitForTextIn('chat.messageList', LONG_HISTORY_DONE, 30_000);
+      await waitForVisible('chat.history.loadOlder', 30_000);
+      // The typed message is not loaded: its own control is nowhere. (By its
+      // id, not its text: the thread list names the conversation after it.)
+      expect(await isVisible(`chat.message.rewind.${typedRow?.id ?? ''}`)).toBe(false);
+      await waitForVisible('chat.message.retry', 15_000);
+      await shot('retry-step-typed-message-not-loaded');
+
+      // The server finds the typed message itself: only the answer is redone.
+      await tap('chat.message.retry');
+      const before = rows.length;
+      await browser.waitUntil(
+        async () => {
+          rows = await rowsOf(alice, conversationId);
+          const last = rows[rows.length - 1];
+          return rows.length === before + 1 && last.authorType === 'assistant' && last.status === 'complete';
+        },
+        { timeout: 60_000, timeoutMsg: 'the retry did not answer again' },
+      );
+      expect(textOf(rows[before - 1])).toBe(RUN_ANSWER_AGAIN_NUDGE);
+      await waitForRunDone(alice, conversationId);
+    } finally {
+      await patchPrefs(alice, { progressReview: true });
+    }
   });
 });

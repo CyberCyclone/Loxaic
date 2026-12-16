@@ -409,7 +409,7 @@ describe("defaults for new conversations", () => {
 
   it("refuses a mode a plan cannot be accepted into, and a level that does not exist", async () => {
     await patch({ planAcceptMode: "manual", defaultThinkingLevel: "Low" });
-    for (const payload of [{ planAcceptMode: "planning" }, { planAcceptMode: 1 }, { defaultThinkingLevel: "medium" }, { defaultThinkingLevel: "Max" }]) {
+    for (const payload of [{ planAcceptMode: "planning" }, { planAcceptMode: 1 }, { defaultThinkingLevel: "medium" }, { defaultThinkingLevel: "Extreme" }]) {
       expect((await patch(payload)).statusCode, JSON.stringify(payload)).toBe(400);
     }
     const row = await db.query.userPrefs.findFirst({ where: eq(userPrefs.userId, userId) });

@@ -230,6 +230,7 @@ export default function RoutineChatScreen() {
   const rewind = useRewindRetry({
     conversationId: activeConv?.id ?? null,
     messages: activeConv?.msgs,
+    olderUnloaded: history?.hasOlder ?? false,
     enabled: !showsDisconnected(connection),
     retry: () => handleRetry(model),
     continueRun: () => handleRetry(model, { continue: true }),

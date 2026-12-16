@@ -315,6 +315,7 @@ export default function AgentScreen() {
   const rewind = useRewindRetry({
     conversationId: activeId && isServerConvId(activeId) ? activeId : null,
     messages: activeRun?.msgs,
+    olderUnloaded: history?.hasOlder ?? false,
     enabled: readOnlyReason === null,
     retry: () => {
       bumpRecentModel(selectedModel);

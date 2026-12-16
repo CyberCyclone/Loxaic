@@ -8,8 +8,9 @@ import { v4 as uuid } from "uuid";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { db, eq, sql } from "@loxaic/db";
 import { localModels, user } from "@loxaic/db/schema";
-import { getLocalModelRow, invalidateLocalModelCache, mtpFitInput } from "../catalog.ts";
+import { getLocalModelRow, invalidateLocalModelCache, mtpFitInput, type LocalModelMeta } from "../catalog.ts";
 import {
+  THINKING_PARSE_VERSION,
   backfillHeaderFacts,
   cancelDownload,
   DownloadError,
@@ -22,6 +23,7 @@ import {
   removeMtpHead,
   resumeDownload,
   startDownloadQueue,
+  staleThinking,
   stopDownloads,
 } from "../downloads.ts";
 import { groupQuants, searchModels } from "../hf.ts";
@@ -83,6 +85,25 @@ const sha256 = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 const small = denseModel(256 * 1024);
 const projector = denseModel(2 * 1024 * 1024);
 const visionRepo = `tester/Vision-${uuid().slice(0, 6)}-GGUF`;
+
+/** Qwen4's chat template, in miniature: the effort is validated against
+ * exactly 'xhigh', 'high', 'low' and 'off', and `enable_thinking` is read
+ * beside it — the shape whose old parse left the picker with Off/Low/High and
+ * sent "high" for its top effort. */
+const QWEN4_TEMPLATE = [
+  "{%- if reasoning_effort is not none and reasoning_effort not in ('xhigh', 'high', 'low', 'off') -%}",
+  "    {{- raise_exception('Unexpected reasoning effort') -}}",
+  "{%- endif -%}",
+  "{%- if enable_thinking is not none and not enable_thinking -%}{%- set reasoning_effort = 'off' -%}{%- endif -%}",
+  "{{- 'Reasoning effort is set to ' ~ (reasoning_effort | default('high')) ~ '.' -}}",
+].join(String.fromCharCode(10));
+const qwen4Repo = `tester/Qwenny-${uuid().slice(0, 6)}-GGUF`;
+const qwen4Body = buildGguf([
+  ["general.architecture", { type: "str", v: "qwen4" }],
+  ["qwen4.block_count", { type: "u32", v: 28 }],
+  ["qwen4.context_length", { type: "u32", v: 40960 }],
+  ["tokenizer.chat_template", { type: "str", v: QWEN4_TEMPLATE }],
+]);
 
 /** A head file: `arch`'s keys, one nextn layer and its tensors. */
 function headFile(arch: string, opts: { shared?: boolean; pad?: number } = {}): Buffer {
@@ -216,6 +237,10 @@ const repos: Partial<Record<string, Partial<Record<string, FileSpec>>>> = {
     "Vision-Q4_K_M.gguf": { body: small, sha: sha256(small) },
     "Vision-Q8_0.gguf": { body: small, sha: sha256(small) },
     "mmproj-F16.gguf": { body: projector, sha: sha256(projector), slow: true },
+  },
+  // A model whose chat template validates four effort words (Qwen4's).
+  [qwen4Repo]: {
+    "Qwenny-Q4_K_M.gguf": { body: qwen4Body, sha: sha256(qwen4Body) },
   },
 };
 
@@ -438,7 +463,52 @@ describe("downloads", () => {
     expect(await backfillHeaderFacts([before])).toBe(1);
     invalidateLocalModelCache();
     // The fixture carries no chat template: read, and found to take no level.
-    expect((await getLocalModelRow(id))?.meta).toMatchObject({ thinking: null });
+    expect((await getLocalModelRow(id))?.meta).toMatchObject({ thinking: null, thinkingVersion: THINKING_PARSE_VERSION });
+  });
+
+  it("offers a Qwen4 template's own words, and re-reads a control from an older parse", async () => {
+    const id = `${qwen4Repo}:Q4_K_M`;
+    const row = await queueDownload({ repo: qwen4Repo, quant: "Q4_K_M" }, userId);
+    const done = await until(row.id, (s) => s === "ready");
+    if (!done) throw new Error("row never ready");
+    // The download read the template with the current parse: every word at
+    // its own level, the template's own word on the wire.
+    expect(done.meta).toMatchObject({
+      thinking: {
+        levels: ["None", "Low", "High", "Xhigh"],
+        wire: { None: "off", Low: "low", High: "high", Xhigh: "xhigh" },
+        takesToggle: true,
+      },
+      thinkingVersion: THINKING_PARSE_VERSION,
+    });
+
+    // As a row the old parse stored: Off/Low/High, "high" where the top
+    // effort was asked, and no version key at all. The next boot re-reads it.
+    const { thinkingVersion: _noVersion, ...rest } = done.meta as Record<string, unknown>;
+    const stale = {
+      ...rest,
+      thinking: { levels: ["None", "Low", "High"], toggle: false, dialect: "llama", wire: { None: "none", Low: "low", High: "high" } },
+    };
+    await db.update(localModels).set({ meta: stale }).where(eq(localModels.id, id));
+    invalidateLocalModelCache();
+    const before = await getLocalModelRow(id);
+    if (!before) throw new Error("row missing");
+    expect(staleThinking(before.meta as LocalModelMeta)).toBe(true);
+    expect(await backfillHeaderFacts([before])).toBe(1);
+    invalidateLocalModelCache();
+    const after = await getLocalModelRow(id);
+    if (!after) throw new Error("row missing");
+    expect(after.meta).toMatchObject({
+      thinking: {
+        levels: ["None", "Low", "High", "Xhigh"],
+        wire: { None: "off", Low: "low", High: "high", Xhigh: "xhigh" },
+      },
+      thinkingVersion: THINKING_PARSE_VERSION,
+    });
+    // And the current version is not re-read again.
+    const current = after;
+    expect(staleThinking(current.meta as LocalModelMeta)).toBe(false);
+    expect(await backfillHeaderFacts([current])).toBe(0);
   });
 
   it("does not read a file it could not read again on the next boot", async () => {
@@ -458,6 +528,39 @@ describe("downloads", () => {
     expect(after.meta).toMatchObject({ shape: null });
     // Recorded, so the retry is not made — a row with `shape` present is skipped.
     expect(Object.keys(after.meta as object)).toContain("shape");
+  });
+
+  it("keeps a stale thinking control on a file that cannot be read, and retries later", async () => {
+    const id = `${qwen4Repo}:Q4_K_M`;
+    const read = async () => {
+      invalidateLocalModelCache();
+      const r = await getLocalModelRow(id);
+      if (!r) throw new Error("row missing");
+      return r;
+    };
+    // The earlier test already downloaded this model; re-read its row. The
+    // boot backfill (startDownloadQueue) has settled by now: it read the real
+    // file and stored the current control, which this test then makes stale.
+    const done = await read();
+    // As a row the old parse stored: Off/Low/High, "high" where the top effort
+    // was asked, and no version key. The file is gone from under the row, so
+    // the read fails: the version must not be stamped over a control still to
+    // correct, or the old words would be kept for good.
+    const { thinkingVersion: _noVersion, ...rest } = done.meta as Record<string, unknown>;
+    const stale = {
+      ...rest,
+      thinking: { levels: ["None", "Low", "High"], toggle: false, dialect: "llama", wire: { None: "none", Low: "low", High: "high" } },
+    };
+    await db.update(localModels).set({ meta: stale }).where(eq(localModels.id, id));
+    const row = await read();
+    const broken = { ...row, files: [{ path: "no-such-file.gguf", size: 1, sha256: null }] };
+    expect(await backfillHeaderFacts([broken])).toBe(0);
+    // The control was left as it was: not corrected (the file could not be
+    // read) and not stamped (there was still a control to correct), so the
+    // next boot with a readable disk re-reads it.
+    const after = await read();
+    expect(staleThinking(after.meta as LocalModelMeta)).toBe(true);
+    expect((after.meta as Record<string, unknown>).thinkingVersion).toBeUndefined();
   });
 
   it("refuses the same model twice", async () => {
