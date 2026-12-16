@@ -71,8 +71,8 @@ export function createNodeService(deps: {
    * host; null when it could not say. */
   slots: (model: string) => number | null;
 }): NodeService {
-  /** Completions in flight, by model: the host limits each model by its own
-   * slots, so a count across models would refuse runs it admitted. */
+  /** Completions in flight, by model, each held to that model's own slots:
+   * the count the host admits its runs by. */
   const running = new Map<string, number>();
 
   async function complete(params: unknown, signal: AbortSignal, onChunk: (event: unknown) => void): Promise<null> {
