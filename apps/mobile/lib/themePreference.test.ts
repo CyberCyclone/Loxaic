@@ -4,8 +4,8 @@ const asyncStore = new Map<string, string>();
 // A hydration read in flight sees what storage held when getAllKeys ran, not
 // later writes — what the real AsyncStorage read racing a setItem can do. The
 // mid-hydration test below pins that a choice landing in this window survives
-// (lib/storage.ts skips stale-fill for keys written during the read, and the
-// store's chosen guard stands the adoption down).
+// (lib/storage.ts skips stale-fill for keys written during the read, so the
+// store's re-read after hydration sees the choice).
 let readSnapshot: Map<string, string> | null = null;
 
 vi.mock('react-native', () => ({
@@ -87,8 +87,7 @@ describe('themePreference on native', () => {
     // hydration read already in flight still holds the old value, and the
     // adoption must not clobber the choice. The subscription is what
     // registers the adoption watcher (watch(), from a mounting component),
-    // so without it this test would pass with the watcher's chosen guard
-    // deleted — there would be no adoption to stand down.
+    // so without it there would be no re-read and nothing to clobber with.
     asyncStore.set('loxaic-theme', 'light');
     expect(themePreference()).toBe('dark'); // first read latches the default
     const unsubscribe = subscribeThemePreference(() => undefined);

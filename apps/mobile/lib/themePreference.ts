@@ -6,8 +6,9 @@
  * from AsyncStorage after the first render (hydrateStorage runs in
  * SessionProvider's effect), so the first read can miss a key that is in
  * storage and latch the default. `onStorageHydrated` re-reads once the cache
- * is filled and notifies the subscribers — a choice made this session outranks
- * whatever the cache held, and is never clobbered.
+ * is filled and notifies the subscribers. A choice made while the cache was
+ * still filling survives this: lib/storage.ts keeps a key written during the
+ * hydration read, so the re-read sees the choice, not the stale stored value.
  *
  * `hooks/useTheme.ts` is the only consumer.
  */
@@ -21,7 +22,6 @@ const DEFAULT: ThemePreference = 'dark';
 const listeners = new Set<() => void>();
 let current: ThemePreference = DEFAULT;
 let loaded = false;
-let chosen = false;
 let watching = false;
 
 function isPreference(value: string | null): value is ThemePreference {
@@ -46,7 +46,6 @@ function watch(): void {
   if (watching) return;
   watching = true;
   onStorageHydrated(() => {
-    if (chosen) return;
     const stored = getItem(KEY);
     if (!isPreference(stored) || stored === current) return;
     current = stored;
@@ -60,9 +59,8 @@ export function subscribeThemePreference(cb: () => void): () => void {
   return () => listeners.delete(cb);
 }
 
-/** Stores and applies a choice; it wins over anything storage still holds. */
+/** Stores and applies a choice. */
 export function setThemePreference(preference: ThemePreference): void {
-  chosen = true;
   current = preference;
   setItem(KEY, preference);
   notify();
@@ -72,7 +70,6 @@ export function setThemePreference(preference: ThemePreference): void {
 export function __resetThemePreferenceForTest(): void {
   current = DEFAULT;
   loaded = false;
-  chosen = false;
   watching = false;
   listeners.clear();
 }
