@@ -151,6 +151,8 @@ describe("admin local models", () => {
     });
     expect(good.statusCode).toBe(200);
     expect(good.json<{ loadSettings: unknown }>().loadSettings).toEqual({ ctxSize: 8192, gpuLayers: "all", flashAttention: "on" });
+    // Clients judge the context per conversation only when told it is.
+    expect(good.json<{ contextPerConversation?: boolean }>().contextPerConversation).toBe(true);
   });
 
   it("offers MTP only to a model with a head, and prices the head when it is on", async () => {

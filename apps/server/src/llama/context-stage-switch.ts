@@ -2,8 +2,7 @@ import type { ContextStageReason, ContextStageStatus, PromptProgress } from "@lo
 import { acquireExclusiveSlot } from "../inference/scheduler.ts";
 import { runsUsingModel } from "../streams/registry.ts";
 import { getLocalModelRow, updateLocalModelRow, type LocalModelMeta, type LocalModelRow } from "./catalog.ts";
-import { activeStageIndex, rowStages, settingsForStage, stageContexts, yarnFactorOf } from "./context-stages.ts";
-import { perRequestWindow } from "./load-settings.ts";
+import { activeStageIndex, rowStages, stageContexts, yarnFactorOf } from "./context-stages.ts";
 import { loadWithRoom } from "./room.ts";
 import { routerEndpoint, syncPreset } from "./router.ts";
 
@@ -96,8 +95,10 @@ export function recentSwitch(modelId: string, conversationId: string): { toToken
  * the reload step, never shown as a promise: absent until measured once. */
 const loadTimes = new Map<string, number>();
 
+/** The window one request gets at each stage: a stage's context is already
+ * per conversation. */
 export function stageWindows(row: LocalModelRow): (number | null)[] {
-  return stageContexts(row).map((ctx, i) => (ctx === null ? null : perRequestWindow(settingsForStage(row, i), ctx)));
+  return stageContexts(row);
 }
 
 type StatusBase = Pick<ContextStageStatus, "reason" | "auto" | "model" | "from_stage" | "to_stage" | "from_tokens" | "to_tokens" | "yarn_factor">;

@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import type { FitEstimate, LoadSettingSpec, LocalRuntimeView } from '@loxaic/api-client';
 import {
   configFromDraft,
+  contextHint,
+  contextView,
   cpuWarning,
   describeFit,
+  describeFitParts,
   detailsPollMs,
   draftFactor,
   draftFromConfig,
@@ -11,6 +14,7 @@ import {
   fitBadgeText,
   gpuJobLimitWarning,
   isEstimate,
+  kvSequences,
   listEstimateNote,
   offersMeasure,
   parseNumericInput,
@@ -19,6 +23,7 @@ import {
   runtimeHeadline,
   setDraft,
   slotCacheDiskWarning,
+  slotLimitError,
   standardCtx,
   stageErrors,
   suggestStages,
@@ -141,6 +146,54 @@ describe('settings input', () => {
   const layers: LoadSettingSpec = { key: 'gpuLayers', flag: 'n-gpu-layers', group: 'offload', label: 'GPU offload', help: '', type: 'int', min: 0, max: 'nLayers', words: ['auto', 'all'] };
   const meta = { nCtxTrain: 40960, nLayers: 28 };
 
+  it('counts the conversations that each hold a context, the way llama-server does', () => {
+    expect(kvSequences({})).toBe(1); // parallel unset: llama.cpp unifies the cache
+    expect(kvSequences({ parallel: 4 })).toBe(4); // parallel set: split unless asked
+    expect(kvSequences({ parallel: 4, kvUnified: false })).toBe(4);
+    expect(kvSequences({ parallel: 4, kvUnified: true })).toBe(1);
+    expect(kvSequences({ parallel: 1, kvUnified: false })).toBe(1);
+    expect(kvSequences({ kvUnified: false })).toBe(1);
+  });
+
+  it('takes the context per conversation: the trained length is judged as typed, whatever the slots', () => {
+    const split = { parallel: 4, kvUnified: false };
+    expect(parseNumericInput(ctx, '40960', meta, split)).toEqual({ value: 40960 });
+    expect(parseNumericInput(ctx, '40961', meta, split)).toMatchObject({ warning: expect.stringMatching(/above the 40,960 this model was trained for/) as string });
+    // Once per slot, llama.cpp's context must still be 32-bit.
+    const most = Math.floor((2 ** 31 - 1) / 4);
+    expect(parseNumericInput(ctx, String(most), meta, split)).toMatchObject({ value: most });
+    expect(parseNumericInput(ctx, String(most + 1), meta, split)).toEqual({ error: `With 4 separate slots, each conversation's context can be at most ${String(most)}` });
+    // Only the context is given once per slot.
+    expect(parseNumericInput(layers, '29', meta, split)).toEqual({ value: 29 });
+  });
+
+  it('re-judges the context against the slots from the whole draft, whichever changed last', () => {
+    const most = Math.floor((2 ** 31 - 1) / 4);
+    // A context typed with no slots, then four separate ones: now too large.
+    expect(slotLimitError({ ctxSize: most + 1 })).toBeNull();
+    expect(slotLimitError({ ctxSize: most + 1, parallel: 4, kvUnified: false })).toBe(`With 4 separate slots, each conversation's context can be at most ${String(most)}`);
+    // And back to one pool: fine again.
+    expect(slotLimitError({ ctxSize: most + 1, parallel: 4, kvUnified: true })).toBeNull();
+    expect(slotLimitError({ parallel: 4 })).toBeNull();
+  });
+
+  it("judges an older server's context as the whole load, its slots multiplying nothing", () => {
+    const draft = { ctxSize: 262144, parallel: 4, kvUnified: false, threads: 8 };
+    expect(contextView(draft, true)).toBe(draft);
+    expect(contextView(draft, false)).toEqual({ ctxSize: 262144, threads: 8 });
+    expect(contextHint(contextView(draft, false), meta, 512)).toBe('512+ · trained for 40960');
+    expect(slotLimitError(contextView({ ctxSize: 2 ** 30, parallel: 4 }, false))).toBeNull();
+    expect(standardCtx(contextView({ parallel: 4 }, false), meta)).toBe(40960);
+  });
+
+  it('says beside the context what a load of separate slots comes to', () => {
+    expect(contextHint({}, meta, 512)).toBe('512+ · trained for 40960');
+    expect(contextHint({ ctxSize: 8192 }, {}, 512)).toBe('from 512');
+    expect(contextHint({ parallel: 4, kvUnified: false, ctxSize: 40960 }, meta, 512)).toBe('512+ · trained for 40960 · loads 163,840 for 4 slots');
+    expect(contextHint({ parallel: 4 }, meta, 512)).toBe('512+ · trained for 40960 · blank: 4 slots share 40,960');
+    expect(contextHint({ parallel: 4, kvUnified: true, ctxSize: 40960 }, meta, 512)).toBe('512+ · trained for 40960');
+  });
+
   it('blank means the default, and removes the key', () => {
     expect(parseNumericInput(ctx, '  ', meta)).toEqual({ value: null });
     expect(setDraft({ ctxSize: 4096, seed: 1 }, 'ctxSize', null)).toEqual({ seed: 1 });
@@ -197,6 +250,26 @@ describe('describing a fit', () => {
       'Needs about 1.0 GB of 8.0 GB RAM.',
     );
     expect(describeFit({ label: 'unknown', requiredBytes: GB, availableBytes: null, target: 'gpu' })).toBe('Needs about 1.0 GB');
+  });
+});
+
+describe('what an estimate is made of', () => {
+  const GB = 1024 ** 3;
+  const K = 1024;
+  const base: FitEstimate = { label: 'might-fit', requiredBytes: 100 * GB, availableBytes: 119 * GB, target: 'gpu' };
+
+  it('names the weights, the KV cache with the context it holds, and the rest', () => {
+    const parts = { weightsBytes: 79.4 * GB, kvBytes: 4.6 * GB, otherBytes: 4.6 * GB };
+    expect(describeFitParts({ ...base, parts: { ...parts, context: { perSequence: 256 * K, sequences: 4 } } })).toBe(
+      'Weights 79.4 GB · KV cache 4.6 GB (4 × 256K) · Buffers and state 4.6 GB',
+    );
+    expect(describeFitParts({ ...base, parts: { ...parts, context: { perSequence: 1024 * K, sequences: 1 } } })).toBe(
+      'Weights 79.4 GB · KV cache 4.6 GB (1M) · Buffers and state 4.6 GB',
+    );
+  });
+
+  it('says nothing for an older server, which sends the total alone', () => {
+    expect(describeFitParts(base)).toBeNull();
   });
 });
 
@@ -268,6 +341,9 @@ describe('extended context stages', () => {
     expect(standardCtx({ ctxSize: 65536 }, meta)).toBe(65536);
     expect(standardCtx({}, meta)).toBe(256 * K);
     expect(standardCtx({}, {})).toBeNull();
+    // A blank context with separate slots is the trained length shared out.
+    expect(standardCtx({ parallel: 4 }, meta)).toBe(64 * K);
+    expect(standardCtx({ parallel: 4, ctxSize: 65536 }, meta)).toBe(65536);
   });
 
   it('works the factor out of the stage, not from the admin', () => {
@@ -298,6 +374,10 @@ describe('extended context stages', () => {
     ]);
     expect(stageErrors({ ...draft, stages: [stage(String(200 * K))] }, 256 * K, meta)[0]).toMatch(/larger than the standard context \(262,144\)/);
     expect(stageErrors({ ...draft, stages: [stage(String(512 * K))] }, 256 * K, {})[0]).toMatch(/does not say how long it was trained for/);
+    // Each stage loads once for each separate slot, as the server checks.
+    const huge = { ...draft, stages: [stage(String(600 * K * K))] };
+    expect(stageErrors(huge, 256 * K, meta)[0]).toBeNull();
+    expect(stageErrors(huge, 256 * K, meta, 4)[0]).toBe('With 4 separate slots, at most 536870911.');
   });
 
   it('round-trips a config without losing fields the sheet has no control for', () => {

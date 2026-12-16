@@ -24,9 +24,11 @@ import {
   isVisible,
   platform,
   tap,
+  scrollTo,
   testIdSelector,
   typeInto,
   waitForAbsent,
+  waitForFreshText,
   waitForGone,
   waitForTextIn,
   waitForVisible,
@@ -185,6 +187,42 @@ describe('YaRN context stages', () => {
     await shot('context-stages-admin-ctx-warning');
     await typeInto('localModels.setting.ctxSize.input', '16384');
     await waitForAbsent('localModels.setting.ctxSize.warning');
+
+    // A standard context that reaches stage 1 is refused beside the field that
+    // caused it, not only on the stage row far below.
+    await typeInto('localModels.setting.ctxSize.input', '65536');
+    await waitForFreshText('localModels.setting.ctxSize.error', "stage 1 (65,536) must stay larger");
+    expect(await byTestId('localModels.settingsSheet.save').isEnabled()).toBe(false);
+    await typeInto('localModels.setting.ctxSize.input', '16384');
+    await waitForAbsent('localModels.setting.ctxSize.error');
+
+    // Contexts are per conversation: two separate slots load twice the
+    // context and price two of them, and a stage stretches each conversation
+    // by the same factor however many there are.
+    await typeInto('localModels.setting.parallel.input', '2');
+    await tap('localModels.setting.kvUnified.off');
+    await waitForFreshText('localModels.setting.ctxSize.hint', 'loads 32,768 for 2 slots');
+    await waitForFreshText('localModels.settingsSheet.fitParts', '(2 × 16K)');
+    await waitForFreshText('localModels.stage.0.factor', '64K · YaRN 2×');
+    await waitForFreshText('localModels.stage.1.factor', '128K · YaRN 4×');
+    await scrollTo('localModels.setting.ctxSize.hint');
+    await shot('context-stages-admin-per-slot');
+    // Changing the slots re-judges a context typed before them, both ways:
+    // past 32 bits once per slot is refused, and one pool lets it go again
+    // (leaving only the stage below it to say).
+    await typeInto('localModels.setting.ctxSize.input', '1500000000');
+    await waitForFreshText('localModels.setting.ctxSize.error', 'With 2 separate slots');
+    expect(await byTestId('localModels.settingsSheet.save').isEnabled()).toBe(false);
+    await typeInto('localModels.setting.parallel.input', '');
+    await waitForFreshText('localModels.setting.ctxSize.error', 'must stay larger');
+    await typeInto('localModels.setting.parallel.input', '2');
+    await waitForFreshText('localModels.setting.ctxSize.error', 'With 2 separate slots');
+    await typeInto('localModels.setting.ctxSize.input', '16384');
+    await waitForAbsent('localModels.setting.ctxSize.error');
+    await typeInto('localModels.setting.parallel.input', '');
+    await tap('localModels.setting.kvUnified.default');
+    await waitForFreshText('localModels.settingsSheet.fitParts', '(16K)');
+    await waitForAbsent('localModels.setting.ctxSize.error');
 
     // A stage that does not grow is said so, and blocks Save.
     await typeInto('localModels.stage.1.ctx', '1000');

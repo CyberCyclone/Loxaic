@@ -492,6 +492,18 @@ export interface FitEstimate {
   /** For `cannot-load`: llama.cpp's own words, from the model's header in
    * part. Render as text. */
   weightsDetail?: string;
+  /** What `requiredBytes` is made of. Absent from an older server. */
+  parts?: {
+    /** The weights that go where the estimate is measured. */
+    weightsBytes: number;
+    /** The KV cache, where it is kept on the device measured: the model's,
+     * and an MTP head's or drafter's beside it. */
+    kvBytes: number;
+    /** Recurrent state and compute buffers, a draft's included. */
+    otherBytes: number;
+    /** Each conversation's context, and how many hold one. */
+    context: { perSequence: number; sequences: number };
+  };
 }
 
 export type WeightsReason =
@@ -786,6 +798,10 @@ export interface LocalModel {
   error: string | null;
   enabled: boolean;
   loadSettings: LoadSettings;
+  /** `loadSettings.ctxSize` (and each stage's) is per conversation, given to
+   * llama.cpp once for each separate slot. Absent from an older server (a
+   * device not yet updated), where it is the whole load's `ctx-size`. */
+  contextPerConversation?: true;
   /** Options passed to llama.cpp as typed. Absent from an older server. */
   extraOptions?: ExtraOption[];
   /** Keys among them the build running now does not accept. */

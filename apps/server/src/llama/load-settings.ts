@@ -61,7 +61,7 @@ export const LOAD_SETTINGS: readonly LoadSettingSpec[] = [
   {
     key: "ctxSize", flag: "ctx-size", group: "context", type: "int", min: 512, max: "nCtxTrain", softMax: true,
     label: "Context length",
-    help: "How many tokens of conversation the model can see at once. Longer uses more memory.",
+    help: "How many tokens each conversation can see at once. With several separate slots, each gets this much. Longer uses more memory.",
   },
   {
     key: "ropeFreqBase", flag: "rope-freq-base", group: "context", type: "float", min: 1, max: 1e9,
@@ -292,6 +292,13 @@ export function normalizeLoadSettings(raw: unknown, facts: ModelFacts = {}): Loa
     if (value === null) continue;
     out[key] = checkValue(spec, value, facts);
   }
+  // The context is per conversation; what llama.cpp is given is that for each
+  // separate slot (`loadContext`), and its context is 32-bit.
+  if (typeof out.ctxSize === "number" && kvSequences(out) > 1 && out.ctxSize * kvSequences(out) > INT32_MAX) {
+    throw new LoadSettingsError(
+      `With ${String(kvSequences(out))} separate slots, each conversation's context can be at most ${String(Math.floor(INT32_MAX / kvSequences(out)))}`,
+    );
+  }
   if (typeof out.batchSize === "number" && typeof out.ubatchSize === "number" && out.ubatchSize > out.batchSize) {
     throw new LoadSettingsError("The micro-batch size cannot be larger than the evaluation batch size");
   }
@@ -355,11 +362,24 @@ export function fitSizes(settings: LoadSettings): boolean {
 }
 
 /** How many sequences share the context: llama-server splits `ctx-size`
- * between its slots unless the KV cache is unified (`perRequestWindow`). */
+ * between its slots unless the KV cache is unified (`perRequestWindow`,
+ * `loadContext`). */
 export function kvSequences(settings: LoadSettings): number {
   const parallel = typeof settings.parallel === "number" ? settings.parallel : null;
   const unified = typeof settings.kvUnified === "boolean" ? settings.kvUnified : parallel === null;
   return unified || parallel === null || parallel <= 1 ? 1 : parallel;
+}
+
+/**
+ * The `ctx-size` a load is given, or undefined when the context is left to
+ * llama.cpp. **The context length setting is per conversation**: llama-server
+ * splits `ctx-size` between its separate slots, so a load is given the
+ * setting once for each (256K and four separate slots is `ctx-size =
+ * 1048576`), and a unified cache, which any one conversation can fill, the
+ * setting itself.
+ */
+export function loadContext(settings: LoadSettings): number | undefined {
+  return typeof settings.ctxSize === "number" ? settings.ctxSize * kvSequences(settings) : undefined;
 }
 
 /**
@@ -399,7 +419,7 @@ export function presetLines(
     const value = valid[spec.key];
     if (spec.group === "speculative" || spec.key === "vision" || spec.key === "tablePlacement") continue;
     if (value === undefined) continue;
-    lines.push(`${spec.flag} = ${String(value)}`);
+    lines.push(`${spec.flag} = ${String(spec.key === "ctxSize" ? loadContext(valid) : value)}`);
   }
   if (valid.ctxSize === undefined && opts.fitCtx === true && fitSizes(valid)) lines.push(`fit-ctx = ${String(FIT_CTX_FLOOR)}`);
   // The lookup table, measured against b11342 on Pheonix: `lazy-mode = on`
@@ -426,12 +446,12 @@ export function presetLines(
 }
 
 /**
- * The context window a single request actually gets.
+ * The context window a single request gets out of a whole load's `ctx-size`.
  *
  * llama-server divides `ctx-size` between its slots unless the KV cache is
- * unified, so a 32k context with `parallel = 4` is four 8k conversations. The
- * context meter and auto-compaction must be told the per-request figure, or a
- * conversation is compacted after the backend has already truncated it.
+ * unified, so a 32k load with `parallel = 4` is four 8k conversations. A set
+ * context length is already per conversation; this is for a load whose context
+ * was left blank, which llama.cpp gives the trained length in all.
  * `kvUnified` is llama.cpp's default whenever `parallel` is left unset.
  *
  * Only the *prediction* for a model that is not loaded yet: once it is, the

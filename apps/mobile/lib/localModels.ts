@@ -10,6 +10,7 @@ import type {
   LocalModelsView,
   LocalRuntimeView,
 } from '@loxaic/api-client';
+import { formatWindow } from './contextStages';
 
 /**
  * Pure helpers for the Host models screen, kept out of the components so the
@@ -141,6 +142,18 @@ export function describeFit(fit: FitEstimate): string {
   const note = fit.label === 'unknown' ? null : weightsNote(fit);
   const main = describeMemory(fit);
   return note ? `${main} ${note}` : main;
+}
+
+/**
+ * What the estimate is made of, when the server says: "Weights 79.4 GB · KV
+ * cache 4.6 GB (4 × 256K) · Buffers and state 4.6 GB". Null from an older
+ * server, which sends the total alone.
+ */
+export function describeFitParts(fit: FitEstimate): string | null {
+  const p = fit.parts;
+  if (!p) return null;
+  const ctx = p.context.sequences > 1 ? `${String(p.context.sequences)} × ${formatWindow(p.context.perSequence)}` : formatWindow(p.context.perSequence);
+  return [`Weights ${formatBytes(p.weightsBytes)}`, `KV cache ${formatBytes(p.kvBytes)} (${ctx})`, `Buffers and state ${formatBytes(p.otherBytes)}`].join(' · ');
 }
 
 function describeMemory(fit: FitEstimate): string {
@@ -393,6 +406,9 @@ export function parseNumericInput(
   spec: LoadSettingSpec,
   raw: string,
   meta: LocalModel['meta'],
+  /** The rest of the draft: the context length is per conversation, and
+   * llama.cpp is given it once for each separate slot (`kvSequences`). */
+  settings: LoadSettings = {},
 ): { value: LoadSettingValue | null; warning?: string } | { error: string } {
   const text = raw.trim();
   if (text === '') return { value: null };
@@ -404,6 +420,8 @@ export function parseNumericInput(
   if (spec.min !== undefined && n < spec.min) return { error: `${spec.label} must be at least ${String(spec.min)}` };
   if (spec.softMax) {
     if (n > INT32_MAX) return { error: `${spec.label} can be at most ${String(INT32_MAX)}` };
+    const slots = spec.key === 'ctxSize' ? slotLimitError({ ...settings, ctxSize: n }) : null;
+    if (slots) return { error: slots };
     if (max !== null && n > max) {
       return {
         value: n,
@@ -414,6 +432,56 @@ export function parseNumericInput(
   }
   if (max !== null && n > max) return { error: `${spec.label} can be at most ${String(max)}` };
   return { value: n };
+}
+
+/**
+ * How many conversations hold a context of their own. llama-server splits
+ * `ctx-size` between its slots unless the KV cache is unified, which is
+ * llama.cpp's default only while `parallel` is unset, so the server gives a
+ * load the context length once for each. Mirrors the server's `kvSequences`
+ * (load-settings.ts).
+ */
+export function kvSequences(settings: LoadSettings): number {
+  const parallel = typeof settings.parallel === 'number' ? settings.parallel : null;
+  const unified = typeof settings.kvUnified === 'boolean' ? settings.kvUnified : parallel === null;
+  return unified || parallel === null || parallel <= 1 ? 1 : parallel;
+}
+
+/**
+ * The draft's context, once for each separate slot, past llama.cpp's 32-bit
+ * limit: the error to show beside Context length, or null. A function of the
+ * whole draft, so the sheet derives it on every change, slots included,
+ * rather than only while the context is typed.
+ */
+export function slotLimitError(settings: LoadSettings): string | null {
+  const seq = kvSequences(settings);
+  if (typeof settings.ctxSize !== 'number' || settings.ctxSize * seq <= INT32_MAX) return null;
+  return `With ${String(seq)} separate slots, each conversation's context can be at most ${String(Math.floor(INT32_MAX / seq))}`;
+}
+
+/**
+ * The settings the sheet judges the context by. A server that says its context
+ * length is per conversation gets the draft as it is; an older one (a device
+ * not yet updated) reads the context length as the whole load, so its slots
+ * must not multiply anything here.
+ */
+export function contextView(settings: LoadSettings, perConversation: boolean): LoadSettings {
+  if (perConversation) return settings;
+  const { parallel: _parallel, kvUnified: _kvUnified, ...rest } = settings;
+  return rest;
+}
+
+/**
+ * The line beside Context length: its range, and with separate slots what the
+ * whole load is ("loads 1,048,576 for 4 slots"), or what a blank one shares.
+ */
+export function contextHint(settings: LoadSettings, meta: LocalModel['meta'], min: number): string {
+  const trained = meta.nCtxTrain ?? null;
+  const seq = kvSequences(settings);
+  const range = trained !== null ? `${String(min)}+ · trained for ${String(trained)}` : `from ${String(min)}`;
+  if (seq === 1) return range;
+  if (typeof settings.ctxSize === 'number') return `${range} · loads ${(settings.ctxSize * seq).toLocaleString()} for ${String(seq)} slots`;
+  return trained !== null ? `${range} · blank: ${String(seq)} slots share ${trained.toLocaleString()}` : range;
 }
 
 /** Apply one edit to a settings draft; `null` removes the key. */
@@ -466,9 +534,12 @@ export function draftFromConfig(config: ContextStagesConfig | null | undefined):
   };
 }
 
-/** The standard stage's context: the admin's setting, else the trained one. */
+/** The standard stage's context for one conversation: the admin's setting,
+ * else the trained length, which llama.cpp splits between separate slots.
+ * Mirrors the server's `standardContext`. */
 export function standardCtx(draft: LoadSettings, meta: LocalModel['meta']): number | null {
-  return typeof draft.ctxSize === 'number' ? draft.ctxSize : (meta.nCtxTrain ?? null);
+  if (typeof draft.ctxSize === 'number') return draft.ctxSize;
+  return meta.nCtxTrain ? Math.floor(meta.nCtxTrain / kvSequences(draft)) : null;
 }
 
 /** The factor a stage would load with: target ÷ the model's original context. */
@@ -482,12 +553,19 @@ export function draftFactor(stage: StageDraft, meta: LocalModel['meta']): number
 
 /** One sentence per stage that cannot be saved, or null. Mirrors the server's
  * rules so the sheet can say so before Save; the server still decides. */
-export function stageErrors(draft: StagesDraft, standard: number | null, meta: LocalModel['meta']): (string | null)[] {
+export function stageErrors(
+  draft: StagesDraft,
+  standard: number | null,
+  meta: LocalModel['meta'],
+  /** Separate slots (`kvSequences`): each stage loads once for each. */
+  slots = 1,
+): (string | null)[] {
   let previous = standard ?? 0;
   return draft.stages.map((stage, i) => {
     const n = Number(stage.ctx);
     if (stage.ctx.trim() === '' || !Number.isInteger(n) || n < 512) return 'Enter a whole number of tokens, at least 512.';
-    if (n > 2 ** 31 - 1) return `At most ${String(2 ** 31 - 1)}.`;
+    if (n > INT32_MAX) return `At most ${String(INT32_MAX)}.`;
+    if (n * slots > INT32_MAX) return `With ${String(slots)} separate slots, at most ${String(Math.floor(INT32_MAX / slots))}.`;
     if (n <= previous) {
       return i === 0 ? `Must be larger than the standard context (${previous.toLocaleString()}).` : `Must be larger than stage ${String(i)}.`;
     }

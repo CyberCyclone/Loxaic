@@ -442,6 +442,22 @@ describe('local models', () => {
     await waitForTextIn('localModels.setting.ctxSize.warning', '32,768');
     expect(await isVisible('localModels.setting.ctxSize.error')).toBe(false);
     expect(await byTestId('localModels.settingsSheet.save').isEnabled()).toBe(true);
+    // The context length is per conversation: with four separate slots the
+    // trained length is still the limit for each, the load is four times it,
+    // and the estimate prices four of them.
+    await typeInto('localModels.setting.ctxSize.input', '32768');
+    await waitForAbsent('localModels.setting.ctxSize.warning');
+    await typeInto('localModels.setting.parallel.input', '4');
+    await tap('localModels.setting.kvUnified.off');
+    await waitForFreshText('localModels.setting.ctxSize.hint', 'trained for 32768 · loads 131,072 for 4 slots');
+    await waitForFreshText('localModels.settingsSheet.fitParts', 'KV cache');
+    await waitForFreshText('localModels.settingsSheet.fitParts', '(4 × 32K)');
+    expect(await isVisible('localModels.setting.ctxSize.warning')).toBe(false);
+    await scrollTo('localModels.setting.ctxSize.hint');
+    await shot('local-models-context-per-slot');
+    await typeInto('localModels.setting.parallel.input', '');
+    await tap('localModels.setting.kvUnified.default');
+    await waitForFreshText('localModels.settingsSheet.fitParts', '(32K)');
     // What is still a limit: llama.cpp's own 32-bit ceiling.
     await typeInto('localModels.setting.ctxSize.input', '99999999999');
     await waitForTextIn('localModels.setting.ctxSize.error', 'at most 2147483647');
