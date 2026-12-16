@@ -60,7 +60,9 @@ function nodeDb(args: string[]): void {
 export async function startDeviceNode(opts: {
   token: string;
   name: string;
-  models: string[];
+  /** Bare ids, or `{ id, parallel }` for a model whose preset sets `parallel`
+   * (its slot count, with no llama.cpp to report one). */
+  models: (string | { id: string; parallel: number })[];
   managed?: boolean;
   /** Dial the host through a slow relay that hands the node this many bytes
    * every `tickMs` (a desktop behind Tailscale's DERP relay). */

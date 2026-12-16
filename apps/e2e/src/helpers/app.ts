@@ -946,6 +946,8 @@ export async function sendOnSecondSocket(
   /** Send into an existing conversation rather than opening a new one — the
    * shape a second device uses for a thread already on both lists. */
   conversationId?: string,
+  /** The model reference to send to; the user's default when absent. */
+  model?: string,
 ): Promise<{ conversationId: string; stop: () => void; close: () => void }> {
   const token = await apiToken(creds);
   const ws = new WebSocket(`${BASE_URL.replace(/^http/, 'ws')}/ws/${surface}?token=${encodeURIComponent(token)}`);
@@ -974,8 +976,8 @@ export async function sendOnSecondSocket(
   });
   ws.send(JSON.stringify(
     surface === 'chat'
-      ? { type: 'chat.send', content: prompt, ...(conversationId ? { conversation_id: conversationId } : {}) }
-      : { type: 'agent.send', content: prompt, ...(conversationId ? { conversation_id: conversationId } : {}) },
+      ? { type: 'chat.send', content: prompt, ...(conversationId ? { conversation_id: conversationId } : {}), ...(model ? { model } : {}) }
+      : { type: 'agent.send', content: prompt, ...(conversationId ? { conversation_id: conversationId } : {}), ...(model ? { model } : {}) },
   ));
   const startedId = await started;
   return {

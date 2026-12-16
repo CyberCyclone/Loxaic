@@ -29,7 +29,8 @@ import { nodeCallerAuthorizer } from "../auth/middleware";
 import { runMigrations } from "../db/migrate";
 import { defaultProvider, modelSupportsImages } from "../inference/providers.ts";
 import { startDownloadQueue, stopDownloads } from "../llama/downloads.ts";
-import { builtinSlots, listLocalModelInfos } from "../llama/listing.ts";
+import { deviceModelSlots, type NodeSlots } from "../devices/policy.ts";
+import { builtinSlots, listLocalModelsWithSlots } from "../llama/listing.ts";
 import { bootLocalRuntime, stopLocalRuntime } from "../llama/router.ts";
 import { adminLocalModelRoutes } from "../routes/admin-local-models.ts";
 import { loadServerSettings } from "../settings";
@@ -96,14 +97,17 @@ bootLocalRuntime(log).catch((e: unknown) => {
 });
 startDownloadQueue(log);
 
-let slots: number | null = null;
+/** What the host was last told about slots: the same figures its scheduler
+ * admits runs by, so the node's own check (service.ts) never refuses one. */
+let offered: NodeSlots = { models: [], slots: null };
 
-/** What this device offers: its downloaded, enabled models. */
+/** What this device offers: its downloaded, enabled models, each with its own
+ * slot count where it can say, and the device-wide count older hosts read. */
 async function offer(): Promise<NodeOffer> {
-  const infos = await listLocalModelInfos(defaultProvider());
-  slots = await builtinSlots().catch(() => null);
+  const listed = await listLocalModelsWithSlots(defaultProvider());
+  const slots = await builtinSlots().catch(() => null);
   const models = await Promise.all(
-    infos.map(async (m) => ({
+    listed.map(async ({ info: m, slots: own }) => ({
       id: m.id,
       display_name: m.display_name,
       quant: m.quant,
@@ -117,12 +121,16 @@ async function offer(): Promise<NodeOffer> {
       pinned: m.pinned === true,
       thinking: m.thinking ?? null,
       vision: await modelSupportsImages(m.id).catch(() => false),
+      // Absent, never null or 0, when it cannot say: the host then falls back
+      // to `slots` below, then to one at a time.
+      ...(own !== null ? { slots: own } : {}),
     })),
   );
+  offered = { models, slots };
   return { models, slots };
 }
 
-const service = createNodeService({ admin, secret, slots: () => slots });
+const service = createNodeService({ admin, secret, slots: (model) => deviceModelSlots(offered, model) });
 
 let shuttingDown = false;
 async function shutdown(code: number): Promise<void> {

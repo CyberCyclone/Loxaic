@@ -4,7 +4,9 @@ import {
   canManageDevice,
   canUseDevice,
   cleanLabel,
+  deviceModelSlots,
   MAX_DEVICE_MODELS,
+  MAX_NODE_SLOTS,
   sanitizeNodeModels,
   sanitizeThinking,
   stampDeviceModel,
@@ -84,6 +86,18 @@ describe("sanitizeNodeModels", () => {
     expect(out?.map((m) => m.id)).toEqual([validModel.id]);
   });
 
+  it("keeps a model's own slot count, and leaves it absent rather than 0 when it is not one", () => {
+    expect(sanitizeNodeModels([{ ...validModel, slots: 2 }])?.[0].slots).toBe(2);
+    expect(sanitizeNodeModels([{ ...validModel, slots: MAX_NODE_SLOTS }])?.[0].slots).toBe(MAX_NODE_SLOTS);
+    for (const slots of [0, -1, 1.5, MAX_NODE_SLOTS + 1, "2", null, Number.NaN]) {
+      const [m] = sanitizeNodeModels([{ ...validModel, slots }]) ?? [];
+      expect(m.id).toBe(validModel.id);
+      expect(m).not.toHaveProperty("slots");
+    }
+    // An older device sends none: the entry is as it always was.
+    expect(sanitizeNodeModels([validModel])?.[0]).not.toHaveProperty("slots");
+  });
+
   it("keeps the first of a repeated id", () => {
     const out = sanitizeNodeModels([validModel, { ...validModel, display_name: "Second" }]);
     expect(out).toHaveLength(1);
@@ -118,6 +132,29 @@ describe("sanitizeNodeModels", () => {
     expect(m.loaded).toBe(false);
     expect(m.thinking).toBeNull();
     expect(m.vision).toBe(false);
+  });
+});
+
+describe("deviceModelSlots", () => {
+  const node = { models: [{ id: "a", slots: 2 }, { id: "b" }], slots: null };
+
+  it("is the model's own count", () => {
+    expect(deviceModelSlots(node, "a")).toBe(2);
+    // Its own count wins over the device-wide one.
+    expect(deviceModelSlots({ ...node, slots: 5 }, "a")).toBe(2);
+  });
+
+  it("falls back to the device-wide count an older node sends, for a model with none of its own", () => {
+    expect(deviceModelSlots({ ...node, slots: 3 }, "b")).toBe(3);
+    expect(deviceModelSlots({ models: [{ id: "a" }], slots: 4 }, "a")).toBe(4);
+    expect(deviceModelSlots({ ...node, slots: 3 }, null)).toBe(3);
+    expect(deviceModelSlots({ ...node, slots: 3 }, "not-listed")).toBe(3);
+  });
+
+  it("is null, never 0, when nothing says: offline, or no count at all", () => {
+    expect(deviceModelSlots(null, "a")).toBeNull();
+    expect(deviceModelSlots(node, "b")).toBeNull();
+    expect(deviceModelSlots(node, null)).toBeNull();
   });
 });
 
