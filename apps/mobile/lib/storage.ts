@@ -26,11 +26,42 @@ export function isStorageHydrated(): boolean {
   return hydrated;
 }
 
+// Listeners for the hydration flip, so a value read at mount (a module-level
+// latch, a useState initialiser) can re-read once the cache is filled. They
+// fire at most once per app start — after that the cache never empties again.
+const hydrationListeners = new Set<() => void>();
+
+/**
+ * Runs `cb` when the native cache has been filled from AsyncStorage, and
+ * immediately when it already has (web, or a second call after hydration).
+ * A read taken before hydration misses keys that are in storage (see the
+ * module doc); this is how such a reader gets the value back without
+ * guessing at timings. The unsubscribe is a no-op once fired.
+ */
+export function onStorageHydrated(cb: () => void): () => void {
+  if (hydrated) {
+    cb();
+    return () => undefined;
+  }
+  hydrationListeners.add(cb);
+  return () => {
+    hydrationListeners.delete(cb);
+  };
+}
+
 /** For tests only: pretend the app has just started. */
 export function __resetStorageForTest(): void {
   cache.clear();
   hydrated = Platform.OS === 'web';
+  hydrationListeners.clear();
+  touchedSinceRead.clear();
 }
+
+// Keys written or removed while a hydration read was in flight. The read's
+// value is older than the write, so the fill loop must not let it land —
+// otherwise the cache reverts the write (AsyncStorage already has the new
+// value, and setItem kept it in the cache until then).
+const touchedSinceRead = new Set<string>();
 
 const KNOWN_KEYS = [
   'loxaic-theme',
@@ -69,13 +100,27 @@ export async function hydrateStorage(): Promise<void> {
     // every key would pull in whatever other libraries have stored.
     const all = await AsyncStorage.getAllKeys();
     const wanted = all.filter(isKnownKey);
-    if (wanted.length === 0) return;
-    const pairs = await AsyncStorage.multiGet(wanted);
-    for (const [key, value] of pairs) {
-      if (value != null) cache.set(key, value);
+    if (wanted.length > 0) {
+      const pairs = await AsyncStorage.multiGet(wanted);
+      for (const [key, value] of pairs) {
+        // A key written while this read was in flight is newer than the read;
+        // the cache already holds it, and this stale value must not replace it.
+        if (value != null && !touchedSinceRead.has(key)) cache.set(key, value);
+      }
     }
   } finally {
     hydrated = true;
+    touchedSinceRead.clear();
+    // One listener throwing must not cost the rest their only notification,
+    // and must not escape through the finally and reject the bootstrap.
+    for (const listener of [...hydrationListeners]) {
+      try {
+        listener();
+      } catch (err) {
+        console.warn('storage hydration listener failed', err);
+      }
+    }
+    hydrationListeners.clear();
   }
 }
 
@@ -117,6 +162,7 @@ export function setItem(key: string, value: string): void {
     }
     return;
   }
+  if (!hydrated) touchedSinceRead.add(key);
   cache.set(key, value);
   void AsyncStorage.setItem(key, value);
 }
@@ -130,6 +176,7 @@ export function removeItem(key: string): void {
     }
     return;
   }
+  if (!hydrated) touchedSinceRead.add(key);
   cache.delete(key);
   void AsyncStorage.removeItem(key);
 }
