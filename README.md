@@ -47,6 +47,7 @@ directory.
 - [`docs/DEPLOY.md`](docs/DEPLOY.md) — running it: server, web, Expo Go, EAS Update, Electron.
 - [`docs/RUNTIME.md`](docs/RUNTIME.md) — choosing a container engine (Docker/Podman/OrbStack/Colima) and an inference backend (Mac/Metal, Windows/NVIDIA, Proxmox/ROCm) for your hardware.
 - [`docs/REMOTE_ACCESS.md`](docs/REMOTE_ACCESS.md) — reaching your server from Expo Go, a browser, or Electron without opening router ports (Tailscale, or bring your own).
+- [`docs/NOTIFICATIONS.md`](docs/NOTIFICATIONS.md) — a chat that finished, a run waiting on you: in-app badges, and push for iOS, Android and the browser.
 
 ## Contributing
 

@@ -1,0 +1,201 @@
+/**
+ * Notifications: the devices a person's installs register, the unread counts
+ * their sidebar shows, and the operator's switches for what may be sent.
+ *
+ * A push token is not a credential — it is an address a push service routes to,
+ * and it carries nothing a session can be forged from — so it is stored in the
+ * clear, unlike a provider key (`inference/provider-secrets.ts`) or a GitHub
+ * token (`github/connection.ts`). What it *does* mean is that whoever holds the
+ * row's user gets that install's notifications, which is why a token coming
+ * back from a different account reassigns rather than duplicates.
+ */
+import type { FastifyInstance } from "fastify";
+import { and, db, eq } from "@loxaic/db";
+import { notificationTokens, serverSettings } from "@loxaic/db/schema";
+import { authenticate, requireAdmin } from "../auth/middleware";
+import { hasRole } from "../streams/authz.ts";
+import {
+  MAX_DEVICE_ID_CHARS,
+  MAX_TOKEN_CHARS,
+  deleteDeviceTokens,
+  normalizeDeviceId,
+  normalizeToken,
+  saveToken,
+} from "../notifications/tokens.ts";
+import { generateStoredVapidKeys } from "../notifications/vapid.ts";
+import { markAllRead, unreadCounts } from "../notifications/unread.ts";
+import { markRead } from "../notifications/dispatch.ts";
+import {
+  NOTIFICATIONS_KEY,
+  NotificationSettingsError,
+  getNotificationSettings,
+  updateNotificationSettings,
+} from "../notifications/serverSettings.ts";
+
+export function notificationRoutes(app: FastifyInstance) {
+  /**
+   * Register this install's push token.
+   *
+   * `kind: "expo"` is an Expo push token (the app relays to APNs or FCM);
+   * `"webpush"` is a browser's whole subscription as JSON, because a browser
+   * hands over an endpoint and two keys rather than one token.
+   */
+  app.post("/v1/notifications/tokens", async (request, reply) => {
+    const userId = await authenticate(request, reply);
+    const body = request.body as { kind?: unknown; token?: unknown; device_id?: unknown } | null;
+    const kind = body?.kind === "webpush" ? "webpush" : body?.kind === "expo" ? "expo" : null;
+    if (!kind) return reply.code(400).send({ error: "kind must be expo or webpush" });
+    const deviceId = normalizeDeviceId(body?.device_id);
+    if (!deviceId) {
+      return reply.code(400).send({ error: `device_id is required (up to ${String(MAX_DEVICE_ID_CHARS)} characters)` });
+    }
+    const token = normalizeToken(kind, body?.token);
+    if (!token) {
+      return reply.code(400).send({
+        error: kind === "webpush" ? "token must be a Web Push subscription with an endpoint" : "token is required",
+      });
+    }
+    await saveToken({ userId, kind, token, deviceId });
+    // Telling the client is how a device learns the server can actually send:
+    // both channels are off by default, and a person who turned on their switch
+    // needs to know whether a notification will arrive.
+    const settings = getNotificationSettings();
+    return {
+      ok: true,
+      channels: { expoPush: settings.expoPush, webPush: settings.webPush },
+    };
+  });
+
+  /** Unregister this install — on sign-out, so the phone stops being woken for
+   * an account it is no longer signed in to. */
+  app.delete("/v1/notifications/tokens", async (request, reply) => {
+    const userId = await authenticate(request, reply);
+    const body = request.body as { device_id?: unknown; token?: unknown; kind?: unknown } | null;
+    const kind = body?.kind === "webpush" ? "webpush" : "expo";
+    const deviceId = normalizeDeviceId(body?.device_id);
+    if (deviceId) {
+      await deleteDeviceTokens(userId, deviceId);
+      return { ok: true };
+    }
+    const token = normalizeToken(kind, body?.token);
+    if (!token) return reply.code(400).send({ error: "token or device_id is required" });
+    // Scoped to this user: a token that now belongs to somebody else is theirs,
+    // and deleting it because a stranger asked would be a denial of service.
+    await db
+      .delete(notificationTokens)
+      .where(
+        and(
+          eq(notificationTokens.userId, userId),
+          eq(notificationTokens.kind, kind),
+          eq(notificationTokens.token, token),
+        ),
+      );
+    return { ok: true };
+  });
+
+  /** The VAPID public key a browser subscribes with, or null when web push is
+   * off — in which case the client shows nothing to subscribe to. */
+  app.get("/v1/notifications/webpush/key", async (request, reply) => {
+    await authenticate(request, reply);
+    const settings = getNotificationSettings();
+    return { publicKey: settings.webPush ? settings.vapidPublicKey || null : null };
+  });
+
+  /** Unread counts per surface: the sidebar's badges. */
+  app.get("/v1/notifications/summary", async (request, reply) => {
+    const userId = await authenticate(request, reply);
+    return { counts: await unreadCounts(userId) };
+  });
+
+  /** Mark one conversation read — what opening a thread does. Viewer or better:
+   * a shared thread's viewer has their own read state, and marking it read for
+   * them is exactly what looking at it means. */
+  app.post<{ Params: { id: string } }>("/v1/conversations/:id/read", async (request, reply) => {
+    const userId = await authenticate(request, reply);
+    const allowed = await hasRole(userId, request.params.id, "viewer");
+    if (!allowed) {
+      // The same answer as a thread that does not exist: this route must not
+      // become a way to ask which ids are real.
+      return reply.code(404).send({ error: "Not found" });
+    }
+    await markRead(userId, request.params.id);
+    return { ok: true };
+  });
+
+  /** Mark everything read. */
+  app.post("/v1/conversations/read-all", async (request, reply) => {
+    const userId = await authenticate(request, reply);
+    const marked = await markAllRead(userId);
+    return { ok: true, marked };
+  });
+
+  // ── The operator's switches ────────────────────────────────
+  //
+  // Admin only, and deliberately not part of `/v1/prefs`: these decide whether
+  // this server may make an outbound request to a third party carrying a
+  // person's notification, which is a deployment decision rather than one
+  // person's preference.
+  app.get("/v1/admin/settings/notifications", async (request, reply) => {
+    await requireAdmin(request, reply);
+    const settings = getNotificationSettings();
+    return {
+      expoPush: settings.expoPush,
+      webPush: settings.webPush,
+      ntfy: settings.ntfy,
+      vapidSubject: settings.vapidSubject,
+      vapidPublicKey: settings.webPush ? settings.vapidPublicKey : "",
+      // The private half is never sent to anyone, admin included: its only use
+      // is signing a send, and a browser that has a public key has all it needs.
+      hasVapidKeys: settings.vapidPublicKey.length > 0,
+      envOverrides: settings.envOverrides,
+      limits: { tokenChars: MAX_TOKEN_CHARS, deviceIdChars: MAX_DEVICE_ID_CHARS },
+    };
+  });
+
+  app.patch("/v1/admin/settings/notifications", async (request, reply) => {
+    await requireAdmin(request, reply);
+    try {
+      await updateNotificationSettings(request.body);
+    } catch (err) {
+      if (err instanceof NotificationSettingsError) return reply.code(400).send({ error: err.message });
+      throw err;
+    }
+    const settings = getNotificationSettings();
+    return {
+      expoPush: settings.expoPush,
+      webPush: settings.webPush,
+      ntfy: settings.ntfy,
+      vapidSubject: settings.vapidSubject,
+      vapidPublicKey: settings.webPush ? settings.vapidPublicKey : "",
+      hasVapidKeys: settings.vapidPublicKey.length > 0,
+      envOverrides: settings.envOverrides,
+    };
+  });
+
+  /** Generate the VAPID keys web push signs with.
+   *
+   * Separate from the patch, and idempotent: regenerating would invalidate
+   * every subscription browsers already hold, so a deployment that already has
+   * keys must say so explicitly rather than have them replaced by a click. */
+  app.post("/v1/admin/settings/notifications/vapid", async (request, reply) => {
+    await requireAdmin(request, reply);
+    const settings = getNotificationSettings();
+    if (settings.vapidPublicKey && request.body !== null && typeof request.body === "object") {
+      const body = request.body as { regenerate?: unknown };
+      if (body.regenerate !== true) {
+        return reply.code(409).send({ error: "This server already has Web Push keys — pass regenerate to replace them" });
+      }
+    }
+    const keys = generateStoredVapidKeys();
+    const current = getNotificationSettings();
+    const value = { ...current, vapidPublicKey: keys.publicKey, vapidPrivateKeyEnc: keys.privateKeyEnc };
+    await db
+      .insert(serverSettings)
+      .values({ key: NOTIFICATIONS_KEY, value: value })
+      .onConflictDoUpdate({
+        target: serverSettings.key,
+        set: { value: value, updatedAt: new Date() },
+      });
+    return { publicKey: keys.publicKey };
+  });
+}

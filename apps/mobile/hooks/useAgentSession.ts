@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createAgentSocket,
   sendAgentMessage,
+  sendNotificationFocus,
   sendRetry,
   sendContinue,
   sendCommand,
@@ -63,6 +64,7 @@ import { useToastHelper } from './useToastHelper';
 import { localRunStart } from '@/lib/runStart';
 import { ConversationWatches } from '@/lib/conversationWatch';
 import { rowBadgesFor, useRunNotices } from './useRunNotices';
+import { setOpenConversation, useNoticeState } from './useNoticeState';
 import { isSubAgentEvent } from '@/lib/subAgents';
 import { useRunReviewState } from './useRunReviewState';
 import { useSubAgentState } from './useSubAgentState';
@@ -300,6 +302,14 @@ export function useAgentSession(
     observe: observeRunNotice,
     forget: forgetRunNotice,
   } = useRunNotices(wsRef);
+
+  // In-app notifications, the same socket and the same fold as useChatSession:
+  // the shell holds the one notice, whichever surface raised it. `activeIdRef` is
+  // what stops a banner being raised over the thread the answer is already on.
+  // The ref, not its contents at call time: the socket effect's closure is only
+  // rebuilt on [token], and a value captured once would go stale on every navigation.
+  const { observe: onNotice } = useNoticeState(activeIdRef);
+
   const {
     isChild: isSubAgentConv,
     onParentEvent: onSubAgentEvent,
@@ -388,6 +398,14 @@ export function useAgentSession(
 
   const setActiveId = useCallback((id: string | null) => {
     activeIdRef.current = id;
+    // Told to the shell's notification socket, which belongs to no screen and so
+    // cannot work this out for itself (hooks/useNotificationSocket.ts).
+    setOpenConversation(id);
+    // And to the server, which suppresses a device that is already looking at the
+    // thread. Only a real id: a local one names a thread the server has never
+    // heard of, and storing it would suppress a notification about the run this
+    // very send is starting.
+    sendNotificationFocus(wsRef.current, id && isServerConvId(id) ? id : null);
     setActiveIdState(id);
     // Optimistic local ids (created before the server assigns a real
     // one — see handleSend below) aren't fetchable: the server has never
@@ -561,6 +579,9 @@ export function useAgentSession(
       // The thread list's liveness notices are consumed here and fall through
       // every branch of this switch (#282).
       observeRunNotice(event);
+      // In-app notifications, the same way: a notice is about a thread nobody
+      // has open, so it belongs to no branch of this switch.
+      onNotice(event);
       // When this message arrived, read once, before anything else. Every fold
       // below that times a message is handed this rather than reading the
       // clock itself: those folds run inside state updaters, which React may
@@ -861,6 +882,11 @@ export function useAgentSession(
         // Whatever was picked on the open thread while this socket was away.
         const openId = activeIdRef.current;
         if (openId && isServerConvId(openId)) refreshThreadMode(openId);
+        // This device's focus, re-sent: a socket that dropped takes its focus
+        // with it (ws/delivery.ts clears it on close), so without this a device
+        // that reconnected while reading a thread would be woken about that same
+        // thread — the one case a notification must never cover.
+        sendNotificationFocus(ws, openId && isServerConvId(openId) ? openId : null);
         // A new socket has heard no liveness notices and the server does not
         // replay them: clear what the last one said, and ask again for the
         // list on screen (#282).
@@ -902,7 +928,7 @@ export function useAgentSession(
       untrackSocket(SOCKET_KEY);
       wsRef.current?.close();
     };
-  }, [token, endpoint, updateRunMsgs, setActiveId, setRunLevels, updateRunLevel, showToast, clearStream, setStreamingByConv, promotePendingUserMsg, hasOlderHistory, isSubAgentConv, onSubAgentEvent, onSubAgentSync, onSubAgentStreamSync, onSubAgentStreamEvent, onSubAgentStreamEnd, resubscribeSubAgents, forgetSpawnedBy, forgetRemovedCursor, observeRunNotice, onRunSocketOpen, recordThreadMode, refreshThreadMode, runLimits, loadRunReviews, onReviewSync, onReviewEvent, onReviewEnd]);
+  }, [token, endpoint, updateRunMsgs, setActiveId, setRunLevels, updateRunLevel, showToast, clearStream, setStreamingByConv, promotePendingUserMsg, hasOlderHistory, isSubAgentConv, onSubAgentEvent, onSubAgentSync, onSubAgentStreamSync, onSubAgentStreamEvent, onSubAgentStreamEnd, resubscribeSubAgents, forgetSpawnedBy, forgetRemovedCursor, observeRunNotice, onRunSocketOpen, recordThreadMode, refreshThreadMode, runLimits, loadRunReviews, onReviewSync, onReviewEvent, onReviewEnd, onNotice]);
 
   // The selector follows the thread on screen (#311): its live run's mode,
   // else its last one, on opening it, on a load and on a reconnect; and the

@@ -1202,6 +1202,56 @@ export async function installBrowser(): Promise<BrowserSettings> {
   return adminFetch("/v1/admin/browser/install", { method: "POST" });
 }
 
+// ── Notification transports (admin) ───────────────────────
+//
+// Whether this *deployment* may send notifications at all: each transport is a
+// third party the notification travels through, so it is a deployment decision
+// rather than one person's preference. Both are off by default.
+
+export interface NotificationTransportSettings {
+  /** The Loxaic app, through the Expo Push Service. */
+  expoPush: boolean;
+  /** Browsers, signed with this server's own VAPID keys. */
+  webPush: boolean;
+  /** A plain POST to an ntfy the operator runs. No credentials, no Loxaic app. */
+  ntfy: boolean;
+  /** The contact address pushed to a browser's push service. */
+  vapidSubject: string;
+  /** The public half, base64url; what a browser subscribes with. Empty until keys exist. */
+  vapidPublicKey: string;
+  /** Whether keys exist. The private half is never sent to anyone. */
+  hasVapidKeys: boolean;
+  /** Env-pinned fields answer read-only: the GUI refuses to write them. */
+  envOverrides: { expoPush: boolean; webPush: boolean; ntfy: boolean };
+}
+
+export async function getNotificationTransports(): Promise<NotificationTransportSettings> {
+  return adminFetch("/v1/admin/settings/notifications");
+}
+
+export async function updateNotificationTransports(patch: {
+  expoPush?: boolean;
+  webPush?: boolean;
+  ntfy?: boolean;
+  vapidSubject?: string;
+}): Promise<NotificationTransportSettings> {
+  return adminFetch("/v1/admin/settings/notifications", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+}
+
+/** Generate the VAPID keys web push signs with. `regenerate` replaces keys every
+ * subscribed browser already holds, so it is refused unless asked for. */
+export async function createWebPushKeys(regenerate = false): Promise<{ publicKey: string }> {
+  return adminFetch("/v1/admin/settings/notifications/vapid", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ regenerate }),
+  });
+}
+
 export type { ModelInfo, ModelPref, ProjectInstructionsSummary } from "@loxaic/types";
 
 export async function getModels(): Promise<import("@loxaic/types").ModelInfo[]> {
@@ -1423,6 +1473,14 @@ export interface Conversation {
    * reads; absent on rows returned by create/update, where the caller is the
    * owner by construction. */
   role?: ConversationRole;
+  /**
+   * Whether this reader has activity here they have not looked at — a dot, not
+   * a count: there is no per-message read state in Loxaic.
+   *
+   * Computed against the reader's own mark, so a shared thread reads
+   * differently per person. Absent on an older server, which reads as no.
+   */
+  unread?: boolean;
 }
 
 export interface ConversationShare {
@@ -2900,6 +2958,22 @@ export interface UserPrefs {
   /** What accepting a plan runs it in, the same on every device. Null until
    * chosen (then manual); absent from an older server, which keeps it on the
    * device instead. */
+  /** Whether notifications about this person's runs reach them at all: the
+   * master switch. Off and nothing arrives on any trigger. */
+  notifyEnabled?: boolean;
+  /** A chat or agent run finished answering. */
+  notifyRunFinished?: boolean;
+  /** A run stopped and is waiting on them — an approval, a location question,
+   * or a plan/questions hand-over. */
+  notifyNeedsYou?: boolean;
+  /** A scheduled routine finished or failed. */
+  notifyRoutines?: boolean;
+  /**
+   * Whether a notification may carry the content itself. **Off by default**: a
+   * push leaves the server's network, so a preview is a choice rather than a
+   * default. An older server has no such setting.
+   */
+  notifyPreviews?: boolean;
   planAcceptMode?: "manual" | "auto" | null;
   /** The thinking level a chat with none of its own starts at. Null until
    * chosen (then Medium); absent from an older server. */
@@ -3189,7 +3263,79 @@ export type {
   PermissionCheckScript,
   PermissionCheckRecommendation,
   ToolPermission,
+  NotificationTrigger,
 } from "@loxaic/types";
+
+// ── Notifications ───────────────────────────────────────────
+// A push token is an address, not a credential: it is stored in the clear and
+// carries nothing a session can be forged from. Re-registering is idempotent
+// and safe to do on every launch.
+
+/** Which of the two transports a token belongs to. `expo` is an Expo push
+ * token (the app relays to APNs or FCM); `webpush` is a browser subscription. */
+export type NotificationTokenKind = "expo" | "webpush";
+
+export interface NotificationSummary {
+  counts: NotificationCounts;
+}
+
+// Imported here rather than taken from the re-export block below, which the
+// module has not evaluated yet at this point in the file.
+import type { NotificationCounts } from "@loxaic/types";
+
+/** Register this install's push token. `deviceId` is the install's own stable
+ * id: it is what the server tracks a device's focus with, and the same value
+ * must be sent when the token is removed. */
+export async function registerPushToken(input: {
+  kind: NotificationTokenKind;
+  token: string;
+  deviceId: string;
+}): Promise<{ ok: true; channels: { expoPush: boolean; webPush: boolean } }> {
+  return (
+    await authedFetch("/v1/notifications/tokens", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      // `device_id`, not `deviceId`: the wire is snake_case like the rest of this
+      // API, and the route refuses a registration with no device.
+      body: JSON.stringify({ kind: input.kind, token: input.token, device_id: input.deviceId }),
+    })
+  ).json() as Promise<{ ok: true; channels: { expoPush: boolean; webPush: boolean } }>;
+}
+
+export async function unregisterPushToken(input: {
+  kind: NotificationTokenKind;
+  token?: string;
+  deviceId?: string;
+}): Promise<void> {
+  await authedFetch("/v1/notifications/tokens", {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ kind: input.kind, ...(input.token ? { token: input.token } : {}), ...(input.deviceId ? { device_id: input.deviceId } : {}) }),
+  });
+}
+
+/** The VAPID public key to subscribe with, or null when this server has web
+ * push off. */
+export async function getWebPushKey(): Promise<{ publicKey: string | null }> {
+  return (await authedFetch("/v1/notifications/webpush/key")).json() as Promise<{ publicKey: string | null }>;
+}
+
+/** Unread counts per surface — the sidebar's badges. */
+export async function getNotificationSummary(): Promise<NotificationSummary> {
+  return (await authedFetch("/v1/notifications/summary")).json() as Promise<NotificationSummary>;
+}
+
+/** Mark a conversation read: what opening a thread does. */
+export async function markConversationRead(conversationId: string): Promise<void> {
+  await authedFetch(`/v1/conversations/${encodeURIComponent(conversationId)}/read`, { method: "POST" });
+}
+
+export async function markAllConversationsRead(): Promise<{ ok: true; marked: number }> {
+  return (await authedFetch("/v1/conversations/read-all", { method: "POST" })).json() as Promise<{
+    ok: true;
+    marked: number;
+  }>;
+}
 import { DEVICE_CAP_LOCATION, deviceLocalTime, type DeviceAnswer, type ThinkingLevel } from "@loxaic/types";
 import type { DesktopView, DeviceView, FavouriteQuestion, MySkills, PaletteSkill, PromptCacheView, RunReview, RunReviewDetail, ServerMessage, SkillInput, SubAgentLive, UserSkill } from "@loxaic/types";
 export {
@@ -3235,6 +3381,19 @@ function createStreamSocket(path: string, token: string, onEvent: (event: Server
  */
 export function answerDeviceRequest(ws: WebSocket, streamId: string, callId: string, answer: DeviceAnswer): boolean {
   return trySend(ws, { type: "device.answer", stream_id: streamId, call_id: callId, ...answer });
+}
+
+/**
+ * What this device is looking at, which is the server's only input to
+ * notification suppression (`apps/server/src/notifications/focus.ts`).
+ *
+ * `conversation_id` null means nothing: a screen that closed, or a thread with no
+ * open one. The socket is nullable too, because a screen's thread can change
+ * before its socket exists; false then, so the caller re-sends on the open rather
+ * than leaving the server holding a focus for a thread nobody is on.
+ */
+export function sendNotificationFocus(ws: WebSocket | null, conversationId: string | null): boolean {
+  return ws ? trySend(ws, { type: "notifications.focus", conversation_id: conversationId }) : false;
 }
 
 export function createChatSocket(token: string, onEvent: (event: ServerMessage) => void): WebSocket {

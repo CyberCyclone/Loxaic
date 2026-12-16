@@ -13,6 +13,7 @@ import { Text } from '@/components/ui/text';
 import { Badge, BadgeText } from '@/components/ui/badge';
 import { MainHeader } from '@/components/shell/MainHeader';
 import { useShell } from '@/components/shell/AppShell';
+import { markReadOnServer, useUnread } from '@/hooks/useUnread';
 import { ThreadList } from '@/components/chat/ThreadList';
 import { AgentStream } from '@/components/agent/AgentStream';
 import { Inspector } from '@/components/agent/Inspector';
@@ -141,6 +142,8 @@ export default function AgentScreen() {
     runReviews: runReviewState,
   } = useAgentSession(token, () => { void refreshModels(); }, pendingMcpRef, pendingStageRef, thinkingRef, runLimitsRef);
   // What the "/" palette offers here, most-used first (#283).
+  // Which rows have activity this reader has not looked at (`hooks/useUnread.ts`).
+  const unread = useUnread();
   const { skills, noteUsed: noteSkillUsed } = useSkills(activeId, busy);
   // This run's sub-agents: their cards, the list behind the ⋮ item, the open
   // panel, and the approval to show when the run itself is not asking.
@@ -376,9 +379,11 @@ export default function AgentScreen() {
       conversations={runs}
       activeId={activeId}
       onSelect={(id) => {
+        markReadOnServer(id);
         selectRun(id);
         setThreadListOpen(false);
       }}
+      unread={unread.marks}
       onNewChat={() => {
         handleNewRun();
         setThreadListOpen(false);

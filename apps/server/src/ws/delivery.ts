@@ -3,7 +3,14 @@ import { assertConversationAccess, filterAccessible } from "../streams/authz.ts"
 import { getStreamBroker } from "../streams/index.ts";
 import type { StreamRecord } from "../streams/types.ts";
 import { getRunByConversation, listBusyRuns, runActivityOf } from "../streams/registry.ts";
-import { watchConversation, watchConversationEvents, watchConversationRenames, watchRunActivity } from "../streams/watchers.ts";
+import {
+  watchConversation,
+  watchConversationEvents,
+  watchConversationRenames,
+  watchNotifications,
+  watchRunActivity,
+} from "../streams/watchers.ts";
+import { clearDeviceFocus, setDeviceFocus } from "../notifications/focus.ts";
 import { followStream } from "../streams/device-presence.ts";
 import { eventForReader, snapshotForReader } from "../streams/for-reader.ts";
 import { withoutRemovedMessages } from "../streams/removed-messages.ts";
@@ -23,6 +30,11 @@ export function createDelivery(
   /** The socket can answer a location request (`caps=location`): while it
    * follows a run, that run's get_location waits for it. */
   canShareLocation = false,
+  /** This install's own id (`device_id` in its query), stable across
+   * sign-ins. What a push token is keyed on, and what its focus is stored
+   * against (notifications/focus.ts). Absent from an older client, which
+   * therefore has no focus and is never suppressed. */
+  deviceId: string | null = null,
 ) {
   const subs = new Map<string, { unsubRecord: () => void; unsubEnd: () => void }>();
   /** Per stream followed: its release from streams/device-presence.ts. */
@@ -503,7 +515,59 @@ export function createDelivery(
     }
   }
 
+  /* ── Notifications ────────────────────────────────────────────── */
+
+  /**
+   * `notifications.focus`: what this device is looking at right now.
+   *
+   * Stored per device rather than per person, because suppression is per
+   * device: a phone open on the thread that just finished should stay quiet
+   * while a laptop on another thread is still woken.
+   *
+   * Authorized before it is stored, and silently dropped if the socket cannot
+   * see the conversation: a socket that could name any id would otherwise
+   * suppress notifications for threads it has no business knowing about.
+   */
+  async function handleNotificationsFocus(conversationId: unknown): Promise<void> {
+    if (!deviceId) return;
+    if (conversationId === null) {
+      setDeviceFocus(userId, deviceId, null);
+      return;
+    }
+    if (typeof conversationId !== "string" || !CONVERSATION_ID_RE.test(conversationId)) return;
+    try {
+      await assertConversationAccess(userId, conversationId);
+    } catch {
+      return;
+    }
+    setDeviceFocus(userId, deviceId, conversationId);
+  }
+
+  let unwatchNotifications: (() => void) | null = null;
+
+  /**
+   * Passes a notification on to this socket.
+   *
+   * Not filtered by what the socket watches: a notification is about a thread
+   * nobody has open, which is the whole reason it exists. Authorized per event
+   * like every other announcement, so a share revoked since hears nothing.
+   */
+  function ensureNotificationTap(): void {
+    if (unwatchNotifications) return;
+    unwatchNotifications = watchNotifications((event) => {
+      if (event.conversation_id.length === 0) return;
+      assertConversationAccess(userId, event.conversation_id)
+        .then(() => {
+          send(event);
+        })
+        .catch(() => undefined);
+    });
+  }
+
   function close(): void {
+    // A device that goes away is not looking at anything: a phone that was shut
+    // while a run finished is exactly the device that must be woken.
+    if (deviceId) clearDeviceFocus(userId, deviceId);
     for (const release of follows.values()) release();
     follows.clear();
     for (const s of subs.values()) {
@@ -521,7 +585,18 @@ export function createDelivery(
       unwatchRenames();
       unwatchRenames = null;
     }
+    if (unwatchNotifications) {
+      unwatchNotifications();
+      unwatchNotifications = null;
+    }
   }
 
-  return { handleSubscribe, autoSubscribe, handleConversationsWatch, close };
+  return {
+    handleSubscribe,
+    autoSubscribe,
+    handleConversationsWatch,
+    handleNotificationsFocus,
+    ensureNotificationTap,
+    close,
+  };
 }

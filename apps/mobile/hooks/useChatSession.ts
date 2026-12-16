@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   createChatSocket,
+  sendNotificationFocus,
   sendChatMessage,
   sendRetry,
   sendContinue,
@@ -49,6 +50,7 @@ import type { Promotion } from '@/lib/mcpSwitches';
 import { localRunStart } from '@/lib/runStart';
 import { ConversationWatches } from '@/lib/conversationWatch';
 import { rowBadgesFor, useRunNotices } from './useRunNotices';
+import { setOpenConversation, useNoticeState } from './useNoticeState';
 import { isSubAgentEvent } from '@/lib/subAgents';
 import { openingOnLoad } from '@/lib/chatOpening';
 import { useSubAgentState } from './useSubAgentState';
@@ -373,6 +375,12 @@ export function useChatSession(
     forget: forgetRunNotice,
   } = useRunNotices(wsRef);
 
+  // In-app notifications (components/shell/NoticeBanner.tsx). The same socket,
+  // folded the same way: a notice is about a thread nobody has open, so it has
+  // no branch in the switch below. Held here because this is the hook that owns
+  // the socket; the shell renders it.
+  const { observe: onNotice } = useNoticeState(activeId);
+
   const setStreamingByConv = useCallback(
     (
       updater: (
@@ -421,6 +429,12 @@ export function useChatSession(
 
   const setActiveId = useCallback((id: string | null) => {
     activeIdRef.current = id;
+    // Told to the shell's notification socket, which belongs to no screen and so
+    // cannot work this out for itself (hooks/useNotificationSocket.ts).
+    setOpenConversation(id);
+    // And to the server, which suppresses a device already looking at the thread.
+    // Only a real id: a local one names a thread the server has never heard of.
+    sendNotificationFocus(wsRef.current, id && isServerConvId(id) ? id : null);
     if (id) freshRef.current = false;
     setActiveIdState(id);
     // Optimistic local ids (created before the server assigns a real
@@ -713,6 +727,10 @@ export function useChatSession(
       // The thread list's liveness notices are consumed here and fall through
       // every branch of this switch (#282).
       observeRunNotice(event);
+      // In-app notifications, the same way: a notice is about a thread nobody
+      // has open, so it belongs to no branch of this switch. The shell renders
+      // whatever this folds (components/shell/NoticeBanner.tsx).
+      onNotice(event);
       // When this message arrived, read once, before anything else. Every fold
       // below that times a message is handed this rather than reading the
       // clock itself: those folds run inside state updaters, which React may
@@ -1110,6 +1128,12 @@ export function useChatSession(
         attempt = 0;
         trackSocket(SOCKET_KEY, 'open');
         resubscribeKnown();
+        // This device's focus, re-sent: a dropped socket takes its focus with it
+        // (ws/delivery.ts clears it on close), so without this a device that
+        // reconnected while reading a thread would be woken about that same
+        // thread — the one case a notification must never cover.
+        const openId = activeIdRef.current;
+        sendNotificationFocus(ws, openId && isServerConvId(openId) ? openId : null);
         // A new socket has heard no liveness notices and the server does not
         // replay them: clear what the last one said, and ask again for the
         // list on screen (#282).
@@ -1170,7 +1194,7 @@ export function useChatSession(
       untrackSocket(SOCKET_KEY);
       wsRef.current?.close();
     };
-  }, [token, endpoint, setActiveId, showToast, clearStream, setStreamingByConv, promotePendingUserMsg, hasOlderHistory, isSubAgentConv, onSubAgentEvent, onSubAgentSync, onSubAgentStreamSync, onSubAgentStreamEvent, onSubAgentStreamEnd, resubscribeSubAgents, forgetSpawnedBy, forgetRemovedCursor, observeRunNotice, onRunSocketOpen, runLimits, loadRunReviews, onReviewSync, onReviewEvent, onReviewEnd]);
+  }, [token, endpoint, setActiveId, showToast, clearStream, setStreamingByConv, promotePendingUserMsg, hasOlderHistory, isSubAgentConv, onSubAgentEvent, onSubAgentSync, onSubAgentStreamSync, onSubAgentStreamEvent, onSubAgentStreamEnd, resubscribeSubAgents, forgetSpawnedBy, forgetRemovedCursor, observeRunNotice, onRunSocketOpen, runLimits, loadRunReviews, onReviewSync, onReviewEvent, onReviewEnd, onNotice]);
 
   const handleSend = useCallback(
     (text: string, model: string, attachments?: AttachmentRef[]) => {
@@ -1570,6 +1594,7 @@ export function useChatSession(
     /** Per-row running badges for the thread list (#282), keyed by
      * conversation id. Empty map when nothing is running. */
     runStatus: rowBadgesFor(runNotices, stoppingConvId),
+
     // Overlaid on the live stream state, not replacing it: the run is still
     // streaming until it actually ends.
     stopping: activeId !== null && stoppingConvId === activeId,

@@ -1,6 +1,7 @@
 import type { AttachmentRef } from "@loxaic/types";
 import { turnErrorText } from "../error-text.ts";
 import { getStreamBroker } from "../index.ts";
+import { handedOverRuns, notifyFinished } from "../../notifications/runEvents.ts";
 import { startModeLog, unregisterRun, type RunHandle } from "../registry.ts";
 import type { StreamProducer } from "../broker.ts";
 import { announceNewRun } from "../watchers.ts";
@@ -83,8 +84,22 @@ export async function startRunOnRow(input: {
   announceNewRun(convId, streamId);
 
   // Wired before the loop starts, because a run that fails inside its first
-  // await would otherwise finalize before anyone was listening.
-  const settle = onceSettled(input.onSettled, broker.onEnd.bind(broker), streamId);
+  // await would otherwise finalize before anyone was listening. The callback
+  // the caller supplied (a routine's settle) and the notification both hang off
+  // one tap, so a run nobody passed a callback for is still announced.
+  const settle = onceSettled(
+    (info) => {
+      input.onSettled?.(info);
+      notifyFinished({
+        conversationId: convId,
+        streamId,
+        status: info.status,
+        handedOver: handedOverRuns.has(streamId),
+      });
+    },
+    broker.onEnd.bind(broker),
+    streamId,
+  );
 
   // Detached: the caller gets turn.started immediately, and generation
   // continues independent of whatever socket happened to start it.
@@ -133,7 +148,8 @@ function onceSettled(
   onEnd: (streamId: string, listener: (info: RunSettled) => void) => () => void,
   streamId: string,
 ): (info: RunSettled) => void {
-  if (!cb) return () => undefined;
+  // Always wired: a caller with no callback still gets the run announced.
+  cb ??= () => undefined;
   let done = false;
   const fire = (info: RunSettled) => {
     if (done) return;

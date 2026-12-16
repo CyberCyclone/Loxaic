@@ -9,7 +9,8 @@ import { VStack } from '@/components/ui/vstack';
 import { Pressable } from '@/components/ui/pressable';
 import { Icon } from '@/components/ui/icon';
 import { MainHeader } from '@/components/shell/MainHeader';
-import { useShell } from '@/components/shell/AppShell';
+import { consumePendingOpen, onRequestOpen, useShell } from '@/components/shell/AppShell';
+import { markReadOnServer, useUnread } from '@/hooks/useUnread';
 import { ThreadList } from '@/components/chat/ThreadList';
 import { MessageList } from '@/components/chat/MessageList';
 import { FavouriteQuestions } from '@/components/chat/FavouriteQuestions';
@@ -107,6 +108,8 @@ export default function ChatScreen() {
     stageCard,
   } = useChatSession(token, () => { void refreshModels(); }, undefined, pendingMcpRef, pendingStageRef, thinkingRef, runLimitsRef, shell.newChatRequest !== null);
   // What the "/" palette offers here, most-used first (#283).
+  // Which rows have activity this reader has not looked at (`hooks/useUnread.ts`).
+  const unread = useUnread();
   const { skills, noteUsed: noteSkillUsed } = useSkills(activeId, streaming);
   // Read by the session at send time; see useChatSession's `pendingMcp`.
   const mcp = useMcpSwitches(token, activeId, 'chat', promotion);
@@ -133,6 +136,20 @@ export default function ChatScreen() {
     setThreadListOpen(false);
     consumeNewChat();
   }, [newChatRequest, consumeNewChat, handleNewChat]);
+  // A notification's tap: the thread it named, whether this screen was already
+  // open or has just mounted for it (`consumePendingOpen`, from AppShell).
+  useEffect(
+    () =>
+      onRequestOpen((conversationId) => {
+        setActiveId(conversationId);
+        setThreadListOpen(false);
+      }),
+    [setActiveId],
+  );
+  useEffect(() => {
+    const waiting = consumePendingOpen();
+    if (waiting) setActiveId(waiting);
+  }, [setActiveId]);
   const [sharingId, setSharingId] = useState<string | null>(null);
   // The row the rename dialog is open on, and the name it opened with. A
   // snapshot rather than a lookup on every render: a list refresh mid-edit
@@ -280,9 +297,13 @@ export default function ChatScreen() {
       conversations={conversations}
       activeId={activeId}
       onSelect={(id) => {
+        // Marked read here rather than by the session: opening a thread is what
+        // a read means, and the dot going immediately is the point.
+        markReadOnServer(id);
         setActiveId(id);
         setThreadListOpen(false);
       }}
+      unread={unread.marks}
       onNewChat={() => {
         handleNewChat();
         setThreadListOpen(false);

@@ -8,6 +8,7 @@ import { recordSkillUse } from "../skills/usage.ts";
 import { createDelivery } from "./delivery.ts";
 import { assertConversationAccess } from "../streams/authz.ts";
 import { canShareLocation, capsFromQuery } from "../streams/device-presence.ts";
+import { deviceIdFromQuery } from "../notifications/deviceId.ts";
 import { answerApproval, answerDeviceRequest, mayActOnRun } from "./run-actions.ts";
 import { getRun } from "../streams/registry.ts";
 import { clientRefOf } from "./client-ref.ts";
@@ -61,7 +62,12 @@ export function chatWsHandler(app: FastifyInstance) {
       safeSend,
       () => socket.bufferedAmount,
       canShareLocation(capsFromQuery(url.searchParams.get("caps"))),
+      deviceIdFromQuery(url.searchParams.get("device_id")),
     );
+    // Notifications go to every socket of this person, not only to one that
+    // watches a thread: a finished run in a thread nobody has open is the case
+    // they exist for.
+    delivery.ensureNotificationTap();
     socket.on("close", () => {
       delivery.close();
     });
@@ -274,6 +280,10 @@ export function chatWsHandler(app: FastifyInstance) {
         } else if (msg.type === "device.answer") {
           // The sender's own device only; see answerDeviceRequest.
           await answerDeviceRequest(userId, msg);
+        } else if (msg.type === "notifications.focus") {
+          // What this device is looking at, which is the only input to
+          // notification suppression (notifications/focus.ts).
+          await delivery.handleNotificationsFocus(msg.conversation_id);
         }
       } catch (err) {
         // A no-op when the run already settled it: only the first counts.
