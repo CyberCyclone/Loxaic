@@ -211,6 +211,45 @@ describe("writing a routine", () => {
     expect(ok.json<{ name: string }>().name).toBe("Renamed");
   });
 
+  it("runs in Auto unless told Manual, and never in Planning", async () => {
+    const plain = await app.inject({
+      method: "POST",
+      url: "/v1/routines",
+      payload: { name: "Default mode", cron: "0 6 * * *", prompt: "hi", model: MODEL },
+    });
+    expect(plain.statusCode).toBe(200);
+    const created = plain.json<{ id: string; permissionMode: string }>();
+    expect(created.permissionMode).toBe("auto");
+
+    const manual = await app.inject({
+      method: "POST",
+      url: "/v1/routines",
+      payload: { name: "Manual mode", cron: "0 6 * * *", prompt: "hi", model: MODEL, permissionMode: "manual" },
+    });
+    expect(manual.json<{ permissionMode: string }>().permissionMode).toBe("manual");
+
+    // Refused rather than ignored, so no client believes it set it.
+    const planning = await app.inject({
+      method: "POST",
+      url: "/v1/routines",
+      payload: { name: "Planning mode", cron: "0 6 * * *", prompt: "hi", model: MODEL, permissionMode: "planning" },
+    });
+    expect(planning.statusCode).toBe(400);
+
+    const switched = await app.inject({
+      method: "PATCH",
+      url: `/v1/routines/${created.id}`,
+      payload: { permissionMode: "manual" },
+    });
+    expect(switched.json<{ permissionMode: string }>().permissionMode).toBe("manual");
+    const refused = await app.inject({
+      method: "PATCH",
+      url: `/v1/routines/${created.id}`,
+      payload: { permissionMode: "planning" },
+    });
+    expect(refused.statusCode).toBe(400);
+  });
+
   it("will not patch someone else's routine", async () => {
     const routine = await makeRoutine({ ownerId: stranger });
     const res = await app.inject({

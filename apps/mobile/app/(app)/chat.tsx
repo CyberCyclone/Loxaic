@@ -17,6 +17,7 @@ import { LocationPrompt } from '@/components/chat/LocationPrompt';
 import { deviceRequestKey } from '@/lib/deviceRequest';
 import { CHAT_APPROVAL_IDS } from '@/components/agent/ToolApprovalSheet';
 import { PermissionBar } from '@/components/agent/PermissionBar';
+import { ModeSwitch } from '@/components/agent/ModeSwitch';
 import { RunStatusLine } from '@/components/chat/RunStatusLine';
 import { ToolCardStatesContext } from '@/components/chat/ToolCardStates';
 import { threadRunView } from '@/lib/runPhase';
@@ -59,6 +60,9 @@ import { ContextStageModal } from '@/components/context/ContextStageModal';
 import { ContextSettingsSheet } from '@/components/context/ContextSettingsSheet';
 import { formatWindow } from '@/lib/contextStages';
 
+/** A chat's modes: no Planning, which is the agent's alone. */
+const CHAT_MODES = ['manual', 'auto'] as const;
+
 export default function ChatScreen() {
   const connection = useConnection();
   const shell = useShell();
@@ -86,6 +90,8 @@ export default function ChatScreen() {
     pendingApproval,
     checking,
     restoring,
+    mode,
+    handleModeChange,
     pendingDevice,
     locationAction,
     answerLocation,
@@ -366,6 +372,12 @@ export default function ChatScreen() {
           onOpenMenu={shell.overlaySidebar ? shell.openSidebar : undefined}
           right={
             <HStack space="xs" className="items-center">
+              {/* Manual or Auto, as the agent's switch: the mode the next
+                  message goes out in, and the run going here at once. Only
+                  for someone who can send here. */}
+              {(!activeConv || canEdit(activeConv)) && (
+                <ModeSwitch modes={CHAT_MODES} testIDBase="chat.mode" mode={mode} onChange={(next) => { handleModeChange(next); }} />
+              )}
               {breakpoint !== 'wide' && (
                 <Pressable
                   testID="chat.threadList.toggle"

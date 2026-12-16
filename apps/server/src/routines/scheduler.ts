@@ -182,6 +182,9 @@ export async function executeRoutine(routineId: string): Promise<string | undefi
       recordUse: false,
       // Dated in the owner's last known zone: no device sent it.
       localTime: "schedule",
+      // Its own mode, as a person's chat has theirs: Auto unless the owner
+      // set it to Manual.
+      mode: routine.permissionMode,
       onSettled: (info) => {
         void settleRun(runId, routine.ownerId, routine.name, info);
       },

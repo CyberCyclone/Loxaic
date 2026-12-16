@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { resolveSessionFromToken } from "../auth/middleware";
-import { isThinkingLevel, normalizeClientLocalTime, normalizeMcpOverrides, normalizeRunLimits, validateSendAttachments, type ClientMessage, type ServerMessage } from "@loxaic/types";
+import { isChatPermissionMode, isThinkingLevel, normalizeClientLocalTime, normalizeMcpOverrides, normalizeRunLimits, validateSendAttachments, type ClientMessage, type ServerMessage } from "@loxaic/types";
 import { retryChatRun, startChatRun } from "../streams/runs/chatRun.ts";
 import { startCompactRun } from "../streams/runs/compactRun.ts";
 import { resolveCommandSkill } from "../skills/resolve.ts";
@@ -8,7 +8,7 @@ import { recordSkillUse } from "../skills/usage.ts";
 import { createDelivery } from "./delivery.ts";
 import { assertConversationAccess } from "../streams/authz.ts";
 import { canShareLocation, capsFromQuery } from "../streams/device-presence.ts";
-import { answerApproval, answerDeviceRequest, mayActOnRun } from "./run-actions.ts";
+import { answerApproval, answerDeviceRequest, changeRunMode, mayActOnRun } from "./run-actions.ts";
 import { getRun } from "../streams/registry.ts";
 import { clientRefOf } from "./client-ref.ts";
 import { beginSendFor, sendErrorFor, sendOutcomeFor } from "./send-outcomes.ts";
@@ -142,6 +142,9 @@ export function chatWsHandler(app: FastifyInstance) {
             thinkingLevel: isThinkingLevel(msg.thinking_level) ? msg.thinking_level : undefined,
             // The device's zone, for the model to be told when this was sent.
             localTime: normalizeClientLocalTime(msg.local_time),
+            // Manual or Auto; anything else (Planning, or nothing from an
+            // older client) is Manual.
+            mode: isChatPermissionMode(msg.mode) ? msg.mode : undefined,
           });
           pendingSend?.started(run);
           const result = await run;
@@ -161,6 +164,7 @@ export function chatWsHandler(app: FastifyInstance) {
             model: msg.model ?? "default",
             thinkingLevel: isThinkingLevel(msg.thinking_level) ? msg.thinking_level : undefined,
             restoreFiles: msg.restore_files === true,
+            mode: isChatPermissionMode(msg.mode) ? msg.mode : undefined,
           });
           pendingSend?.started(run);
           const result = await run;
@@ -182,6 +186,7 @@ export function chatWsHandler(app: FastifyInstance) {
             conversationId: msg.conversation_id,
             model: msg.model ?? "default",
             thinkingLevel: isThinkingLevel(msg.thinking_level) ? msg.thinking_level : undefined,
+            mode: isChatPermissionMode(msg.mode) ? msg.mode : undefined,
           });
           pendingSend?.started(run);
           const result = await run;
@@ -193,6 +198,10 @@ export function chatWsHandler(app: FastifyInstance) {
             ...(ref ? { client_ref: ref } : {}),
           });
           await delivery.autoSubscribe(result.streamId, result.conversationId);
+        } else if (msg.type === "chat.mode") {
+          // A chat's switch: the run's sender switches the run going there,
+          // the owner's pick is remembered — see changeRunMode.
+          if (isChatPermissionMode(msg.mode)) await changeRunMode(userId, msg.conversation_id, msg.mode);
         } else if (msg.type === "command.run") {
           // A skill the harness performs itself. The skills are the
           // authority — the same list the client's palette renders — and the

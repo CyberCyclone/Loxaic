@@ -92,6 +92,8 @@ describe('queued after an approval', () => {
     this.timeout(3 * 60_000);
 
     await goToSurface('chat');
+    // Chats start in Auto; this case needs one that asks.
+    await tap('chat.mode.manual');
     await sendMessage(WORDLESS_WRITE);
     // Chat asks before a write. The run has handed its slot back.
     await waitForVisible('chat.approval.bar', 30_000);

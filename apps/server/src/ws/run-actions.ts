@@ -1,4 +1,4 @@
-import { normalizeDeviceAnswer, type PermissionMode } from "@loxaic/types";
+import { isChatPermissionMode, normalizeDeviceAnswer, type PermissionMode } from "@loxaic/types";
 import { recordPermissionMode } from "../conversations/permission-mode.ts";
 import { actingRole, atLeast, resolveAccess } from "../streams/authz.ts";
 import {
@@ -138,7 +138,8 @@ export function isPermissionMode(value: unknown): value is PermissionMode {
 }
 
 /**
- * Someone moved the mode selector on an agent thread (#311).
+ * Someone moved the mode selector on an agent thread (#311), or the Manual /
+ * Auto switch on a chat or a routine's chat.
  *
  * - **The run.** Only the run's sender switches the run going there, and its
  *   sub-agents with it, between Manual and Auto (`liveModeAfter`; Planning,
@@ -151,15 +152,18 @@ export function isPermissionMode(value: unknown): value is PermissionMode {
  * - **The thread's mode.** Only the owner's pick is remembered, for the same
  *   reason (`recordPermissionMode`).
  *
- * Only an agent thread itself: never a sub-agent's conversation (its mode is
- * its parent's), a chat or a routine. A silent no-op otherwise, and for a
- * conversation that does not exist — the same "no existence oracle" rule as
- * `stream.stop`.
+ * Only an agent thread, a chat or a routine's chat: never a sub-agent's
+ * conversation (its mode is its parent's), and never Planning for a chat,
+ * which has none. A silent no-op otherwise, and for a conversation that does
+ * not exist — the same "no existence oracle" rule as `stream.stop`.
  */
 export async function changeRunMode(userId: string, conversationId: unknown, mode: unknown): Promise<void> {
   if (typeof conversationId !== "string" || !isPermissionMode(mode)) return;
   const grant = await resolveAccess(userId, conversationId);
-  if (grant?.kind !== "agent" || !atLeast(grant.role, "editor")) return;
+  if (!grant || !atLeast(grant.role, "editor")) return;
+  const chat = grant.kind === "chat" || grant.kind === "routine";
+  if (grant.kind !== "agent" && !chat) return;
+  if (chat && !isChatPermissionMode(mode)) return;
   // Read after the await: the run may have started or ended meanwhile.
   const run = getRunByConversation(conversationId);
   if (run?.userId === userId) {
