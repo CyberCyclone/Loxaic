@@ -54,7 +54,7 @@ import {
   type PendingApproval,
 } from '@/lib/pendingWaits';
 import { checkingAfterEvent, checkingFromSnapshot, type CheckingCall } from '@/lib/agentRunState';
-import { chatModeOf, followSelector, ownStoredMode, type SelectorSource } from '@/lib/modeSelector';
+import { chatModeOf, followSelector, ModeReads, ownStoredMode, type SelectorSource } from '@/lib/modeSelector';
 import { reviewingAfterEvent } from '@/lib/progressReview';
 import { useRunReviewState } from './useRunReviewState';
 import { followsTurnStarted, isNoRoom, lostSendNote, newClientRef, noRoomNotice, PendingSends, retrySend, settledByTurnStarted, type NoRoomNotice } from '@/lib/noRoom';
@@ -256,6 +256,8 @@ export function useChatSession(
   /** Each conversation's live run's mode, as the server says it is (`run.mode`,
    * a snapshot's `mode`); absent with no run going. */
   const [runModeByConv, setRunModeByConv] = useState<Partial<Record<string, ChatPermissionMode>>>({});
+  /** Which reads of a chat's stored mode are older than a pick (ModeReads). */
+  const modeReadsRef = useRef(new ModeReads());
   /** Whether the list has come back at least once — the difference between
    * "this routine has never run" and "we haven't asked yet", which are
    * different screens. */
@@ -487,8 +489,12 @@ export function useChatSession(
   }, []);
   /** Read the chat's stored mode again — see useAgentSession. */
   const refreshThreadMode = useCallback((convId: string) => {
+    const token = modeReadsRef.current.start(convId);
     getConversation(convId)
-      .then((c) => { recordThreadMode(convId, chatModeOf(c.permissionMode)); })
+      .then((c) => {
+        // A pick made while this read was out is newer than its reply.
+        if (modeReadsRef.current.fresh(convId, token)) recordThreadMode(convId, chatModeOf(c.permissionMode));
+      })
       .catch(() => undefined);
   }, [recordThreadMode]);
 
@@ -578,8 +584,12 @@ export function useChatSession(
    */
   const refreshList = useCallback(async () => {
     const active = scopeRef.current;
+    const freshMode = modeReadsRef.current.startAll();
     try {
       const apiConversations = await active.list();
+      // A row whose chat was picked a mode while the list was out keeps the
+      // pick: the list's is from before it (ModeReads).
+      const pickedSince = new Set(apiConversations.filter((c) => !freshMode(c.id)).map((c) => c.id));
       // Built outside the updater so the *merged* list — cached messages
       // kept — is what reaches the cache. Passing `apiConversations` (every
       // entry `msgs: []`) wrote an empty message list over every cached
@@ -587,7 +597,10 @@ export function useChatSession(
       let merged: Conversation[] = apiConversations;
       setConversations((prev) => {
         const byId = new Map(prev.map((c) => [c.id, c]));
-        merged = apiConversations.map((c) => ({ ...c, msgs: byId.get(c.id)?.msgs ?? [] }));
+        merged = apiConversations.map((c) => {
+          const had = byId.get(c.id);
+          return { ...c, msgs: had?.msgs ?? [], ...(had && pickedSince.has(c.id) ? { permissionMode: had.permissionMode } : {}) };
+        });
         // A conversation created optimistically while this fetch was in
         // flight (`c<timestamp>`) can't be in the server's list yet; a pure
         // rebuild from the server deleted it — and the message in it — from
@@ -1152,6 +1165,7 @@ export function useChatSession(
         });
       } else if (event.type === 'conversation.mode') {
         // The owner picked or sent on another device (or this one).
+        modeReadsRef.current.moved(event.conversation_id);
         recordThreadMode(event.conversation_id, chatModeOf(event.mode));
       } else if (event.type === 'conversation.renamed') {
         // Its owner renamed it, here or on another device: the sidebar row and
@@ -1356,6 +1370,9 @@ export function useChatSession(
           model,
           location: 'server',
           msgs: [{ id: localMsgId, role: 'user', text, attachments }],
+          // What it is sent in, and what the server stores as its mode: it
+          // keeps it when the row gets its real id.
+          permissionMode: modeRef.current,
         };
         setConversations((prev) => [newConv, ...prev]);
         setActiveId(newConv.id);
@@ -1738,13 +1755,17 @@ export function useChatSession(
   // whenever that changes, from any device. See followSelector.
   const activeRunMode = activeId ? (runModeByConv[activeId] ?? null) : null;
   const activeStoredMode = chatModeOf(ownStoredMode(conversations.find((c) => c.id === activeId)));
+  // A chat that exists with no mode of this person's opens in Manual: chat
+  // was Manual before it had a switch, and the server takes an absent mode
+  // as Manual too. Only a chat not yet sent keeps the switch's Auto.
+  const activeFallback: ChatPermissionMode | undefined = activeId && isServerConvId(activeId) ? 'manual' : undefined;
   const followedRef = useRef<SelectorSource<ChatPermissionMode> | null>(null);
   useEffect(() => {
-    const next: SelectorSource<ChatPermissionMode> = { convId: activeId, runMode: activeRunMode, storedMode: activeStoredMode };
+    const next: SelectorSource<ChatPermissionMode> = { convId: activeId, runMode: activeRunMode, storedMode: activeStoredMode, fallback: activeFallback };
     const prev = followedRef.current;
     followedRef.current = next;
     setModeState((selector) => followSelector(selector, prev, next));
-  }, [activeId, activeRunMode, activeStoredMode]);
+  }, [activeId, activeRunMode, activeStoredMode, activeFallback]);
 
   /** The switch moves only if the server heard it — see useAgentSession. On
    * a chat the server knows, the pick is that chat's, and switches a run
@@ -1757,7 +1778,10 @@ export function useChatSession(
       return false;
     }
     setModeState(next);
-    if (serverConvId) recordThreadMode(serverConvId, next);
+    if (serverConvId) {
+      modeReadsRef.current.moved(serverConvId);
+      recordThreadMode(serverConvId, next);
+    }
     return true;
   }, [showToast, recordThreadMode]);
 

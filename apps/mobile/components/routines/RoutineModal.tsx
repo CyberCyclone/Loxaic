@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ChatPermissionMode } from '@loxaic/api-client';
 import { ModeSwitch } from '@/components/agent/ModeSwitch';
+import { routineModeOf } from '@/lib/modeSelector';
 import {
   Modal,
   ModalBackdrop,
@@ -73,7 +74,7 @@ export function RoutineModal({
       setName(editing?.name ?? '');
       setPrompt(editing?.prompt ?? '');
       setCron(editing?.cron ?? '0 9 * * 1-5');
-      setPermissionMode(editing?.permissionMode ?? 'auto');
+      setPermissionMode(routineModeOf(editing));
       setError(null);
       setSaving(false);
     }

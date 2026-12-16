@@ -11,9 +11,10 @@
  * editor says Manual.
  */
 import { browser } from '@wdio/globals';
-import { provisionAdmin, provisionUser, uniqueCreds, type Credentials } from '../helpers/auth.ts';
+import { BASE_URL } from '../../scripts/standup.ts';
+import { apiToken, provisionAdmin, provisionUser, uniqueCreds, type Credentials } from '../helpers/auth.ts';
 import { shot } from '../helpers/screenshot.ts';
-import { tap, waitForAbsent, waitForFreshText, waitForSelected, waitForVisible } from '../helpers/selectors.ts';
+import { isSelected, platform, tap, waitForAbsent, waitForFreshText, waitForSelected, waitForVisible } from '../helpers/selectors.ts';
 import {
   BASH_PROMPT,
   createRoutine,
@@ -27,6 +28,7 @@ import {
   runRoutine,
   sendMessage,
   signIn,
+  signOut,
   startNewThread,
   waitForRunDone,
 } from '../helpers/app.ts';
@@ -44,6 +46,18 @@ async function newChat(creds: Credentials, before: Set<string>): Promise<string>
     { timeout: 30_000, timeoutMsg: 'the new chat never appeared' },
   );
   return id;
+}
+
+/** A user's id, from the sign-in response (see sharing.spec.ts). */
+async function userIdOf(creds: Credentials): Promise<string> {
+  const res = await fetch(`${BASE_URL}/api/auth/sign-in`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email: creds.email, password: creds.password }),
+  });
+  const body = (await res.json()) as { user?: { id: string } };
+  if (!body.user?.id) throw new Error('sign-in response carried no user');
+  return body.user.id;
 }
 
 describe('a chat’s Manual and Auto', () => {
@@ -119,6 +133,63 @@ describe('a chat’s Manual and Auto', () => {
     await shot('chat-auto-mode-kept');
   });
 
+  it('keeps a pick made while the chat’s stored mode was still being read', async function () {
+    this.timeout(3 * 60_000);
+    const p = platform();
+    if (p !== 'web' && p !== 'electron') this.skip();
+    await goToSurface('chat');
+    await startNewThread('chat');
+    await waitForSelected('chat.mode.auto');
+    const before = new Set((await listConversations(creds)).map((c) => c.id));
+    await sendMessage('hello there');
+    const autoChat = await newChat(creds, before);
+    await waitForRunDone(creds, autoChat, 60_000);
+
+    // The next read of this chat's row is answered as the server has it
+    // (Auto), but the answer is held until the test lets it land.
+    await startNewThread('chat');
+    await browser.execute((id: string) => {
+      const w = window as unknown as { __realFetch?: typeof fetch; __landModeRead?: () => void };
+      w.__realFetch ??= window.fetch.bind(window);
+      const realFetch = w.__realFetch;
+      let land!: () => void;
+      const landed = new Promise<void>((r) => (land = r));
+      w.__landModeRead = land;
+      window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const res = await realFetch(input, init);
+        if (new URL(url, location.href).pathname === `/v1/conversations/${id}`) await landed;
+        return res;
+      };
+    }, autoChat);
+    try {
+      await openThreadList('chat');
+      await tap(`threadList.item.${autoChat}`);
+      await waitForSelected('chat.mode.auto');
+      // Picked while the read is out; then the read lands, saying Auto.
+      await tap('chat.mode.manual');
+      await waitForSelected('chat.mode.manual');
+      await browser.execute(() => {
+        (window as unknown as { __landModeRead?: () => void }).__landModeRead?.();
+      });
+      await browser.pause(2_000);
+      expect(await isSelected('chat.mode.manual')).toBe(true);
+    } finally {
+      await browser.execute(() => {
+        const w = window as unknown as { __realFetch?: typeof fetch; __landModeRead?: () => void };
+        w.__landModeRead?.();
+        if (w.__realFetch) window.fetch = w.__realFetch;
+      });
+    }
+
+    // And the next message goes out in it: it asks.
+    await sendMessage(BASH_PROMPT);
+    await waitForVisible('chat.approval.bar', 60_000);
+    await tap('chat.approval.reject');
+    await waitForAbsent('chat.approval.bar', 20_000);
+    await waitForRunDone(creds, autoChat, 60_000);
+  });
+
   it('runs a routine in its own mode: Auto unless told Manual', async function () {
     this.timeout(3 * 60_000);
     const auto = await createRoutine(creds, { name: `Auto routine ${String(Date.now())}`, prompt: BASH_PROMPT, model: MODEL });
@@ -144,5 +215,38 @@ describe('a chat’s Manual and Auto', () => {
     const [asked] = await getToolResults(creds, manualRun.conversationId);
     expect(asked).toMatchObject({ ok: false });
     expect(asked.permission?.by).not.toBe('classifier');
+  });
+  it('opens someone else’s chat in Manual, so an editor’s message asks', async function () {
+    this.timeout(3 * 60_000);
+    // The owner's chat, in Auto.
+    await goToSurface('chat');
+    await startNewThread('chat');
+    await waitForSelected('chat.mode.auto');
+    const before = new Set((await listConversations(creds)).map((c) => c.id));
+    await sendMessage('hello there');
+    const shared = await newChat(creds, before);
+    await waitForRunDone(creds, shared, 60_000);
+
+    const editor = await provisionUser();
+    const res = await fetch(`${BASE_URL}/v1/conversations/${shared}/shares`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${await apiToken(creds)}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ user_id: await userIdOf(editor), role: 'editor' }),
+    });
+    expect(res.status).toBe(200);
+
+    // The owner's Auto is theirs: the editor has picked nothing here, and a
+    // chat that has no mode of theirs runs as chat always did.
+    await signOut();
+    await signIn(editor);
+    await goToSurface('chat');
+    await openThreadList('chat');
+    await tap(`threadList.item.${shared}`);
+    await waitForSelected('chat.mode.manual');
+    await shot('chat-auto-mode-editor-manual');
+    await sendMessage(BASH_PROMPT);
+    await waitForVisible('chat.approval.bar', 60_000);
+    await tap('chat.approval.reject');
+    await waitForAbsent('chat.approval.bar', 20_000);
   });
 });

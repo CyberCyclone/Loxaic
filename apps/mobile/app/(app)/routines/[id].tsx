@@ -52,7 +52,7 @@ import { useBreakpoint } from '@/hooks/useBreakpoint';
 import { humanizeCron } from '@/lib/fixtures/routines';
 import { runStatusIsError, runStatusLabel, runTimeLabel } from '@/lib/routineRuns';
 import { routineRecordCheck, rowsNoLongerLive } from '@/lib/runWatch';
-import type { Conversation } from '@/lib/types';
+import { canEdit, type Conversation } from '@/lib/types';
 
 /**
  * One routine's chats — #179.
@@ -475,8 +475,9 @@ export default function RoutineChatScreen() {
           right={
             <HStack space="xs" className="items-center">
               {/* This chat's run, as a chat's switch: the routine's own mode
-                  (its editor) is what each scheduled run starts in. */}
-              {activeConv && (
+                  (its editor) is what each scheduled run starts in. Only
+                  for someone who can send here, as on a chat. */}
+              {activeConv && canEdit(activeConv) && (
                 <ModeSwitch modes={ROUTINE_CHAT_MODES} testIDBase="routineChat.mode" mode={mode} onChange={(next) => { handleModeChange(next); }} />
               )}
               {breakpoint !== 'wide' && (
