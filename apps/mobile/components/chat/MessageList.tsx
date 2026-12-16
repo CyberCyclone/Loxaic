@@ -35,6 +35,9 @@ interface MessageListProps {
   model?: string;
   /** What the in-flight request is evaluating — see TypingIndicator. */
   promptStats?: PromptStats | null;
+  /** The run status line's words (`runPhase`), so the typing indicator says
+   * the same thing; absent, it decides its own. */
+  statusText?: string;
   /** Scroll-back through history older than what is loaded (#213). Absent
    * where a thread has no server history to page through. */
   history?: MessageHistory | null;
@@ -87,7 +90,7 @@ export interface MessageHistory {
  * there, and following a live response is a scroll to zero rather than a chase
  * after a moving, half-measured target.
  */
-export function MessageList({ conversation, responseStartedAt, loadingModel, queuePosition, model, promptStats, history, stageCard, promptCache, testID = 'chat.messageList', actions = null, reviews = NO_REVIEWS }: MessageListProps) {
+export function MessageList({ conversation, responseStartedAt, loadingModel, queuePosition, model, promptStats, statusText, history, stageCard, promptCache, testID = 'chat.messageList', actions = null, reviews = NO_REVIEWS }: MessageListProps) {
   const listRef = useRef<FlatList<MessageType>>(null);
   const pending = !!responseStartedAt;
   const reachable = useServerReachable();
@@ -290,6 +293,7 @@ export function MessageList({ conversation, responseStartedAt, loadingModel, que
                 promptStats={promptStats}
                 since={counterSince}
                 model={model}
+                label={statusText}
               />
             ) : null}
           </Box>

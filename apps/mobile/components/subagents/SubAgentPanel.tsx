@@ -144,6 +144,7 @@ export function SubAgentPanel({ view, transcript, stopping, canAct, onStop, onAl
               granterUserId={approval.granterUserId}
               rules={approval.rules}
               check={approval.check}
+              answering={approval.answeringAt !== undefined}
               onAllow={onAllow}
               onAllowAlways={onAllowAlways}
               onDeny={onDeny}

@@ -102,6 +102,9 @@ export interface PermissionCheckJudgement {
   recommend?: PermissionCheckRecommendation;
 }
 
+/** How a permission check ended, as `check.end` reports it. */
+export type CheckEndOutcome = "allow" | "refused" | "ask" | "timeout" | "unparseable" | "error" | "stopped";
+
 /** What the auto-mode permission check made of a command it sent to a person. */
 export interface PermissionCheckNote extends PermissionCheckJudgement {
   by: "classifier";
@@ -790,6 +793,30 @@ export type StreamEventKind =
   | ({ kind: "approval.request"; call_id: string; tool: string; args: Record<string, unknown> } & ApprovalContext &
       WaitDeadlineFields)
   /**
+   * A person answered the call's `approval.request`. Sent the moment the
+   * answer lands, before the run re-takes its inference slot, so every device
+   * stops offering the buttons at once rather than when the command's
+   * `tool.result` arrives (an allowed command can run for minutes). A device
+   * that answered keeps its request until this, `tool.result` or the end:
+   * the server's word, never the send, is what says an answer arrived. An
+   * unanswered request that times out, is withdrawn by a mode switch or ends
+   * with a stop sends none.
+   */
+  | { kind: "approval.resolved"; call_id: string; answer: "allowed" | "denied" }
+  /**
+   * Auto mode's permission check started judging this call
+   * (permissions/check.ts). It can take a minute, and nothing else is said
+   * while it runs. Always followed by `check.end` for the same call.
+   */
+  | { kind: "check.start"; call_id: string; tool: string }
+  /**
+   * The check ended. `outcome` is what happened next: `allow` (the call runs),
+   * `refused` (sent back to the model), `ask` (a person is asked, an
+   * `approval.request` follows), or the check failing (`timeout`,
+   * `unparseable`, `error`, which also ask), or `stopped`.
+   */
+  | { kind: "check.end"; call_id: string; outcome: CheckEndOutcome }
+  /**
    * The run needs something only the sender's device has: its location, for
    * `get_location`. `ask`: the device shows "Share your location?"; false:
    * the person chose "Always allow", and the device answers without asking.
@@ -1042,6 +1069,10 @@ export interface StreamSnapshot {
   todos?: Todo[];
   pending_approval?: { call_id: string; tool: string; args: Record<string, unknown> } & ApprovalContext &
     WaitDeadlineFields;
+  /** The call auto mode's permission check is judging right now, between its
+   * `check.start` and `check.end`. Absent from a finished run's snapshot, and
+   * from an older server. */
+  checking?: { call_id: string; tool: string };
   /** A `device.request` still waiting for the sender's device. Absent from a
    * finished run's snapshot, and from an older server. */
   pending_device_request?: { call_id: string; request: "location"; ask: boolean; user_id: string; reason?: string } &
@@ -1141,6 +1172,14 @@ export type ServerMessage =
       error_code?: StreamErrorCode;
     }
   | { type: "agent.mode_changed"; mode: PermissionMode }
+  /**
+   * An approve or deny reached a run that no longer holds that call: it was
+   * answered elsewhere, withdrawn or timed out, or the run ended. Sent only to
+   * someone who may act on the conversation (a refusal stays silent), so the
+   * client can ask for a fresh snapshot rather than wait on an answer that
+   * did nothing.
+   */
+  | { type: "approval.stale"; conversation_id: string; call_id: string; stream_id?: string }
   /**
    * Messages were removed from the end of a conversation: a rewind, or the
    * old reply a retry replaced. Sent to every socket watching it. The client

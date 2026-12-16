@@ -3,6 +3,10 @@ import type { SubAgentEvent, SubAgentLive } from '@loxaic/types';
 import {
   applySubAgentEvent,
   applySubAgentSnapshot,
+  childAnsweringKey,
+  childrenAnswering,
+  withChildAnswering,
+  withoutChildAnswering,
   childConversationIds,
   firstChildApproval,
   formatDuration,
@@ -351,5 +355,46 @@ describe('queue wait, then running time', () => {
     expect(subAgentDurationMs({ started_at: 1_000, admitted_at: 101_000, ended_at: 113_300 })).toBe(12_300);
     // Never admitted (stopped while queued): from creation.
     expect(subAgentDurationMs({ started_at: 1_000, ended_at: 5_000 })).toBe(4_000);
+  });
+});
+
+describe('a child’s question answered here', () => {
+  const asked = (id: string) => ({ stream_id: `stream-${id}`, call_id: 'c1', tool: 'bash', args: {} });
+  const waiting = () => {
+    let state = applySubAgentEvent({}, PARENT, started('a'), NOW);
+    state = applySubAgentEvent(state, PARENT, { kind: 'subagent.progress', conversation_id: 'a', state: 'awaiting_approval', pending_approval: asked('a') }, NOW);
+    return state;
+  };
+
+  it('stays, held, until the server’s next word on it', () => {
+    let state = withChildAnswering(waiting(), 'a', 'c1', NOW + 10);
+    expect(state[PARENT]?.[0].approval?.answeringAt).toBe(NOW + 10);
+    const answering = childrenAnswering(state);
+    expect(answering.map((a) => [a.parentConvId, a.approval.streamId, a.approval.callId])).toEqual([[PARENT, 'stream-a', 'c1']]);
+    // The same question reported again is not an answer.
+    state = applySubAgentEvent(state, PARENT, { kind: 'subagent.progress', conversation_id: 'a', state: 'awaiting_approval', pending_approval: asked('a') }, NOW + 20);
+    expect(state[PARENT]?.[0].approval?.answeringAt).toBe(NOW + 10);
+    // The server says it is answered: the question goes.
+    state = applySubAgentEvent(state, PARENT, { kind: 'subagent.progress', conversation_id: 'a', state: 'running', pending_approval: null }, NOW + 30);
+    expect(state[PARENT]?.[0].approval).toBeUndefined();
+    expect(childAnsweringKey(state)).toBe('');
+  });
+
+  it('answers only the question asked, and leaves another child alone', () => {
+    const state = waiting();
+    expect(withChildAnswering(state, 'a', 'other-call', NOW)).toBe(state);
+    expect(withChildAnswering(state, 'b', 'c1', NOW)).toBe(state);
+  });
+
+  it('comes back when the answer is known not to have landed, and names the parent to ask afresh', () => {
+    const sent = withChildAnswering(waiting(), 'a', 'c1', NOW + 10);
+    expect(childAnsweringKey(sent)).toBe(`${PARENT}:stream-a:c1:${String(NOW + 10)}`);
+    const missed = withoutChildAnswering(sent, (a) => a.streamId === 'stream-other');
+    expect(missed.state).toBe(sent);
+    expect(missed.parents).toEqual([]);
+    const back = withoutChildAnswering(sent, (a) => a.streamId === 'stream-a' && a.callId === 'c1');
+    expect(back.parents).toEqual([PARENT]);
+    expect(back.state[PARENT]?.[0].approval).toMatchObject({ callId: 'c1', streamId: 'stream-a' });
+    expect(back.state[PARENT]?.[0].approval?.answeringAt).toBeUndefined();
   });
 });

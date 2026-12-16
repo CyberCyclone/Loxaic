@@ -20,6 +20,9 @@ interface ApprovalActionsProps {
   denyLabel?: string;
   /** Before the answers, on the left: the bar's Details button. */
   leading?: ReactNode;
+  /** An answer is on its way: no second one until the server confirms the
+   * first or says it went nowhere. */
+  disabled?: boolean;
 }
 
 /**
@@ -36,9 +39,10 @@ export function ApprovalActions({
   ids,
   denyLabel = 'Deny',
   leading,
+  disabled = false,
 }: ApprovalActionsProps) {
   // An answer needs an open socket; until then it could only be dropped (#231).
-  const disconnected = !useServerReachable();
+  const disconnected = !useServerReachable() || disabled;
   const offerAlways = offersAllowAlways(view, onAllowAlways);
   const alwaysFirst = offerAlways && view.primary === 'always';
   // The permission check recommends denying: Deny is the filled one, last.

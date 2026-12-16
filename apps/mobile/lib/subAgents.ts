@@ -5,7 +5,7 @@ import {
   type SubAgentEvent,
   type SubAgentLive,
 } from '@loxaic/types';
-import { localDeadline, type PendingApproval } from '@/lib/pendingWaits';
+import { localDeadline, withAnswering, withoutAnswering, type PendingApproval } from '@/lib/pendingWaits';
 import { localRunStart } from '@/lib/runStart';
 
 /**
@@ -286,6 +286,86 @@ export function findSubAgent(state: SubAgentsByParent, childConvId: string): Sub
     if (found) return found;
   }
   return undefined;
+}
+
+/** `state` with each child's approval passed through `update`; `state`
+ * itself when none changes. */
+function mapChildApprovals(
+  state: SubAgentsByParent,
+  update: (child: SubAgentView, approval: ChildApproval) => ChildApproval,
+): SubAgentsByParent {
+  let changed = false;
+  const next: SubAgentsByParent = {};
+  for (const [parentId, list] of Object.entries(state)) {
+    if (!list) continue;
+    const updated: SubAgentView[] = [];
+    for (const s of list) {
+      const approval = s.approval ? update(s, s.approval) : undefined;
+      if (approval === s.approval) {
+        updated.push(s);
+      } else {
+        changed = true;
+        updated.push({ ...s, approval });
+      }
+    }
+    next[parentId] = updated;
+  }
+  return changed ? next : state;
+}
+
+/**
+ * A child's question answered here: it stays, buttons held, until the
+ * server's next word on it takes it away (a report with no approval, the
+ * child's end) — the run's own prompt's rule (`withAnswering`).
+ */
+export function withChildAnswering(state: SubAgentsByParent, childConvId: string, callId: string, now: number): SubAgentsByParent {
+  return mapChildApprovals(state, (child, approval) => {
+    if (child.conversation_id !== childConvId) return approval;
+    const next = withAnswering(approval, callId, now);
+    return next && next !== approval ? { ...next, streamId: approval.streamId } : approval;
+  });
+}
+
+/** The children's questions whose answer has not been confirmed: their
+ * parent, and the question. */
+export function childrenAnswering(state: SubAgentsByParent): { parentConvId: string; approval: ChildApproval; sentAt: number }[] {
+  const out: { parentConvId: string; approval: ChildApproval; sentAt: number }[] = [];
+  for (const [parentConvId, list] of Object.entries(state)) {
+    for (const s of list ?? []) {
+      const sentAt = s.approval?.answeringAt;
+      if (s.approval && sentAt !== undefined) out.push({ parentConvId, approval: s.approval, sentAt });
+    }
+  }
+  return out;
+}
+
+/** `childrenAnswering` as one string, for a timer to be set again only when
+ * an answer is sent or settled. */
+export function childAnsweringKey(state: SubAgentsByParent): string {
+  return childrenAnswering(state)
+    .map(({ parentConvId, approval, sentAt }) => `${parentConvId}:${approval.streamId}:${approval.callId}:${String(sentAt)}`)
+    .sort()
+    .join('|');
+}
+
+/**
+ * The children's questions with an answer known not to have landed taken off
+ * (`withoutAnswering`): every one `matches` picks. Returns the new state and
+ * the parents whose run should be asked for afresh, which either confirms the
+ * question or takes it away.
+ */
+export function withoutChildAnswering(
+  state: SubAgentsByParent,
+  matches: (approval: ChildApproval) => boolean,
+): { state: SubAgentsByParent; parents: string[] } {
+  const parents = new Set<string>();
+  const next = mapChildApprovals(state, (child, approval) => {
+    if (approval.answeringAt === undefined || !matches(approval)) return approval;
+    for (const [parentId, list] of Object.entries(state)) if (list?.includes(child)) parents.add(parentId);
+    const without = withoutAnswering(approval);
+    return without ? { ...without, streamId: approval.streamId } : approval;
+  });
+  return { state: next, parents: [...parents] };
 }
 
 /** "Running", "Queued · #2", "Waiting for approval", "Finished", "Stopped",

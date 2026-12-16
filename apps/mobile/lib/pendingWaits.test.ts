@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { approvalKey, approvalStreamId, localDeadline, toPendingApproval } from './pendingWaits';
+import {
+  ANSWER_CONFIRM_MS,
+  answerOverdue,
+  approvalMissing,
+  approvalKey,
+  approvalStreamId,
+  localDeadline,
+  pendingAfterSnapshot,
+  restoringApproval,
+  settlesApproval,
+  staleFor,
+  toPendingApproval,
+  withAnswering,
+  withoutAnswering,
+} from './pendingWaits';
 
 describe('localDeadline', () => {
   it('counts a live event from now', () => {
@@ -62,5 +76,82 @@ describe('prompt keys', () => {
     expect(approvalKey(resynced)).toBe(approvalKey(a));
     // A model's call ids repeat across runs; the run tells them apart.
     expect(approvalKey({ ...a, streamId: 's2' })).not.toBe(approvalKey(a));
+  });
+});
+
+describe('an answer, until the server confirms it', () => {
+  const asked = toPendingApproval({ call_id: 'c1', tool: 'bash', args: { command: 'curl x' } }, 1_000, undefined, 's1');
+
+  it('keeps the prompt, marked answering, rather than clearing it when sent', () => {
+    expect(withAnswering(asked, 'c1', 5_000)).toEqual({ ...asked, answeringAt: 5_000 });
+    // Another call's prompt is left alone, and there is nothing to mark without one.
+    expect(withAnswering(asked, 'c2', 5_000)).toBe(asked);
+    expect(withAnswering(null, 'c1', 5_000)).toBeNull();
+  });
+
+  it('is settled only by the server saying it was answered, or the call ending', () => {
+    expect(settlesApproval(asked, { kind: 'approval.resolved', call_id: 'c1', answer: 'allowed' })).toBe(true);
+    expect(settlesApproval(asked, { kind: 'tool.result', message_id: 'm', call_id: 'c1', tool: 'bash', output: '', ok: true })).toBe(true);
+    expect(settlesApproval(asked, { kind: 'approval.resolved', call_id: 'c2', answer: 'denied' })).toBe(false);
+    expect(settlesApproval(asked, { kind: 'check.end', call_id: 'c1', outcome: 'ask' })).toBe(false);
+    expect(settlesApproval(null, { kind: 'approval.resolved', call_id: 'c1', answer: 'allowed' })).toBe(false);
+  });
+
+  it('stays answering through a resync of the same question, and takes a new question as it comes', () => {
+    const answering = withAnswering(asked, 'c1', 5_000);
+    const again = toPendingApproval({ call_id: 'c1', tool: 'bash', args: { command: 'curl x' } }, 9_000, undefined, 's1');
+    expect(pendingAfterSnapshot(answering, again)?.answeringAt).toBe(5_000);
+    // The same call id from another run is another question.
+    const otherRun = toPendingApproval({ call_id: 'c1', tool: 'bash', args: { command: 'ls' } }, 9_000, undefined, 's2');
+    expect(pendingAfterSnapshot(answering, otherRun)).toEqual(otherRun);
+    // A snapshot with no question ends it, answered or not.
+    expect(pendingAfterSnapshot(answering, null)).toBeNull();
+    expect(pendingAfterSnapshot(asked, again)).toEqual(again);
+  });
+
+  it('is overdue once unconfirmed for long enough, and offers the buttons again', () => {
+    const answering = withAnswering(asked, 'c1', 5_000);
+    expect(answerOverdue(answering, 5_000 + ANSWER_CONFIRM_MS - 1)).toBe(false);
+    expect(answerOverdue(answering, 5_000 + ANSWER_CONFIRM_MS)).toBe(true);
+    expect(answerOverdue(asked, 1e12)).toBe(false);
+    expect(withoutAnswering(answering)).toEqual(asked);
+    expect(withoutAnswering(asked)).toBe(asked);
+  });
+
+  it('knows which prompt a stale reply is about', () => {
+    expect(staleFor(asked, 'c1', 's1')).toBe(true);
+    expect(staleFor(asked, 'c1', 's2')).toBe(false);
+    expect(staleFor(asked, 'c2', 's1')).toBe(false);
+    expect(staleFor(null, 'c1', 's1')).toBe(false);
+  });
+});
+
+describe('approvalMissing', () => {
+  const asked = toPendingApproval({ call_id: 'c1', tool: 'bash', args: {} }, 1, undefined, 's1');
+  it('is when the server says the run waits on a person and nothing here shows what for', () => {
+    expect(approvalMissing('awaiting_approval', null, null)).toBe(true);
+    expect(approvalMissing('awaiting_approval', asked, null)).toBe(false);
+    expect(approvalMissing('awaiting_approval', null, { callId: 'c1' })).toBe(false);
+    expect(approvalMissing('running', null, null)).toBe(false);
+    expect(approvalMissing(undefined, null, null)).toBe(false);
+  });
+});
+
+describe('restoringApproval', () => {
+  const awaiting = { activity: 'awaiting_approval' };
+  const prompt = { callId: 'c1', tool: 'bash', args: {} };
+
+  it('fetches while the notice says a person is wanted and nothing is here to show', () => {
+    expect(restoringApproval(awaiting, undefined, null, null)).toBe(true);
+    expect(restoringApproval(awaiting, undefined, prompt, null)).toBe(false);
+    expect(restoringApproval(awaiting, undefined, null, { callId: 'loc' })).toBe(false);
+    expect(restoringApproval({ activity: 'running' }, undefined, null, null)).toBe(false);
+    expect(restoringApproval(undefined, undefined, null, null)).toBe(false);
+  });
+
+  it('stops once that notice has had its fresh look, and looks again for the next notice', () => {
+    expect(restoringApproval(awaiting, awaiting, null, null)).toBe(false);
+    // The server says it again: a new notice, its own look.
+    expect(restoringApproval({ activity: 'awaiting_approval' }, awaiting, null, null)).toBe(true);
   });
 });

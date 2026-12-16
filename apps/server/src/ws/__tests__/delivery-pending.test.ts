@@ -118,6 +118,20 @@ describe("a finished stream's snapshot", () => {
     expect(ended?.snapshot.pending_approval).toBeUndefined();
   });
 
+  it("says a check is under way while the run is, and not once a stop ended it mid-check", async () => {
+    const broker = getStreamBroker();
+    const streamId = uuid();
+    const producer = await broker.openProducer({ streamId, conversationId: convId, userId, surface: "agent" });
+    producer.emit({ kind: "check.start", call_id: "c1", tool: "bash" });
+
+    const live = await syncFor(streamId);
+    expect(live?.snapshot.checking).toEqual({ call_id: "c1", tool: "bash" });
+
+    await producer.end("cancelled");
+    const ended = await syncFor(streamId);
+    expect(ended?.snapshot.checking).toBeUndefined();
+  });
+
   it("keeps a waiting location request while the run goes, and drops it once the run has ended", async () => {
     const broker = getStreamBroker();
     const streamId = uuid();

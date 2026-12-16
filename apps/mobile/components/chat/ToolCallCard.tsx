@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import { ScrollView } from 'react-native';
 import { Image } from 'expo-image';
 import { useShell } from '@/components/shell/AppShell';
@@ -34,6 +34,19 @@ import { revealHidden } from '@/lib/toolDetails';
 import { Button, ButtonText } from '@/components/ui/button';
 import { toolNoticeText } from '@/lib/sandboxAllocation';
 import { monoFont } from '@/lib/fonts';
+import { Spinner } from '@/components/ui/spinner';
+import { cardKey, toolCardState, type ToolCardState } from '@/lib/runPhase';
+import { ToolCardStatesContext } from './ToolCardStates';
+
+/** What a card says in its header while it has no result, and in its body
+ * where the result will go. */
+const WAITING_COPY: Record<Exclude<ToolCardState, 'done'>, { header: string; body: string }> = {
+  checking: { header: 'Checking…', body: 'Auto mode is checking this before it runs.' },
+  awaiting: { header: 'Waiting for approval', body: 'Waiting for your permission to run.' },
+  running: { header: 'Running…', body: 'Running…' },
+  queued: { header: 'Queued', body: 'Runs once the calls before it have.' },
+  notRun: { header: 'Did not run', body: 'Did not run: the run ended first.' },
+};
 
 const TOOL_ICONS: Record<string, typeof FileText> = {
   fs_read: FileText,
@@ -66,8 +79,9 @@ export function splitMcpTool(name: string): { server: string; tool: string } | n
   return { server: name.slice(0, idx), tool: name.slice(idx + 2) };
 }
 
-export function ToolCallCard({ tool }: { tool: ToolCall }) {
+export function ToolCallCard({ tool, messageId }: { tool: ToolCall; messageId?: string }) {
   const [open, setOpen] = useState(false);
+  const states = useContext(ToolCardStatesContext);
   const { token } = useSession();
   const [viewerUri, setViewerUri] = useState<string | null>(null);
   const shell = useShell();
@@ -86,9 +100,14 @@ export function ToolCallCard({ tool }: { tool: ToolCall }) {
   const failed = tool.ok === false;
   const noticeText = toolNoticeText(tool.notice);
   const id = tool.callId;
-  // No result has come back: the call is waiting for approval or running.
-  // Every way a call ends — run, refused, expired, stopped — sends a result.
+  // No result has come back: the call is under the permission check, waiting
+  // for approval, running, or in a run that ended before it could. Every way
+  // a call ends — run, refused, expired, stopped — sends a result. Which of
+  // those it is comes from the thread (`liveToolStates`); null where nothing
+  // follows a run, and the card says only that no result has come.
   const pending = !tool.hasResult;
+  const state = toolCardState(Boolean(tool.hasResult), cardKey(messageId, tool.callId), states);
+  const waiting = state && state !== 'done' ? WAITING_COPY[state] : null;
   const tint = failed
     ? 'text-destructive bg-destructive/15'
     : mcp
@@ -147,6 +166,22 @@ export function ToolCallCard({ tool }: { tool: ToolCall }) {
               revealHidden(tool.summary)
             )}
           </Text>
+          {waiting && state ? (
+            <HStack space="xs" className="shrink-0 items-center">
+              {state === 'checking' || state === 'running' ? (
+                <Spinner size="small" className="text-muted-foreground" />
+              ) : state === 'awaiting' ? (
+                <Box className="h-2 w-2 rounded-full bg-warning" />
+              ) : null}
+              <Text
+                testID={id ? `chat.toolCall.${state}.${id}` : undefined}
+                size="xs"
+                className={state === 'awaiting' ? 'text-warning' : 'text-muted-foreground'}
+              >
+                {waiting.header}
+              </Text>
+            </HStack>
+          ) : null}
           {tool.duration && (
             <Text size="xs" className="text-muted-foreground">
               {tool.duration}
@@ -261,7 +296,7 @@ export function ToolCallCard({ tool }: { tool: ToolCall }) {
             </ScrollView>
           ) : pending ? (
             <Text testID={id ? `chat.toolCall.pending.${id}` : undefined} size="xs" className="p-3 text-muted-foreground">
-              No result yet
+              {waiting?.body ?? 'No result yet'}
             </Text>
           ) : (
             <ScrollView testID={id ? `chat.toolCall.result.${id}` : undefined} style={{ maxHeight: CARD_VALUE_MAX_HEIGHT }}>

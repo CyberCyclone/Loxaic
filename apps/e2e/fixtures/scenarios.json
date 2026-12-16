@@ -91,6 +91,30 @@
     "finalText": "[Mock] Wrote both files.\n"
   },
   {
+    "match": "write two notes in one go",
+    "steps": [
+      {
+        "calls": [
+          {
+            "tool": "fs_write",
+            "args": {
+              "path": "first-of-two.txt",
+              "content": "one\n"
+            }
+          },
+          {
+            "tool": "fs_write",
+            "args": {
+              "path": "second-of-two.txt",
+              "content": "two\n"
+            }
+          }
+        ]
+      }
+    ],
+    "finalText": "[Mock] Wrote both notes.\n"
+  },
+  {
     "match": "read the sub package",
     "steps": [
       {

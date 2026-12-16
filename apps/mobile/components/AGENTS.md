@@ -20,7 +20,7 @@ UI components, including the vendored gluestack primitives in `ui/`. These rules
 
 - Any modal that can grow past a handful of rows needs both `max-h-[85%]` on `ModalContent` and `scrollEnabled` on `<ModalBody>` — the vendored `ModalBody` hardcodes `scrollEnabled={false}` (a caller prop wins). Check both halves whenever you add a row.
 - A modal whose rows are a long, growing list (`ChangelogModal`) uses a virtualised list with `flexShrink: 1` in place of `ModalBody`, under the same `max-h-[85%]`; full screen on a phone, `h-full w-full` replaces the cap.
-- Never stack modals. Swap one for another as siblings rendered by the screen (`ModelModal` beside `RoutineModal` or the plan panel); on iOS open the second `SHEET_EXIT_MS` after the first starts closing. Never put a dialog over a sheet (`sheetGone`).
+- Never stack modals. Swap one for another as siblings rendered by the screen (`ModelModal` beside `RoutineModal` or the plan panel); on iOS open the second `SHEET_EXIT_MS` after the first starts closing. Never put a dialog over a sheet (wait for it with `useOverlayGone`).
 - Size an Actionsheet with an inner view from `useWindowDimensions()` and safe-area insets — a height class on `ActionsheetContent` is erased on native and `snapPoints` is read once at load. `McpToolsSheet` gives its list a height up front on native for the same reason.
 - gluestack overlays (`Actionsheet`, `Modal`, `Overlay`) mount above `AppShell`, where `useShell()` throws and blanks the app: wrap what renders inside one in `ShellBridge`, with `openSettings` wrapped in `closeThenOpen` (`lib/sheetExit.ts`) so the sheet goes first (`ReviewSheet` does both for every sheet built on it).
 - Settings is `SettingsPanel`, rendered once in `AppShell` through gluestack's `Overlay` (not a `Modal`), so a page's own dialogs open over it. Anything inside it gets the shell and the panel from `ShellBridge`/`SettingsPanelContext` re-provided inside the overlay: its portal mounts above AppShell.
@@ -35,6 +35,7 @@ UI components, including the vendored gluestack primitives in `ui/`. These rules
 - Lists inside a modal with a search field use `keyboardShouldPersistTaps="handled"`, or the first tap only closes the keyboard.
 - Long sheets with text fields near the bottom set `automaticallyAdjustKeyboardInsets`.
 - The permission bar dismisses the keyboard on mount, native only (on web it would steal focus from typing). Key it by the question (`approvalKey`) so it remounts for a new one.
+- A run's waits render inline above the composer (`RunStatusLine`, then `PermissionBar` or `LocationPrompt`) on chat, agent and routine screens alike, never as a sheet that opens by itself: a sheet has to wait for every other overlay and can stay unseen.
 
 ## Chat thread and composer
 

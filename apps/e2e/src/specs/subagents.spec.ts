@@ -23,7 +23,7 @@
 import { browser } from '@wdio/globals';
 import { apiToken, uniqueCreds, type Credentials } from '../helpers/auth.ts';
 import { shot } from '../helpers/screenshot.ts';
-import { byTestId, isVisible, platform, scrollTo, tap, waitForAbsent, waitForFreshText, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
+import { byTestId, isDisabled, isVisible, platform, scrollTo, tap, waitForAbsent, waitForFreshText, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
 import {
   APPROVAL_SUBAGENT_PROMPT,
   LONG_SUBAGENT_NAME,
@@ -494,7 +494,7 @@ describe('sub-agents', () => {
 
     await waitForFreshText('agent.permission.source', MOCK_SUBAGENT_NAME);
     await tap('agent.permission.allow');
-    // The bar goes once the answer is on the wire.
+    // The bar goes once the server says the answer landed.
     await waitForAbsent('agent.permission.bar');
     await waitForRunDone(creds, convId, 3 * 60_000);
     // The child's write ran — in the parent's own workspace.
@@ -502,6 +502,49 @@ describe('sub-agents', () => {
     expect(written.ok).toBe(true);
     await waitForFreshText(`subagent.card.${child.call_id}.status`, 'Finished');
     await shot('subagent-approval-allowed');
+  });
+
+  it('keeps a sub-agent’s answer that never landed, then offers the buttons again', async function () {
+    this.timeout(4 * 60_000);
+    const p = platform();
+    if (p !== 'web' && p !== 'electron') this.skip();
+
+    await goToSurface('agent');
+    await startNewAgentRun();
+    await tap('agent.mode.manual');
+    const convId = await sendInNewRun(creds, APPROVAL_SUBAGENT_PROMPT);
+    await waitForSubAgents(creds, convId, 1);
+    await waitForFreshText('agent.permission.source', MOCK_SUBAGENT_NAME);
+
+    // The next answer leaves the page and goes nowhere, as on a socket that
+    // only looks open (see run-status.spec.ts).
+    await browser.execute(() => {
+      const proto = WebSocket.prototype;
+      const original = Object.getOwnPropertyDescriptor(proto, 'send');
+      Object.defineProperty(proto, 'send', {
+        configurable: true,
+        writable: true,
+        value(this: WebSocket, data: string | ArrayBufferLike | Blob | ArrayBufferView) {
+          if (typeof data === 'string' && data.includes('"agent.approve"')) {
+            if (original) Object.defineProperty(proto, 'send', original);
+            return;
+          }
+          (original?.value as ((this: WebSocket, d: typeof data) => void) | undefined)?.call(this, data);
+        },
+      });
+    });
+    await tap('agent.permission.allow');
+    // Not gone: sent, held, and waiting for the server's word.
+    await waitForFreshText('agent.permission.answering', 'Sending your answer…', 5_000);
+    expect(await isDisabled('agent.permission.allow')).toBe(true);
+    await shot('subagent-approval-answering');
+
+    // No word comes: the question is asked again, buttons and all.
+    await waitForAbsent('agent.permission.answering', 20_000);
+    await waitForFreshText('agent.permission.source', MOCK_SUBAGENT_NAME);
+    await tap('agent.permission.allow');
+    await waitForAbsent('agent.permission.bar', 30_000);
+    await waitForRunDone(creds, convId, 3 * 60_000);
   });
 
   it('shows a routine’s sub-agent, and its approval, on the routine’s chat', async function () {
@@ -524,9 +567,9 @@ describe('sub-agents', () => {
 
     // This screen did not start the run: it learns of the sub-agent, and of
     // what it is waiting on, from the snapshot it gets on opening the chat.
-    await waitForVisible('chat.approval.panel', 30_000);
+    await waitForVisible('chat.approval.bar', 30_000);
     await waitForFreshText('chat.approval.source', MOCK_SUBAGENT_NAME);
-    await waitForTextIn('chat.approval.panel', 'fs_write');
+    await waitForTextIn('chat.approval.bar', 'fs_write');
     await shot('subagent-approval-routine');
     await tap('chat.approval.reject');
     // A control inside it, not the dialog: on Android a closed modal's root

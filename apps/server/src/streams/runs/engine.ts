@@ -22,6 +22,7 @@ import {
   TODO_STALE_REMINDER,
   parseTodoList,
   type ThinkingLevel,
+  type CheckEndOutcome,
   type PermissionCheckNote,
   type PermissionCheckScript,
   type ToolNotice,
@@ -2357,9 +2358,20 @@ async function runOneToolCall(
     // through it would stall every other conversation on the deployment for
     // exactly as long as the user takes to click. Re-taken at the front of the
     // queue afterwards, so approving does not cost the user their place.
-    const answer = await ctx.slot.yieldWhile(() =>
-      waitForApproval(ctx.streamId, call.id, ctx.signal, deadline?.ms ?? null, askedIn),
-    );
+    const answer = await ctx.slot.yieldWhile(async () => {
+      const answered = await waitForApproval(ctx.streamId, call.id, ctx.signal, deadline?.ms ?? null, askedIn);
+      // Said the moment a person answers, inside the yield: re-taking the slot
+      // can queue behind other runs, and a device that sent an answer must not
+      // wait that long to learn it landed (it keeps its request until told).
+      if (answered.outcome === "approved" || answered.outcome === "denied") {
+        producer.emit({
+          kind: "approval.resolved",
+          call_id: call.id,
+          answer: answered.outcome === "approved" ? "allowed" : "denied",
+        });
+      }
+      return answered;
+    });
     if (answer.outcome === "regate") {
       // Back on the slot, which the permission check runs under.
       gate = await permissionGate(ctx, resolved, args, call.id);
@@ -2867,9 +2879,23 @@ async function checkOrAsk(
 ): Promise<Gate> {
   const settings = getInferenceSettings();
   const override = settings.permissionCheckModel;
+  // Said from the first await: a check can take a minute, and without this
+  // the run looks idle to everyone watching, or its call looks to be running
+  // before anything has allowed it. Every exit below says how it ended.
+  ctx.producer.emit({ kind: "check.start", call_id: what.callId, tool: what.tool });
+  const ended = (outcome: CheckEndOutcome) => {
+    ctx.producer.emit({ kind: "check.end", call_id: what.callId, outcome });
+  };
   const calls = priorCalls(ctx.messages, what.callId);
-  const scripts = what.command ? await scriptsForCheck(ctx, what.command, calls) : [];
-  const requests = await requestsForCheck(ctx.workspaceConvId);
+  let scripts: ScriptFile[];
+  let requests: string;
+  try {
+    scripts = what.command ? await scriptsForCheck(ctx, what.command, calls) : [];
+    requests = await requestsForCheck(ctx.workspaceConvId);
+  } catch (err) {
+    ended("error");
+    throw err;
+  }
   const history = historyText(calls, scripts.map((s) => s.path));
   const request = {
     model: override ?? ctx.check.model,
@@ -2888,6 +2914,7 @@ async function checkOrAsk(
   };
   const shown = scripts.length > 0 ? { scripts: scriptsForWire(scripts) } : {};
   if (!override && (await isOnOthersDevice(request.model, ctx.userId))) {
+    ended("error");
     return {
       kind: "ask",
       rules,
@@ -2899,9 +2926,14 @@ async function checkOrAsk(
     outcome = await runPermissionCheck({ ...request, userId: ctx.userId, signal: ctx.signal, timeoutMs: settings.permissionCheckTimeoutMs });
   } catch {
     // Only a stop gets here: every other failure is an outcome.
+    ended("stopped");
     return { kind: "refused", output: STOPPED_BEFORE_RUN };
   }
-  if (outcome.result) {
+  // The check is over when it has answered, not once its usage is written:
+  // each exit says so first, then records it.
+  const result = outcome.result;
+  const recordUsage = async () => {
+    if (!result) return;
     // Real tokens, so recorded; never mistaken for the turn (`purpose`).
     await db
       .insert(usageRecords)
@@ -2912,23 +2944,29 @@ async function checkOrAsk(
           messageId: null,
           runId: ctx.streamId,
           model: request.model,
-          result: outcome.result,
+          result,
           purpose: "permission_check",
         }),
       )
       .catch((err: unknown) => {
         console.warn(`could not record a permission check's usage: ${(err as Error).message}`);
       });
-  }
+  };
   if (outcome.allow) {
+    ended("allow");
+    await recordUsage();
     return { kind: "run", permission: { by: "classifier", ...judgementFields(outcome) } };
   }
   const judgement = judgementFields(outcome);
   const refusals = ctx.check.refusals;
   if (outcome.outcome === "ask" && outcome.risk !== "high" && refusals.consecutive < CHECK_REFUSALS_BEFORE_ASKING) {
     refusals.consecutive++;
+    ended("refused");
+    await recordUsage();
     return { kind: "refused", output: checkRefusalText(judgement), permission: { by: "checked-refused", ...judgement } };
   }
+  ended(outcome.outcome);
+  await recordUsage();
   // The person decides this one, so the count starts again: the next doubt
   // goes back to the agent first, as the first one did.
   const sentBack = refusals.consecutive;
