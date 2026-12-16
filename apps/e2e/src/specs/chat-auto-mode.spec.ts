@@ -139,6 +139,8 @@ describe('a chat’s Manual and Auto', () => {
     if (p !== 'web' && p !== 'electron') this.skip();
     await goToSurface('chat');
     await startNewThread('chat');
+    // A new chat keeps the switch where the last one left it.
+    await tap('chat.mode.auto');
     await waitForSelected('chat.mode.auto');
     const before = new Set((await listConversations(creds)).map((c) => c.id));
     await sendMessage('hello there');
@@ -221,6 +223,8 @@ describe('a chat’s Manual and Auto', () => {
     // The owner's chat, in Auto.
     await goToSurface('chat');
     await startNewThread('chat');
+    // A new chat keeps the switch where the last one left it.
+    await tap('chat.mode.auto');
     await waitForSelected('chat.mode.auto');
     const before = new Set((await listConversations(creds)).map((c) => c.id));
     await sendMessage('hello there');
