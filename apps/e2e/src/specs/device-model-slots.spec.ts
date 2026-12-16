@@ -13,7 +13,7 @@
 import { apiToken, provisionAdmin, provisionUser, uniqueCreds } from '../helpers/auth.ts';
 import { shot } from '../helpers/screenshot.ts';
 import { startDeviceNode, type DeviceNode } from '../helpers/deviceNode.ts';
-import { tap, waitForAbsent, waitForTextIn } from '../helpers/selectors.ts';
+import { platform, tap, waitForAbsent, waitForTextIn } from '../helpers/selectors.ts';
 import { mockEcho, myDevices, sendMessage, sendOnSecondSocket, signIn, startNewThread, waitForRunDone } from '../helpers/app.ts';
 import { BASE_URL } from '../../scripts/standup.ts';
 
@@ -60,9 +60,13 @@ describe("a device's model with two slots (#371)", () => {
     duoRef = `${device.slug}::${DUO}`;
     soloRef = `${device.slug}::${SOLO}`;
     await signIn(member);
+    // A chat that is waiting or replying shows a live timer, and UiAutomator2
+    // otherwise waits for the screen to go idle before every lookup.
+    if (platform() === 'android') await browser.updateSettings({ waitForIdleTimeout: 0 });
   });
 
   after(async () => {
+    if (platform() === 'android') await browser.updateSettings({ waitForIdleTimeout: 10_000 });
     holder?.stop();
     holder?.close();
     await node?.stop();
