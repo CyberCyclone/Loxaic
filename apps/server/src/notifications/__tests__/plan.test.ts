@@ -11,7 +11,7 @@
  *   another recipient of the same event has them on.
  */
 import { describe, expect, it } from "vitest";
-import { DEFAULT_NOTIFICATION_PREFS, type NotificationPrefs } from "../copy.ts";
+import { DEFAULT_NOTIFICATION_PREFS, GENERIC_BODY, type NotificationPrefs } from "../copy.ts";
 import { planNotification, type PlanRecipient } from "../plan.ts";
 import type { NotificationDraft } from "../types.ts";
 
@@ -154,7 +154,65 @@ describe("planNotification", () => {
     const b = plan.targets.find((t) => t.userId === "b");
     expect(a?.payload.body).toContain("migrations ran clean");
     expect(b?.payload.body).not.toContain("migrations");
-    expect(b?.payload.body).toBe("Fix the flaky test");
+    // Previews off is generic-only: even the title stays home, because the
+    // payload goes to a third party and onto a lock screen.
+    expect(b?.payload.body).toBe(GENERIC_BODY);
+  });
+
+  it("names the people to raise the banner on, once each", () => {
+    // The notice is addressed rather than broadcast: a delivery that accepted any
+    // socket able to read the conversation would reach every admin.
+    const plan = planNotification(
+      draft(),
+      [
+        recipient({ userId: "a", devices: [device("d1", "p1"), device("d2", "p2")] }),
+        recipient({ userId: "b", devices: [device("d3", "p3")] }),
+      ],
+      undefined,
+      never,
+    );
+    expect(plan.announceTo).toEqual(["a", "b"]);
+  });
+
+  it("leaves the banner out for a person whose switches refuse it", () => {
+    const plan = planNotification(
+      draft(),
+      [
+        recipient({ userId: "a" }),
+        recipient({ userId: "b", prefs: { ...DEFAULT_NOTIFICATION_PREFS, notifyEnabled: false } }),
+      ],
+      undefined,
+      never,
+    );
+    expect(plan.announceTo).toEqual(["a"]);
+  });
+
+  it("leaves the banner out for a person already reading it, but not the others", () => {
+    const plan = planNotification(
+      draft(),
+      [
+        recipient({ userId: "a", anyDeviceFocused: true }),
+        recipient({ userId: "b" }),
+      ],
+      undefined,
+      never,
+    );
+    expect(plan.announceTo).toEqual(["b"]);
+    expect(plan.markActivity).toBe(true);
+  });
+
+  it("addresses nobody when everybody is reading, and marks nothing", () => {
+    const plan = planNotification(draft(), [recipient({ anyDeviceFocused: true })], undefined, never);
+    expect(plan.announceTo).toEqual([]);
+    expect(plan.markActivity).toBe(false);
+  });
+
+  it("announces a person with no registered device — the banner needs no token", () => {
+    // The whole point of separating the notice from `targets`.
+    const plan = planNotification(draft(), [recipient({ devices: [] })], undefined, never);
+    expect(plan.targets).toHaveLength(0);
+    expect(plan.announceTo).toEqual(["user-1"]);
+    expect(plan.markActivity).toBe(true);
   });
 
   it("says nothing at all for a repeat of the same pending question", () => {

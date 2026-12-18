@@ -13,8 +13,15 @@
  * A recipient with no push token registered is still returned: the in-app
  * banner and the unread dot are driven by the same list, and a person with no
  * device set up should still see the dot.
+ *
+ * A banned person is filtered out here, not merely refused at their own requests:
+ * they are still the owner of their conversations and still shared into other
+ * people's, so without this a suspended account keeps being woken, and keeps
+ * being told about, a server it can no longer use.
  */
 import { db, sql } from "@loxaic/db";
+import { user } from "@loxaic/db/schema";
+import { isBanned } from "../auth/ban.ts";
 
 /**
  * One row of the audience query.
@@ -74,7 +81,7 @@ export async function audienceFor(conversationId: string): Promise<NotificationA
      WHERE c.id = ${conversationId}::uuid
        AND c.deleted_at IS NULL
   `);
-  return (raw as unknown as RawAudienceRow[]).map((row) => ({
+  const audience: NotificationAudienceRow[] = (raw as unknown as RawAudienceRow[]).map((row) => ({
     userId: row.user_id,
     notifyEnabled: row.notify_enabled,
     notifyRunFinished: row.notify_run_finished,
@@ -82,6 +89,35 @@ export async function audienceFor(conversationId: string): Promise<NotificationA
     notifyRoutines: row.notify_routines,
     notifyPreviews: row.notify_previews,
   }));
+  return dropBanned(audience);
+}
+
+/**
+ * Remove the audience members whose ban is in force.
+ *
+ * Decided by `isBanned` — the predicate the middleware enforces on every request,
+ * expired bans included — rather than by a second one written in SQL, which is how
+ * a notification path and a request path come to disagree about who is suspended. A
+ * banned person still owns their conversations and is still shared into other
+ * people's, so without this a suspended account keeps being woken and keeps being
+ * told about a server it can no longer open.
+ *
+ * The two ban columns are read again through the query API rather than carried on
+ * the audience query above: the raw driver hands back a `timestamp without time
+ * zone` as a zone-less string ("2026-12-17 23:51:54.502"), which `new Date()`
+ * interprets in the **local** zone — against a UTC-written row on a Brisbane host
+ * that is a ten-hour error, and a ban that has not expired reads as one that has.
+ * The typed path parses the way the middleware's own read does, so the two agree.
+ */
+async function dropBanned(audience: readonly NotificationAudienceRow[]): Promise<NotificationAudienceRow[]> {
+  if (audience.length === 0) return [];
+  const ids = audience.map((r) => r.userId);
+  const rows = await db
+    .select({ userId: user.id, banned: user.banned, banExpires: user.banExpires })
+    .from(user)
+    .where(sql`${user.id} IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})`);
+  const bannedNow = new Set(rows.filter((r) => isBanned(r)).map((r) => r.userId));
+  return audience.filter((r) => !bannedNow.has(r.userId));
 }
 
 /** The stored row as the pure rule's input, or null when the person has no

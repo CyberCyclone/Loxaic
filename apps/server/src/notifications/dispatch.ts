@@ -33,6 +33,7 @@ import { planNotification, type PlanRecipient } from "./plan.ts";
 import { audienceFor, prefsOf } from "./recipients.ts";
 import { getNotificationSettings, type NotificationServerSettingsView } from "./serverSettings.ts";
 import { deleteTokenById, tokensForUser, type StoredToken } from "./tokens.ts";
+import { decryptStoredPrivateKey } from "./vapid.ts";
 import type { ChannelResult, NotificationDraft, NotificationPayload } from "./types.ts";
 
 /** Keys announced so far, so a re-offered approval says nothing twice. Bounded:
@@ -131,7 +132,7 @@ export async function notify(draft: NotificationDraft, dedupeKey?: string): Prom
     // default and most installs register no token at all, so a notice that rode a
     // successful push would reach nobody but the few with a transport set up — and
     // the in-app banner is the half of this feature that needs no credentials.
-    if (plan.markActivity) announceToPerson(draft, meta);
+    for (const recipientId of plan.announceTo) announceToPerson(recipientId, draft, meta);
     for (const target of plan.targets) await deliver(target);
   } catch (err) {
     console.error(
@@ -160,7 +161,33 @@ const realSenders: Senders = {
     const { sent, dead } = await sendExpo(payload, [token]);
     return dead.includes(token) || sent === 0 ? "dead" : "ok";
   },
-  webpush: (payload, token) => sendWebPush(payload, token),
+  async webpush(payload, token) {
+    // Read at send time, not booted once: an admin can generate or replace the
+    // keys while this process is up, and a snapshot taken at boot would pin
+    // every later send to a pair that may no longer be the stored one.
+    const settings = getNotificationSettings();
+    if (!settings.vapidPublicKey || !settings.vapidPrivateKeyEnc) {
+      return sendWebPush(payload, token);
+    }
+    let privateKey: string;
+    try {
+      // The derive behind this is cached per salt (`provider-secrets.ts`), as
+      // `apps/server/AGENTS.md` requires: an uncached scrypt on a path a
+      // notification takes would block the event loop.
+      privateKey = decryptStoredPrivateKey(settings.vapidPrivateKeyEnc);
+    } catch (err) {
+      // The encryption key changed under a stored private half (a restore onto
+      // another BETTER_AUTH_SECRET). Unfixable from here — say so once per send
+      // rather than failing silently forever.
+      console.error("[notifications] could not decrypt the stored VAPID private key — regenerate them:", err instanceof Error ? err.message : err);
+      return "skipped";
+    }
+    return sendWebPush(payload, token, undefined, {
+      subject: settings.vapidSubject,
+      publicKey: settings.vapidPublicKey,
+      privateKey,
+    });
+  },
 };
 
 let senders: Senders = realSenders;
@@ -195,16 +222,18 @@ async function deliver(
 /**
  * Tell this person's connected devices over their sockets.
  *
- * Independent of any transport, and once per person rather than once per device:
- * the devices a socket reaches are this person's own, and each client dedupes on
- * `notification_id`.
+ * Addressed to **one** person. Independent of any transport, and once per person
+ * rather than once per device: the devices a socket reaches are this person's own,
+ * and each client dedupes on `notification_id`. `watchers.ts` keys its channel on
+ * the recipient for the reason `notify` filters here — an admin resolves to a
+ * viewer of every conversation and is not a recipient of any of them.
  *
  * The body carries **no** preview. The socket is this server's own, so it could
  * carry one — but a banner that said more than a push did would make the two look
  * like different events, and previews are a per-person choice the socket is not
  * told about. The title says which conversation; the thread has the rest.
  */
-function announceToPerson(draft: NotificationDraft, meta: ConversationMeta): void {
+function announceToPerson(userId: string, draft: NotificationDraft, meta: ConversationMeta): void {
   const event: NotificationNotice = {
     type: "notification.item",
     notification_id: randomUUID(),
@@ -214,7 +243,7 @@ function announceToPerson(draft: NotificationDraft, meta: ConversationMeta): voi
     body: "",
     surface: surfaceOf(meta.kind) ?? "chat",
   };
-  announceNotification(event);
+  announceNotification(userId, event);
 }
 
 /**

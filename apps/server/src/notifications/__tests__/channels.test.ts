@@ -28,6 +28,14 @@ function payload(overrides: Partial<NotificationPayload> = {}): NotificationPayl
   };
 }
 
+/** A VAPID identity to sign with. A web push request without one is refused by
+ * every push service, so these tests pass keys the way `dispatch.ts` does. */
+const VAPID = {
+  subject: "mailto:admin@example.test",
+  publicKey: "BPub-key",
+  privateKey: "priv-key",
+};
+
 describe("isExpoToken", () => {
   it("accepts the shape Expo issues", () => {
     expect(isExpoToken(TOKEN)).toBe(true);
@@ -143,31 +151,31 @@ describe("sendWebPush", () => {
     const result = await sendWebPush(payload(), sub, (s) => {
       seen = s;
       return Promise.resolve();
-    });
+    }, VAPID);
     expect(result).toBe("ok");
     expect(seen).toMatchObject({ endpoint: "https://push.example/abc" });
   });
 
   it("refuses a subscription with no keys — it cannot be encrypted to", async () => {
-    const result = await sendWebPush(payload(), JSON.stringify({ endpoint: "https://push.example/abc" }));
+    const result = await sendWebPush(payload(), JSON.stringify({ endpoint: "https://push.example/abc" }), undefined, VAPID);
     expect(result).toBe("dead");
   });
 
   it("refuses a subscription that is not JSON", async () => {
-    expect(await sendWebPush(payload(), "not json")).toBe("dead");
+    expect(await sendWebPush(payload(), "not json", undefined, VAPID)).toBe("dead");
   });
 
   it("calls a 410 gone, and deletes the row", async () => {
     const result = await sendWebPush(payload(), sub, () => {
       throw Object.assign(new Error("gone"), { statusCode: 410 });
-    });
+    }, VAPID);
     expect(result).toBe("dead");
   });
 
   it("calls a 410 and a 404 alike", async () => {
     const result = await sendWebPush(payload(), sub, () => {
       throw Object.assign(new Error("gone"), { statusCode: 404 });
-    });
+    }, VAPID);
     expect(result).toBe("dead");
   });
 
@@ -175,14 +183,14 @@ describe("sendWebPush", () => {
     // A 429 says nothing about the subscription; the row must stay.
     const result = await sendWebPush(payload(), sub, () => {
       throw Object.assign(new Error("slow down"), { statusCode: 429 });
-    });
+    }, VAPID);
     expect(result).toBe("skipped");
   });
 
   it("does not unregister a browser over a network failure", async () => {
     const result = await sendWebPush(payload(), sub, () => {
       throw new Error("ECONNRESET");
-    });
+    }, VAPID);
     expect(result).toBe("skipped");
   });
 
@@ -191,9 +199,55 @@ describe("sendWebPush", () => {
     await sendWebPush(payload(), sub, (_s, b) => {
       body = b;
       return Promise.resolve();
-    });
+    }, VAPID);
     const sent = JSON.parse(body) as { data: { conversationId: string } };
     expect(sent.data).toMatchObject({ conversationId: CONV });
+  });
+
+  it("signs every request with the server's VAPID identity", async () => {
+    // The bug this pins: nothing ever passed vapidDetails, so every browser's
+    // push service rejected the send 401/403, and the failure was filed under
+    // "skipped" — web push looked configured and never delivered, forever.
+    let seenOptions: Record<string, unknown> | undefined;
+    const result = await sendWebPush(payload(), sub, (_s, _b, options) => {
+      seenOptions = options;
+      return Promise.resolve();
+    }, VAPID);
+    expect(result).toBe("ok");
+    expect(seenOptions).toMatchObject({
+      vapidDetails: { subject: "mailto:admin@example.test", publicKey: "BPub-key", privateKey: "priv-key" },
+    });
+  });
+
+  it("refuses to send unsigned rather than failing silently at the push service", async () => {
+    // No sender is ever called: the answer is local. The row stays — the
+    // subscription is fine, the server is not.
+    let called = false;
+    const result = await sendWebPush(payload(), sub, () => {
+      called = true;
+      return Promise.resolve();
+    });
+    expect(result).toBe("skipped");
+    expect(called).toBe(false);
+  });
+
+  it("refuses keys with an empty private half", async () => {
+    let called = false;
+    const result = await sendWebPush(payload(), sub, () => {
+      called = true;
+      return Promise.resolve();
+    }, { subject: "mailto:a@b.c", publicKey: "pub", privateKey: "" });
+    expect(result).toBe("skipped");
+    expect(called).toBe(false);
+  });
+
+  it("keeps the browser over a 401: that refuses the sender, not the subscription", async () => {
+    // Deleting the row here would unregister every browser the moment an
+    // operator's VAPID subject went bad.
+    const result = await sendWebPush(payload(), sub, () => {
+      throw Object.assign(new Error("unauthorized"), { statusCode: 401 });
+    }, VAPID);
+    expect(result).toBe("skipped");
   });
 
   it("tags by thread and trigger, so two questions do not stack as two banners", async () => {
@@ -201,7 +255,7 @@ describe("sendWebPush", () => {
     await sendWebPush(payload(), sub, (_s, b) => {
       body = b;
       return Promise.resolve();
-    });
+    }, VAPID);
     const sent = JSON.parse(body) as { tag: string };
     expect(sent.tag).toBe(`loxaic:${CONV}:needs_you`);
   });

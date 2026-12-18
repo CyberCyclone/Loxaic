@@ -6,12 +6,13 @@
  * and it carries nothing a session can be forged from — so it is stored in the
  * clear, unlike a provider key (`inference/provider-secrets.ts`) or a GitHub
  * token (`github/connection.ts`). What it *does* mean is that whoever holds the
- * row's user gets that install's notifications, which is why a token coming
- * back from a different account reassigns rather than duplicates.
+ * row's user receives that install's notifications, which is why a token never
+ * moves to an account that did not register it (`notifications/tokens.ts`) and
+ * why the endpoint it points at is checked before it is stored at all.
  */
 import type { FastifyInstance } from "fastify";
 import { and, db, eq } from "@loxaic/db";
-import { notificationTokens, serverSettings } from "@loxaic/db/schema";
+import { notificationTokens } from "@loxaic/db/schema";
 import { authenticate, requireAdmin } from "../auth/middleware";
 import { hasRole } from "../streams/authz.ts";
 import {
@@ -20,15 +21,17 @@ import {
   deleteDeviceTokens,
   normalizeDeviceId,
   normalizeToken,
+  TokenOwnedByOtherError,
   saveToken,
+  subscriptionRefusal,
 } from "../notifications/tokens.ts";
 import { generateStoredVapidKeys } from "../notifications/vapid.ts";
 import { markAllRead, unreadCounts } from "../notifications/unread.ts";
 import { markRead } from "../notifications/dispatch.ts";
 import {
-  NOTIFICATIONS_KEY,
   NotificationSettingsError,
   getNotificationSettings,
+  storeVapidKeys,
   updateNotificationSettings,
 } from "../notifications/serverSettings.ts";
 
@@ -49,13 +52,27 @@ export function notificationRoutes(app: FastifyInstance) {
     if (!deviceId) {
       return reply.code(400).send({ error: `device_id is required (up to ${String(MAX_DEVICE_ID_CHARS)} characters)` });
     }
+    // A refusal says which: a shape problem, or a server that will not dial
+    // that host. Both are 400, but they are different things for a person to fix.
+    const refusal = kind === "webpush" ? subscriptionRefusal(body?.token) : null;
+    if (refusal) return reply.code(400).send({ error: refusal });
     const token = normalizeToken(kind, body?.token);
     if (!token) {
       return reply.code(400).send({
         error: kind === "webpush" ? "token must be a Web Push subscription with an endpoint" : "token is required",
       });
     }
-    await saveToken({ userId, kind, token, deviceId });
+    try {
+      await saveToken({ userId, kind, token, deviceId });
+    } catch (err) {
+      // The address belongs to another account. 409, and phrased so a client can
+      // act: signing out unregisters, and the next account can then register. A
+      // 500 here would read as a server fault and the app would retry forever.
+      if (err instanceof TokenOwnedByOtherError) {
+        return reply.code(409).send({ error: err.message, code: "TOKEN_OWNED_BY_OTHER" });
+      }
+      throw err;
+    }
     // Telling the client is how a device learns the server can actually send:
     // both channels are off by default, and a person who turned on their switch
     // needs to know whether a notification will arrive.
@@ -77,7 +94,9 @@ export function notificationRoutes(app: FastifyInstance) {
       await deleteDeviceTokens(userId, deviceId);
       return { ok: true };
     }
-    const token = normalizeToken(kind, body?.token);
+    // `false`: removal is checked against no endpoint policy, so a subscription
+    // that predates one (or predates its tightening) can still be deleted.
+    const token = normalizeToken(kind, body?.token, false);
     if (!token) return reply.code(400).send({ error: "token or device_id is required" });
     // Scoped to this user: a token that now belongs to somebody else is theirs,
     // and deleting it because a stranger asked would be a denial of service.
@@ -174,28 +193,27 @@ export function notificationRoutes(app: FastifyInstance) {
 
   /** Generate the VAPID keys web push signs with.
    *
-   * Separate from the patch, and idempotent: regenerating would invalidate
-   * every subscription browsers already hold, so a deployment that already has
-   * keys must say so explicitly rather than have them replaced by a click. */
+   * Separate from the patch, and idempotent: regenerating invalidates every
+   * subscription browsers already hold, so a deployment that already has keys
+   * must say so explicitly rather than have them replaced by a click. The guard
+   * runs whatever the body is — a POST with no body at all is the easiest way to
+   * lose a working pair.
+   */
   app.post("/v1/admin/settings/notifications/vapid", async (request, reply) => {
     await requireAdmin(request, reply);
     const settings = getNotificationSettings();
-    if (settings.vapidPublicKey && request.body !== null && typeof request.body === "object") {
-      const body = request.body as { regenerate?: unknown };
+    if (settings.vapidPublicKey) {
+      const body = (request.body ?? {}) as { regenerate?: unknown };
       if (body.regenerate !== true) {
         return reply.code(409).send({ error: "This server already has Web Push keys — pass regenerate to replace them" });
       }
     }
     const keys = generateStoredVapidKeys();
-    const current = getNotificationSettings();
-    const value = { ...current, vapidPublicKey: keys.publicKey, vapidPrivateKeyEnc: keys.privateKeyEnc };
-    await db
-      .insert(serverSettings)
-      .values({ key: NOTIFICATIONS_KEY, value: value })
-      .onConflictDoUpdate({
-        target: serverSettings.key,
-        set: { value: value, updatedAt: new Date() },
-      });
+    // Through the settings module, which writes the row and refreshes the
+    // in-memory cache from it. A direct write here left the cache stale, so
+    // /webpush/key answered null until restart and the next PATCH overwrote
+    // these keys with the stale copy.
+    await storeVapidKeys(keys);
     return { publicKey: keys.publicKey };
   });
 }

@@ -13,7 +13,7 @@
  * service) carrying a notification about a person's work; a fresh install must
  * not do that before an operator has chosen to.
  */
-import { db, eq } from "@loxaic/db";
+import { db, eq, sql } from "@loxaic/db";
 import { serverSettings } from "@loxaic/db/schema";
 
 export const NOTIFICATIONS_KEY = "notifications";
@@ -95,7 +95,10 @@ export function getNotificationSettings(): NotificationServerSettingsView {
   const expoEnv = envBool("EXPO_PUSH_ENABLED");
   const webEnv = envBool("WEB_PUSH_ENABLED");
   const ntfyEnv = envBool("NTFY_ENABLED");
-  const subject = process.env.VAPID_SUBJECT;
+  // An empty value means unset, as `envBool` above treats it: `VAPID_SUBJECT=` in
+  // an operator's env file must not shadow a subject saved from the admin UI.
+  // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- an empty value must fall through to the stored subject; ?? would keep "" and blank it.
+  const subject = process.env.VAPID_SUBJECT || undefined;
   return {
     expoPush: expoEnv ?? (loadFailed ? false : (stored.expoPush ?? DEFAULTS.expoPush)),
     webPush: webEnv ?? (loadFailed ? false : (stored.webPush ?? DEFAULTS.webPush)),
@@ -107,6 +110,31 @@ export function getNotificationSettings(): NotificationServerSettingsView {
   };
 }
 
+/** The stored row as it would read with a patch applied, before env: what a
+ * validation must judge. `getNotificationSettings` is the *effective* view, and
+ * merging a patch onto that would persist env-derived values as if an admin had
+ * chosen them (`apps/server/AGENTS.md`: patch the row, never the cache). */
+function storedWith(patch: Partial<NotificationServerSettings>): NotificationServerSettings {
+  return { ...DEFAULTS, ...(loadFailed ? {} : persisted), ...patch };
+}
+
+/** A web push that could actually be sent: on, with a subject the push services
+ * accept and a key pair to sign with. Checked against the merged result, so a
+ * request that turns web push on and supplies its own subject in the same call
+ * passes, and one that turns it on with no keys fails here rather than on every
+ * send. */
+function webPushIsUsable(s: NotificationServerSettings): true | string {
+  const subject = s.vapidSubject.trim();
+  if (!subject) return "Web push needs a VAPID subject first";
+  if (!subject.startsWith("mailto:") && !subject.startsWith("https:")) {
+    return "The VAPID subject must be a mailto: address or an https: URL";
+  }
+  if (!s.vapidPublicKey || !s.vapidPrivateKeyEnc) {
+    return "Web push needs VAPID keys — generate them before switching it on";
+  }
+  return true;
+}
+
 export class NotificationSettingsError extends Error {
   constructor(message: string) {
     super(message);
@@ -115,11 +143,18 @@ export class NotificationSettingsError extends Error {
 }
 
 /** Validates and persists a change. Partial, like every other settings patch.
- * Web push refuses to be turned on without a subject: a browser's push service
- * rejects a subscription request signed without one, and the failure would
- * otherwise appear as a silent no-op on every device. */
+ * Web push refuses to be turned on without a subject *and* keys: a browser's
+ * push service rejects a subscription request signed without them, and the
+ * failure would otherwise appear as a silent no-op on every device. */
 export async function updateNotificationSettings(input: unknown): Promise<NotificationServerSettingsView> {
   if (typeof input !== "object" || input === null) throw new NotificationSettingsError("body must be an object");
+  // A failed boot read means `persisted` is empty and says nothing about the
+  // row. Merging onto it now would put empty VAPID keys over real ones, losing
+  // the private half and invalidating every browser subscription — the one
+  // write that must not happen until the read works again. (The merge below is
+  // done in the database, so the row itself is safe either way; refusing is
+  // about not *saving* a change an admin cannot see the effect of.)
+  if (loadFailed) throw new NotificationSettingsError("Notification settings could not be read; nothing was saved");
   const raw = input as Record<string, unknown>;
   const env = getNotificationSettings().envOverrides;
   const patch: Partial<NotificationServerSettings> = {};
@@ -127,25 +162,67 @@ export async function updateNotificationSettings(input: unknown): Promise<Notifi
   if (typeof raw.expoPush === "boolean" && !env.expoPush) patch.expoPush = raw.expoPush;
   if (typeof raw.ntfy === "boolean" && !env.ntfy) patch.ntfy = raw.ntfy;
   if (typeof raw.webPush === "boolean" && !env.webPush) patch.webPush = raw.webPush;
-  if (raw.webPush === true && !getNotificationSettings().vapidSubject) {
-    throw new NotificationSettingsError("Web push needs a VAPID subject first");
-  }
   if (typeof raw.vapidSubject === "string" && raw.vapidSubject.trim()) {
     patch.vapidSubject = raw.vapidSubject.trim();
   }
 
-  const merged = { ...getNotificationSettings(), ...patch };
-  await db
+  // Validated against the row this patch would produce, not against the row
+  // before it: `{ webPush: true, vapidSubject: "mailto:…" }` is a complete
+  // request, and `{ webPush: true }` with no keys anywhere is not.
+  const mergedStored = storedWith(patch);
+  if (mergedStored.webPush) {
+    const verdict = webPushIsUsable(mergedStored);
+    if (verdict !== true) throw new NotificationSettingsError(verdict);
+  }
+
+  // Only the patched fields go to the database (`|| excluded.value`, as
+  // `settings.ts` does it), and the cache is set from the row that came back:
+  // never merge onto the cache and write that, which is how an env-pinned value
+  // gets stored as if an admin chose it.
+  const [row] = await db
     .insert(serverSettings)
-    .values({ key: NOTIFICATIONS_KEY, value: merged })
-    .onConflictDoUpdate({ target: serverSettings.key, set: { value: merged, updatedAt: new Date() } });
-  persisted = coerce(merged);
+    .values({ key: NOTIFICATIONS_KEY, value: patch, updatedAt: new Date() })
+    .onConflictDoUpdate({
+      target: serverSettings.key,
+      set: { value: sql`${serverSettings.value} || excluded.value`, updatedAt: new Date() },
+    })
+    .returning({ value: serverSettings.value });
+  persisted = coerce(row.value);
   loadFailed = false;
   return getNotificationSettings();
+}
+
+/**
+ * Record freshly generated VAPID keys.
+ *
+ * The cache is refreshed from the row that came back, in the same statement: a
+ * write that left `persisted` stale made `/webpush/key` answer null until a
+ * restart, and let the next settings PATCH write the stale cache over the new
+ * keys.
+ */
+export async function storeVapidKeys(keys: { publicKey: string; privateKeyEnc: string }): Promise<void> {
+  const patch = { vapidPublicKey: keys.publicKey, vapidPrivateKeyEnc: keys.privateKeyEnc };
+  const [row] = await db
+    .insert(serverSettings)
+    .values({ key: NOTIFICATIONS_KEY, value: patch, updatedAt: new Date() })
+    .onConflictDoUpdate({
+      target: serverSettings.key,
+      set: { value: sql`${serverSettings.value} || excluded.value`, updatedAt: new Date() },
+    })
+    .returning({ value: serverSettings.value });
+  persisted = coerce(row.value);
+  loadFailed = false;
 }
 
 /** For tests. */
 export function __resetNotificationSettingsForTest(): void {
   persisted = {};
   loadFailed = false;
+}
+
+/** For tests: the state a boot read leaves when it fails — an empty cache that
+ * must not be writable over. */
+export function __failNotificationLoadForTest(): void {
+  persisted = {};
+  loadFailed = true;
 }

@@ -1,14 +1,16 @@
 /**
  * Registered push tokens, one row per install.
  *
- * Registration is an **upsert on (kind, token)**, not an insert: a push service
- * hands one token to one install, and the same value coming back from a
- * different account means the phone changed hands, so the row is reassigned
- * rather than duplicated. The unique index is what makes that safe under two
+ * Registration is an **upsert on (kind, token) scoped to the owner**: a push
+ * service hands one token to one install, so the same value arriving twice is the
+ * same device checking in, not a new one. It is never moved to a different
+ * account (`saveToken`), because a token is where that person's notifications
+ * are delivered. The unique index is what makes the refresh safe under two
  * simultaneous sign-ins.
  */
 import { db, and, asc, eq } from "@loxaic/db";
 import { notificationTokens } from "@loxaic/db/schema";
+import { endpointRefusal } from "./channels/pushEndpoint.ts";
 
 export type TokenKind = "expo" | "webpush";
 
@@ -25,7 +27,16 @@ export function normalizeDeviceId(value: unknown): string | null {
   return trimmed;
 }
 
-export function normalizeToken(kind: TokenKind, value: unknown): string | null {
+/**
+ * Read a token off a request body.
+ *
+ * `checkEndpoint` is true when this is a **registration** and false when it is a
+ * **removal**. The endpoint policy applies only to the first: a subscription
+ * stored before the policy existed, or while the operator had it relaxed, must
+ * still be removable, or the row is stuck in the table and retried forever with
+ * the one request the user makes to get rid of it.
+ */
+export function normalizeToken(kind: TokenKind, value: unknown, checkEndpoint = true): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > MAX_TOKEN_CHARS) return null;
@@ -35,6 +46,11 @@ export function normalizeToken(kind: TokenKind, value: unknown): string | null {
     try {
       const parsed = (JSON.parse(trimmed) as { endpoint?: unknown } | null) ?? null;
       if (typeof parsed?.endpoint !== "string" || !parsed.endpoint) return null;
+      // And, on registration, an endpoint this server will dial: the sender
+      // POSTs to it on every notification and the value is supplied by whoever
+      // is signed in, so without this a user can point the server at their own
+      // loopback services (`channels/pushEndpoint.ts`).
+      if (checkEndpoint && endpointRefusal(parsed.endpoint) !== null) return null;
     } catch {
       return null;
     }
@@ -42,14 +58,62 @@ export function normalizeToken(kind: TokenKind, value: unknown): string | null {
   return trimmed;
 }
 
-/** Record a device's token, reassigning it if it belongs to somebody else. */
+/**
+ * The reason a web push subscription is refused, or null when it is fine.
+ *
+ * Separate from `normalizeToken`, which can only answer yes/no: a registration
+ * that fails because the endpoint is somebody's internal host should say so, and
+ * not look like a malformed token.
+ */
+export function subscriptionRefusal(value: unknown): string | null {
+  if (typeof value !== "string") return "the subscription is not a string";
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value.trim());
+  } catch {
+    return "token must be a Web Push subscription with an endpoint";
+  }
+  const endpoint = (parsed as { endpoint?: unknown } | null)?.endpoint;
+  if (typeof endpoint !== "string" || !endpoint) return "token must be a Web Push subscription with an endpoint";
+  return endpointRefusal(endpoint);
+}
+
+/** Thrown when a token is already registered to a different account. */
+export class TokenOwnedByOtherError extends Error {
+  constructor() {
+    super("this push token is already registered to another account");
+    this.name = "TokenOwnedByOtherError";
+  }
+}
+
+/**
+ * Record a device's token. Refuses to move a token between accounts.
+ *
+ * A push token is an address, but it is an address that *delivers that person's
+ * notifications*. Reassigning it on sight means anyone who learns somebody's Expo
+ * token (a log, a backup, a screenshot of a debug screen) can register it on
+ * their own account and then receive that person's notifications on their own
+ * device — or, more quietly, keep it registered to themselves so the real owner's
+ * phone never wakes again.
+ *
+ * So the conflict update is scoped to the row's own owner: a registration from
+ * the owner refreshes it, and one from anybody else inserts nothing and throws.
+ *
+ * The cases that used to rely on reassignment still work:
+ * - **switching accounts on one phone**: the app unregisters on sign-out, so the
+ *   row is gone before the next account registers the same token;
+ * - **a re-sold or wiped phone**: the old token is dead, and Expo answers
+ *   `DeviceNotRegistered` on the next attempt, which prunes it — after that the
+ *   new owner's registration succeeds. Until then they get this error, which is
+ *   the correct answer to "this address is somebody else's mailbox".
+ */
 export async function saveToken(input: {
   userId: string;
   kind: TokenKind;
   token: string;
   deviceId: string;
 }): Promise<void> {
-  await db
+  const rows = await db
     .insert(notificationTokens)
     .values({
       userId: input.userId,
@@ -59,8 +123,15 @@ export async function saveToken(input: {
     })
     .onConflictDoUpdate({
       target: [notificationTokens.kind, notificationTokens.token],
-      set: { userId: input.userId, deviceId: input.deviceId, lastSeenAt: new Date() },
-    });
+      set: { deviceId: input.deviceId, lastSeenAt: new Date() },
+      // The update's `WHERE` is evaluated against the existing row: it is what
+      // makes this "refresh mine, refuse anybody else's" in one statement, with
+      // no read-then-write window to race. `setWhere`, not the deprecated `where`.
+      setWhere: eq(notificationTokens.userId, input.userId),
+    })
+    .returning({ id: notificationTokens.id });
+  if (rows.length > 0) return;
+  throw new TokenOwnedByOtherError();
 }
 
 /** Drop a token. Idempotent — a device that signed out twice is fine. */
@@ -74,6 +145,22 @@ export async function deleteDeviceTokens(userId: string, deviceId: string): Prom
   await db
     .delete(notificationTokens)
     .where(and(eq(notificationTokens.userId, userId), eq(notificationTokens.deviceId, deviceId)));
+}
+
+/**
+ * Drop every token a person has, from any install: on a password change, which
+ * revokes every other session (`routes/auth.ts`) — a device whose session a
+ * revocation ends must stop being woken too, or it keeps receiving that
+ * person's notification bodies long after the account was secured.
+ *
+ * A device still signed in re-registers on its own: `usePushSetup` keys its
+ * registration on the session token, which a change replaces, and neither
+ * `registerForPush` nor `registerForWebPush` holds a local "already registered"
+ * flag that would skip the call. So this cannot silently cost push to the person
+ * who just changed their password.
+ */
+export async function deleteUserTokens(userId: string): Promise<void> {
+  await db.delete(notificationTokens).where(eq(notificationTokens.userId, userId));
 }
 
 export interface StoredToken {

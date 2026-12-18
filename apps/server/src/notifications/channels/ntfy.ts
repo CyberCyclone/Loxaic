@@ -11,7 +11,7 @@
  * stores nothing, but the payload is not encrypted to the reader the way Web
  * Push is, so a preview never goes here.
  */
-import type { Channel, NotificationPayload } from "../types.ts";
+import type { NotificationPayload } from "../types.ts";
 
 export const DEFAULT_NTFY_URL = "http://localhost:4003";
 export const NTFY_TIMEOUT_MS = 5_000;
@@ -51,10 +51,3 @@ async function defaultSender(url: string, body: string): Promise<{ ok: boolean }
   const res = await fetch(url, { method: "POST", body, signal: AbortSignal.timeout(NTFY_TIMEOUT_MS) });
   return { ok: res.ok };
 }
-
-export const ntfyChannel: Channel = {
-  name: "ntfy",
-  async send(payload, target) {
-    return (await sendNtfy(String(target), payload)) ? "ok" : "dead";
-  },
-};

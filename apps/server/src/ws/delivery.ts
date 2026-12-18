@@ -549,12 +549,16 @@ export function createDelivery(
    * Passes a notification on to this socket.
    *
    * Not filtered by what the socket watches: a notification is about a thread
-   * nobody has open, which is the whole reason it exists. Authorized per event
-   * like every other announcement, so a share revoked since hears nothing.
+   * nobody has open, which is the whole reason it exists. The channel is keyed
+   * on this socket's user, so a notice addressed to another person never
+   * arrives here at all — an admin's socket, whose `assertConversationAccess`
+   * would pass for every thread, gets nothing an admin is not a recipient of.
+   * Authorization is still re-checked per event like every other announcement,
+   * so a share revoked between the plan and this delivery hears nothing.
    */
   function ensureNotificationTap(): void {
     if (unwatchNotifications) return;
-    unwatchNotifications = watchNotifications((event) => {
+    unwatchNotifications = watchNotifications(userId, (event) => {
       if (event.conversation_id.length === 0) return;
       assertConversationAccess(userId, event.conversation_id)
         .then(() => {

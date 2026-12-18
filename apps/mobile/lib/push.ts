@@ -2,7 +2,8 @@ import { Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
 import { registerPushToken, unregisterPushToken, type NotificationTokenKind } from '@loxaic/api-client';
-import { ANDROID_CHANNELS, PUSH_PERMISSION_COPY, canOpenDeviceSettings, deviceStorageKey, shouldAskForPermission, type PushState } from './pushCore';
+import { ANDROID_CHANNELS, PUSH_PERMISSION_COPY, canOpenDeviceSettings, shouldAskForPermission, type PushState } from './pushCore';
+import { deviceIdentifier } from './deviceId';
 import { getItem, setItem } from './storage';
 import { parsePushPayload, recordTap } from './pushPayload';
 
@@ -61,23 +62,6 @@ function setState(next: PushRegistration): void {
 /** Whether this binary can do native push at all. */
 export function pushSupported(): boolean {
   return Platform.OS === 'ios' || Platform.OS === 'android';
-}
-
-/**
- * This install's id, chosen once and kept.
- *
- * Keyed by the server it registers with, so one install can belong to two hosts
- * without their tokens overwriting each other.
- */
-export function deviceIdentifier(serverKey: string | null): string | null {
-  const key = deviceStorageKey(serverKey);
-  const existing = getItem(key);
-  if (existing) return existing;
-  // Not `uuid`: a random, unguessable id that needs no dependency and says
-  // nothing about the device beyond being unique to this install.
-  const generated = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-  setItem(key, generated);
-  return generated;
 }
 
 /** Create the two Android channels, so a question can interrupt and a finished

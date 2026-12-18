@@ -14,10 +14,11 @@ import { v4 as uuid } from "uuid";
 import { db, eq, sql } from "@loxaic/db";
 import { conversationReads, conversations, notificationTokens, user, userPrefs } from "@loxaic/db/schema";
 import { __resetAnnouncedForTest, __setSendersForTest, notify, notifyNtfy } from "../dispatch.ts";
+import { GENERIC_BODY } from "../copy.ts";
 import { clearPersonFocus, setDeviceFocus } from "../focus.ts";
 import { saveToken } from "../tokens.ts";
 import { unreadMarks } from "../unread.ts";
-import { __resetNotificationSettingsForTest, getNotificationSettings, updateNotificationSettings } from "../serverSettings.ts";
+import { __resetNotificationSettingsForTest, getNotificationSettings } from "../serverSettings.ts";
 import type { NotificationDraft, NotificationPayload } from "../types.ts";
 import { watchNotifications } from "../../streams/watchers.ts";
 
@@ -31,23 +32,46 @@ let sent: { kind: string; token: string; payload: NotificationPayload }[];
 /** How a send answers, per call. */
 let verdicts: ("ok" | "dead")[] = [];
 
+const ENV_NAMES = ["EXPO_PUSH_ENABLED", "WEB_PUSH_ENABLED", "NTFY_ENABLED", "VAPID_SUBJECT"] as const;
+const savedEnv: Record<string, string | undefined> = {};
+
+/** Pin an env var for a case. `process.env` is shared across files in one
+ * process, and `serverSettings` reads these at call time, so a case that relies
+ * on one unset has to unset it itself (`apps/server/AGENTS.md`). */
+/** An empty value reads as unset for all four names (the three channel flags and
+ * the VAPID subject), so unpinning never needs a dynamic `delete`. */
+function pinEnv(name: (typeof ENV_NAMES)[number], value: string | undefined): void {
+  process.env[name] = value ?? "";
+}
+
 beforeAll(async () => {
+  for (const name of ENV_NAMES) savedEnv[name] = process.env[name];
   await db.insert(user).values([
     { id: owner, name: "Owner", email: `${owner}@example.test`, emailVerified: true, createdAt: new Date(), updatedAt: new Date() },
     { id: stranger, name: "Stranger", email: `${stranger}@example.test`, emailVerified: true, createdAt: new Date(), updatedAt: new Date() },
   ]);
 });
 
-beforeEach(async () => {
+beforeEach(() => {
+  for (const name of ENV_NAMES) pinEnv(name, undefined);
   sent = [];
   verdicts = [];
   __resetAnnouncedForTest();
   __resetNotificationSettingsForTest();
   // Both channels on: the operator's decision is what a transport is, not whether
-  // this person is told — that is `user_prefs`. Web push refuses without a
-  // subject, which is the guard working: set one first.
-  await updateNotificationSettings({ vapidSubject: "mailto:test@example.test" });
-  await updateNotificationSettings({ expoPush: true, webPush: true, ntfy: false });
+  // this person is told — that is `user_prefs`, and this file is about who is
+  // told, not about the switches.
+  //
+  // Pinned **by env, not by writing the settings row**: `server_settings` holds
+  // one row keyed "notifications" for the whole database, every file in this
+  // suite shares that database across parallel workers, and a second writer
+  // interleaves — a case that cleared the row turned another file's transport
+  // off and it failed for a reason nothing in it explains. Env is per worker
+  // process, so pinning it here touches nobody (`apps/server/AGENTS.md`).
+  // `serverSettings.test.ts` is the only file that writes the row.
+  pinEnv("EXPO_PUSH_ENABLED", "1");
+  pinEnv("WEB_PUSH_ENABLED", "1");
+  pinEnv("NTFY_ENABLED", "0");
   __setSendersForTest({
     expo(payload, token) {
       sent.push({ kind: "expo", token, payload });
@@ -63,12 +87,16 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  // Restore rather than delete: another describe below pins these per case and
+  // the outer default must come back for the next file's cases in this worker.
+  for (const name of ENV_NAMES) pinEnv(name, savedEnv[name]);
   __setSendersForTest(null);
   for (const id of made) await db.delete(conversations).where(eq(conversations.id, id));
   made.length = 0;
   await db.delete(conversationReads).where(eq(conversationReads.userId, owner));
   await db.delete(conversationReads).where(eq(conversationReads.userId, stranger));
   await db.delete(userPrefs).where(eq(userPrefs.userId, owner));
+  await db.delete(userPrefs).where(eq(userPrefs.userId, stranger));
   for (const t of tokens) await db.delete(notificationTokens).where(eq(notificationTokens.token, t.token));
   tokens.length = 0;
 });
@@ -191,7 +219,9 @@ describe("notify", () => {
     await db.insert(userPrefs).values({ userId: owner, notifyPreviews: false });
     await notify(draft(id));
     expect(sent[0]?.payload.body).not.toContain("migrations");
-    expect(sent[0]?.payload.body).toBe("Dispatch test");
+    // Not the conversation's title either: with previews off the body names
+    // nothing about this thread ("Dispatch test" is its title).
+    expect(sent[0]?.payload.body).toBe(GENERIC_BODY);
 
     await db.update(userPrefs).set({ notifyPreviews: true }).where(eq(userPrefs.userId, owner));
     sent = [];
@@ -264,7 +294,8 @@ describe("notify", () => {
     // A push is a convenience; the dot is the truth, and it does not depend on any
     // transport being switched on.
     const id = await conversation();
-    await updateNotificationSettings({ expoPush: false, webPush: false });
+    pinEnv("EXPO_PUSH_ENABLED", "0");
+    pinEnv("WEB_PUSH_ENABLED", "0");
     await notify(draft(id));
     expect(sent).toHaveLength(0);
     expect((await unreadMarks(owner, [id])).get(id)).toBe(true);
@@ -275,9 +306,10 @@ describe("notify", () => {
     // both channels off — the default — the in-app banner never fired for anybody
     // who had not set up a transport.
     const id = await conversation();
-    await updateNotificationSettings({ expoPush: false, webPush: false });
+    pinEnv("EXPO_PUSH_ENABLED", "0");
+    pinEnv("WEB_PUSH_ENABLED", "0");
     const seen: string[] = [];
-    const off = watchNotifications((event) => { seen.push(event.conversation_id); });
+    const off = watchNotifications(owner, (event) => { seen.push(event.conversation_id); });
     await notify(draft(id));
     off();
     expect(sent).toHaveLength(0);
@@ -291,11 +323,107 @@ describe("notify", () => {
     await register("expo", owner, "phone");
     await register("webpush", owner, "laptop");
     const seen: string[] = [];
-    const off = watchNotifications((event) => { seen.push(event.conversation_id); });
+    const off = watchNotifications(owner, (event) => { seen.push(event.conversation_id); });
     await notify(draft(id));
     off();
     expect(sent).toHaveLength(2);
     expect(seen).toEqual([id]);
+  });
+
+  it("addresses the notice to its person, not to everyone", async () => {
+    // The bug this pins: the notice channel was one shared channel, and a
+    // delivery accepted any event whose conversation the socket could read.
+    // `assertConversationAccess` grants an admin `viewer` on every conversation,
+    // so that shape told every admin about every stranger's chat. The channel is
+    // keyed on the recipient now: a person the plan did not choose never sees it.
+    const id = await conversation();
+    const mine: string[] = [];
+    const theirs: string[] = [];
+    const offMine = watchNotifications(owner, (event) => { mine.push(event.conversation_id); });
+    const offTheirs = watchNotifications(stranger, (event) => { theirs.push(event.conversation_id); });
+    await notify(draft(id));
+    offMine();
+    offTheirs();
+    expect(mine).toEqual([id]);
+    expect(theirs).toEqual([]);
+  });
+
+  it("raises no banner for a person who switched notifications off", async () => {
+    // The dot is the same decision: `markActivity` was a single flag for the
+    // whole audience, so one unfocused person raised a banner for a person who
+    // had turned everything off.
+    const id = await conversation();
+    await db.insert(userPrefs).values({ userId: owner, notifyEnabled: false });
+    const seen: string[] = [];
+    const off = watchNotifications(owner, (event) => { seen.push(event.conversation_id); });
+    await notify(draft(id));
+    off();
+    expect(seen).toEqual([]);
+    expect(sent).toHaveLength(0);
+  });
+
+  it("raises no banner where the person is already reading the thread", async () => {
+    const id = await conversation();
+    setDeviceFocus(owner, "phone", id);
+    const seen: string[] = [];
+    const off = watchNotifications(owner, (event) => { seen.push(event.conversation_id); });
+    await notify(draft(id));
+    off();
+    expect(seen).toEqual([]);
+  });
+
+  it("tells each recipient of a shared thread on their own channel", async () => {
+    // Two people, one event: each gets exactly one notice, addressed once each,
+    // and neither hears the other's.
+    const id = await conversation();
+    const viewerToken = `ExpoPushToken[${uuid()}]`;
+    await saveToken({ userId: stranger, kind: "expo", token: viewerToken, deviceId: "viewer-phone" });
+    tokens.push({ kind: "expo", token: viewerToken });
+    await db.execute(sql`
+      INSERT INTO conversation_shares (conversation_id, user_id, role, created_by)
+      VALUES (${id}::uuid, ${stranger}, 'viewer', ${owner})
+    `);
+    const mine: string[] = [];
+    const theirs: string[] = [];
+    const offMine = watchNotifications(owner, (event) => { mine.push(event.conversation_id); });
+    const offTheirs = watchNotifications(stranger, (event) => { theirs.push(event.conversation_id); });
+    await notify(draft(id));
+    offMine();
+    offTheirs();
+    expect(mine).toEqual([id]);
+    expect(theirs).toEqual([id]);
+  });
+
+  it("tells a banned person nothing at all", async () => {
+    // A ban is the operator saying this account may not use the server. The
+    // person still owns their conversations and is still shared into other
+    // people's, so without this a suspended account keeps being woken and keeps
+    // hearing about a server it cannot open.
+    const id = await conversation();
+    await register("expo", owner, "phone");
+    // A future expiry too: in force now, so nothing is sent. (The next case is
+    // the one where the expiry has passed and the ban no longer counts.)
+    await db
+      .update(user)
+      .set({ banned: true, banExpires: new Date(Date.now() + 600_000) })
+      .where(eq(user.id, owner));
+    await notify(draft(id));
+    expect(sent).toHaveLength(0);
+  });
+
+  it("lifts an expired ban the way the middleware does", async () => {
+    // `auth/ban.ts` treats a ban past its expiry as lifted and lets the account
+    // sign in; the notification path must agree, or a user whose ban lapsed
+    // finds themselves unable to receive anything until an admin touches the
+    // row again.
+    const id = await conversation();
+    await register("expo", owner, "phone");
+    await db
+      .update(user)
+      .set({ banned: true, banExpires: new Date(Date.now() - 60_000) })
+      .where(eq(user.id, owner));
+    await notify(draft(id));
+    expect(sent).toHaveLength(1);
   });
 
   it("carries no preview on the socket, whatever the switch says", async () => {
@@ -305,7 +433,7 @@ describe("notify", () => {
     await register("expo", owner, "phone");
     await db.insert(userPrefs).values({ userId: owner, notifyPreviews: true });
     const bodies: string[] = [];
-    const off = watchNotifications((event) => { bodies.push(event.body); });
+    const off = watchNotifications(owner, (event) => { bodies.push(event.body); });
     await notify(draft(id));
     off();
     expect(bodies).toEqual([""]);

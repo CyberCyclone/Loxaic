@@ -39,12 +39,20 @@ trigger to a device; a caller hands it a `NotificationDraft` and forgets about i
   exactly the phone that must hear about it.
 - The dot does not depend on a channel being on: with both transports off the thread is
   still marked, because the list reads the dot.
+- `plan.ts` names the recipients in `announceTo`, and `dispatch.ts` fans the banner out
+  over exactly that list, each person on their own `notice:${userId}` channel. Delivery
+  never chooses an audience: `resolveAccess` makes an admin a viewer of *every* thread,
+  so a broadcast channel would tell every admin every user's titles.
+- `markActivity` is `announceTo.length > 0`, so `notifyEnabled: false` hides the banner
+  as well as the push.
 
 ## Content
 
 - A preview leaves this process only for a person with `notifyPreviews` on, and the
   default is off: a push is relayed by a third party and stored on the device in the
-  clear.
+  clear. Off means `GENERIC_BODY` and nothing else — the conversation title is content
+  too, so `composeNotification` drops it with the preview. The `conversationId` still
+  rides along, to route a tap: an id names nothing without a signed-in session.
 - ntfy is generic-only whatever that switch says — its topic is not encrypted to one
   reader.
 - A truncated preview is `truncatePreview`'s alone, not a caller's `slice`.
@@ -56,12 +64,42 @@ trigger to a device; a caller hands it a `NotificationDraft` and forgets about i
   to choose. Env > stored > default, read at call time.
 - A channel never rejects into a run: `notify` swallows everything it catches and
   logs. A run that finished is finished.
+- A refusal of our own making — an endpoint policy, a missing key, a failed decrypt —
+  answers `"skipped"`, never `"dead"`: `dispatch.ts` prunes the row on `"dead"`, so
+  mislabelling one quietly unregisters a working device.
+- `webpush.ts` signs **every** request with `vapidDetails` and refuses to send unsigned;
+  the push services reject an unauthenticated application server. It re-checks
+  `endpointAllowed()` per send — a stored subscription predates the policy.
+- A subscription endpoint is a user-supplied URL this server POSTs to.
+  `pushEndpoint.ts` requires https and rejects a literal private, loopback, link-local
+  or CGNAT host at registration; `pushAgent()` resolves the host again at connect time,
+  because a hostname may point at 127.0.0.1 by then. Only
+  `LOXAIC_WEBPUSH_ALLOW_INSECURE_ENDPOINT=1` relaxes both, for a self-hosted LAN relay;
+  nothing in the admin UI may.
 - Only a registration the push service has *refused* is deleted: Expo's
   `DeviceNotRegistered`, a Web Push 404 or 410. A rate limit, a 5xx or a connection
   failure keeps the row — deleting on any error unregisters working phones.
 - An admin is not a recipient. `resolveAccess` gives an admin a viewer of somebody
   else's thread for audit; waking them because a stranger ran a model would be noise
   on someone else's account.
+
+## Tokens and configuration
+
+- `saveToken` scopes its upsert to the owner and throws `TokenOwnedByOtherError`, which
+  `POST /v1/notifications/tokens` answers 409: a token never changes account. The
+  owner deletes it first.
+- A password change drops the account's every registration (`deleteUserTokens`), as it
+  drops every session. It is safe because a signed-in device re-registers on the new
+  token; nothing may add a local "already registered" guard to that path.
+- `DELETE /v1/notifications/tokens` normalizes with `checkEndpoint = false`, so a
+  registration today's policy would refuse is still removable.
+- `dropBanned()` in `recipients.ts` excludes a banned person, re-reading the ban columns
+  through the typed query API: the raw-driver read hands back a zone-less timestamp and
+  `isBanned` misjudges every row on it.
+- `updateNotificationSettings` and `storeVapidKeys` refuse to write when the boot read
+  failed, rather than replacing the row with defaults, and `webPushIsUsable()` validates
+  the **merged** value — a request that switches Web Push on must carry a usable VAPID
+  subject and both key halves.
 
 ## Read state
 

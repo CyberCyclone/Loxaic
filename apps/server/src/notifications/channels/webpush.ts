@@ -22,7 +22,8 @@ import * as webpushModule from "web-push";
 
 const webpush: typeof WebPushTypes =
   (webpushModule as unknown as { default?: typeof WebPushTypes }).default ?? webpushModule;
-import type { Channel, NotificationPayload } from "../types.ts";
+import type { NotificationPayload } from "../types.ts";
+import { endpointAllowed, pushAgent } from "./pushEndpoint.ts";
 
 export const WEB_PUSH_TTL_MS = 60 * 60 * 1000;
 
@@ -56,6 +57,15 @@ export type WebPushSender = (subscription: WebPushTypes.PushSubscription, payloa
 
 export type WebPushResult = "ok" | "dead" | "skipped";
 
+/** The VAPID identity a send is signed with. The private half arrives already
+ * decrypted — `vapid.ts` owns the at-rest encryption, and this module must not
+ * care where the key came from. */
+export interface VapidSigning {
+  subject: string;
+  publicKey: string;
+  privateKey: string;
+}
+
 /**
  * Send one payload to one subscription.
  *
@@ -63,14 +73,38 @@ export type WebPushResult = "ok" | "dead" | "skipped";
  * expired — and the caller deletes the row. Everything else that fails is
  * `"skipped"`: a network blip or a 429 must not unregister a browser that is
  * still installed and still subscribed.
+ *
+ * `vapid` signs the request. A send **without** it is refused before anything
+ * leaves: an unsigned request is rejected 401/403 by every push service, and a
+ * failure that comes back as a rejected send would be filed under `"skipped"`
+ * and retry the same broken way forever. A 401/403 from the service means the
+ * same thing about *this* request — our identity, not the subscription — so it
+ * is `"skipped"` and logged, never a deleted browser.
  */
 export async function sendWebPush(
   payload: NotificationPayload,
   subscriptionValue: string,
   sender: WebPushSender = defaultSender,
+  vapid?: VapidSigning,
 ): Promise<WebPushResult> {
+  if (!vapid?.publicKey || !vapid.privateKey) {
+    // Loud on purpose: this is a server misconfiguration, invisible from any
+    // client, and every web push silently fails while it holds.
+    console.error("[notifications] web push is on but this server has no VAPID keys — generate them in the admin settings");
+    return "skipped";
+  }
   const subscription = parseSubscription(subscriptionValue);
   if (!subscription) return "dead";
+  // Checked again here, not only at registration: the policy can tighten after a
+  // browser subscribed, and subscriptions registered before this check existed are
+  // already in the table. `"skipped"` and not `"dead"`: only a push service that
+  // refuses a subscription may delete it (`notifications/AGENTS.md`), and an
+  // operator who relaxes the setting again should not have to wait for every
+  // browser to re-subscribe.
+  if (!endpointAllowed(subscription.endpoint)) {
+    console.error(`[notifications] refusing to send web push to a disallowed endpoint (${subscription.endpoint.slice(0, 80)})`);
+    return "skipped";
+  }
   const push = toPushSubscription(subscription);
   if (!push) return "dead";
   const body = JSON.stringify({
@@ -84,25 +118,37 @@ export async function sendWebPush(
     timestamp: Date.now(),
   });
   try {
-    await sender(push, body, { TTL: WEB_PUSH_TTL_MS, urgency: "normal", topic: payload.trigger });
+    await sender(push, body, {
+      TTL: WEB_PUSH_TTL_MS,
+      urgency: "normal",
+      topic: payload.trigger,
+      // Per-send rather than `webpush.setVapidDetails`, once per process: keys
+      // can be regenerated (a leaked one, a restore onto another secret), and a
+      // module-global would pin every later send to the pair booted with.
+      vapidDetails: vapid,
+    });
     return "ok";
   } catch (err) {
     // web-push throws with the status on the error for 404/410; a 429 or a
     // connection failure says nothing about the subscription.
     const status = (err as { statusCode?: number }).statusCode;
-    return status === 404 || status === 410 ? "dead" : "skipped";
+    if (status === 404 || status === 410) return "dead";
+    if (status === 401 || status === 403) {
+      // Rejected as sender, not as subscription: the browser stays registered,
+      // and the line says why, because nothing else here can.
+      console.error(`[notifications] web push send refused (${String(status)}) — check the VAPID subject and keys`);
+    }
+    return "skipped";
   }
 }
 
 function defaultSender(subscription: WebPushTypes.PushSubscription, payload: string, options: Record<string, unknown>) {
-  return webpush.sendNotification(subscription, payload, options);
+  // The guarded agent resolves inside the connection (`pushEndpoint.ts`), so a
+  // hostname that answers public for one request and private for the next cannot
+  // carry a send into the operator's network. Omitted when the operator opted
+  // into insecure endpoints. `agent` is a real `web-push` option (it requires an
+  // `https.Agent`); it is absent from the installed @types.
+  const agent = pushAgent();
+  const withAgent = agent ? { ...options, agent } : options;
+  return webpush.sendNotification(subscription, payload, withAgent);
 }
-
-/** The channel object the dispatcher uses. `target` is the stored subscription
- * JSON, so a `"dead"` answer deletes exactly that one browser. */
-export const webPushChannel: Channel = {
-  name: "webpush",
-  async send(payload, target) {
-    return sendWebPush(payload, String(target));
-  },
-};

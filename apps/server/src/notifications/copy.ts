@@ -19,6 +19,15 @@ import type { NotificationDraft, NotificationPayload, NotificationSurface } from
  * useful whole, and a reply's first line is useful cut. */
 export const PREVIEW_MAX_CHARS = 140;
 
+/** What a notification says when its person has previews off.
+ *
+ * Deliberately a fixed sentence naming nothing: a title is content about a
+ * specific conversation, and titles are often auto-generated from the first
+ * message. With previews off the payload still travels to a third party (Expo,
+ * a browser's push service) and lands on a lock screen, so it says only that
+ * something happened and which app to open. */
+export const GENERIC_BODY = "Open Loxaic to see it";
+
 /** Titles are the same on every platform, because the OS shows them above the
  * app name and a title that varies with the trigger is a title nobody learns. */
 const TITLES: Record<NotificationDraft["trigger"], string> = {
@@ -39,14 +48,22 @@ export function composeNotification(
   wantsPreview: boolean,
 ): NotificationPayload {
   const title = TITLES[draft.trigger];
-  const body = wantsPreview ? truncatePreview(draft.preview ?? "") : undefined;
-  // With no preview the body is the conversation's title, which is metadata
-  // about a name the person chose rather than anything the model wrote. It is
-  // still content, so it follows the same switch: with previews off a
-  // notification says only that something happened.
+  if (!wantsPreview) {
+    // Nothing about *this* conversation, title included: see GENERIC_BODY. The
+    // conversation id still rides on the payload so a tap can open the thread —
+    // an id names nothing and reads nothing without a signed-in session.
+    return {
+      title,
+      body: GENERIC_BODY,
+      conversationId: draft.conversationId,
+      trigger: draft.trigger,
+    };
+  }
+  // With previews on, the title is a better sentence than nothing when a run
+  // left no text to quote (a routine that produced no reply, a handover).
   return {
     title,
-    body: body ?? draft.conversationTitle,
+    body: truncatePreview(draft.preview ?? "") ?? draft.conversationTitle,
     conversationId: draft.conversationId,
     trigger: draft.trigger,
   };

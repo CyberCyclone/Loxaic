@@ -12,6 +12,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_NOTIFICATION_PREFS,
+  GENERIC_BODY,
   PREVIEW_MAX_CHARS,
   composeNotification,
   surfaceOf,
@@ -60,24 +61,45 @@ describe("composeNotification", () => {
   });
 
   it("carries no content at all when they did not", () => {
-    // The default: what a notification says leaves this server's network, so
-    // the body is the conversation's name and nothing the model wrote.
+    // The default. What a notification says travels to a third party (Expo, a
+    // browser's push service) and lands on a lock screen, so with previews off
+    // the body names nothing about the conversation — not even its title, which
+    // is often generated from the first message.
     const payload = composeNotification(draft(), false);
-    expect(payload.body).toBe("Fix the flaky test");
+    expect(payload.body).toBe(GENERIC_BODY);
     expect(payload.body).not.toContain("migrations");
+    expect(payload.body.toLowerCase()).not.toContain("flaky");
+  });
+
+  it("still says which conversation to open, with previews off", () => {
+    // The body went generic, but a tap has to land somewhere. An id names
+    // nothing without a signed-in session, so it is not the thing the switch
+    // is protecting.
+    const payload = composeNotification(draft(), false);
+    expect(payload.conversationId).toBe(draft().conversationId);
   });
 
   it("falls back to the title when there is no preview to show", () => {
     expect(composeNotification(draft({ preview: undefined }), true).body).toBe("Fix the flaky test");
   });
 
-  it("names which conversation, whatever the preview", () => {
-    expect(composeNotification(draft({ conversationTitle: "Deploy on Friday" }), false).body).toBe("Deploy on Friday");
+  it("names which conversation when previews are on", () => {
+    expect(composeNotification(draft({ conversationTitle: "Deploy on Friday", preview: "Shipped." }), true).body).toBe("Shipped.");
   });
 
   it("gives both triggers a title a person can learn", () => {
     expect(composeNotification(draft(), false).title).toBe("Chat finished");
     expect(composeNotification(draft({ trigger: "needs_you" }), false).title).toBe("Needs your answer");
+  });
+});
+
+describe("a preview never reaches ntfy", () => {
+  it("is the generic sentence whatever the person's switch says", () => {
+    // ntfy's topic is not encrypted to one reader, so `notifyNtfy` composes
+    // with `false` always. Pinned here rather than in the channel because the
+    // channel only formats what copy hands it.
+    const wanted = draft();
+    expect(composeNotification(wanted, false).body).toBe(GENERIC_BODY);
   });
 });
 

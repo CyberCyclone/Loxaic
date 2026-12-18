@@ -3362,9 +3362,42 @@ function trySend(ws: WebSocket, payload: unknown): boolean {
   return true;
 }
 
-function createStreamSocket(path: string, token: string, onEvent: (event: ServerMessage) => void, caps = ""): WebSocket {
+/** Extra query parameters a stream socket is opened with. */
+export interface StreamSocketOptions {
+  /** What this install may answer (e.g. a location request). */
+  caps?: string;
+  /**
+   * This install's stable id, which is the server's only handle on it for
+   * notification suppression (`apps/server/src/notifications/focus.ts`).
+   * Without it the server cannot tell which of a person's devices is looking at
+   * a thread, `notifications.focus` is dropped on arrival, and every device of
+   * theirs is woken for news one of them is already showing.
+   */
+  deviceId?: string | null;
+}
+
+/**
+ * The query string a stream socket is opened with. Split from the constructor so
+ * it can be tested without a WebSocket: `device_id` is what makes notification
+ * suppression possible at all, and a socket that quietly omitted it would break
+ * suppression for every user of this build with nothing to see.
+ */
+export function streamSocketQuery(token: string, options: StreamSocketOptions = {}): string {
+  const caps = options.caps ?? "";
+  const deviceId = options.deviceId?.trim();
+  // All encoded: a device id is generated from `Date.now()` and `Math.random()`
+  // so it is URL-safe today, but it is client-supplied and lands in a query
+  // string beside the session token, where an unencoded value could append
+  // parameters of the caller's choosing.
+  let query = `token=${encodeURIComponent(token)}`;
+  if (caps) query += `&caps=${encodeURIComponent(caps)}`;
+  if (deviceId) query += `&device_id=${encodeURIComponent(deviceId)}`;
+  return query;
+}
+
+function createStreamSocket(path: string, token: string, onEvent: (event: ServerMessage) => void, options: StreamSocketOptions = {}): WebSocket {
   const wsBase = BASE_URL.replace("http", "ws");
-  const ws = new WebSocket(`${wsBase}${path}?token=${token}${caps ? `&caps=${caps}` : ""}`);
+  const ws = new WebSocket(`${wsBase}${path}?${streamSocketQuery(token, options)}`);
   ws.onmessage = (msg) => {
     try {
       onEvent(JSON.parse(msg.data as string) as ServerMessage);
@@ -3396,16 +3429,16 @@ export function sendNotificationFocus(ws: WebSocket | null, conversationId: stri
   return ws ? trySend(ws, { type: "notifications.focus", conversation_id: conversationId }) : false;
 }
 
-export function createChatSocket(token: string, onEvent: (event: ServerMessage) => void): WebSocket {
+export function createChatSocket(token: string, onEvent: (event: ServerMessage) => void, deviceId?: string | null): WebSocket {
   // Every current app's chat screen answers a location request, with a
   // position or with why it cannot (lib/deviceLocation.ts), so its socket
   // says so and the server never waits on an app too old to reply. The agent
   // screen answers none, so its socket claims nothing.
-  return createStreamSocket("/ws/chat", token, onEvent, DEVICE_CAP_LOCATION);
+  return createStreamSocket("/ws/chat", token, onEvent, { caps: DEVICE_CAP_LOCATION, deviceId });
 }
 
-export function createAgentSocket(token: string, onEvent: (event: ServerMessage) => void): WebSocket {
-  return createStreamSocket("/ws/agent", token, onEvent);
+export function createAgentSocket(token: string, onEvent: (event: ServerMessage) => void, deviceId?: string | null): WebSocket {
+  return createStreamSocket("/ws/agent", token, onEvent, { deviceId });
 }
 
 // ── Sandbox terminal (`/ws/sandbox/:id`) ──────────────────

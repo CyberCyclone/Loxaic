@@ -25,6 +25,7 @@ import {
 } from '@loxaic/api-client';
 import type { McpOverrides, ThinkingLevel } from '@loxaic/types';
 import { useEndpoint, useServerKey } from './useEndpoint';
+import { deviceIdentifier } from '@/lib/deviceId';
 import { NOT_SENT_RECONNECTING, describeRequestError, isOffline } from '@/lib/connection';
 import { onReconnectRequest, trackSocket, untrackSocket } from '@/lib/connectionMonitor';
 import { beginRename, endRename, failedRenameOutcome, noteRenameBroadcast, queueRenameForPromotion, takePendingRename, type PendingRename } from '@/lib/renameSync';
@@ -1122,7 +1123,12 @@ export function useChatSession(
     // the whole app whether the server is reachable (lib/connectionMonitor.ts).
     const connect = () => {
       reconnectTimer = null;
-      const ws = createChatSocket(token, onEvent);
+      // Named with the same install id its push tokens are registered under, so
+      // the server can suppress a notification on the device already showing it
+      // (apps/server/src/notifications/focus.ts). Read at connect time, and an
+      // endpoint change reconnects this effect (`endpoint` is a dependency), so
+      // a device that moves between servers names itself with the new host's id.
+      const ws = createChatSocket(token, onEvent, deviceIdentifier(serverKey));
       trackSocket(SOCKET_KEY, 'connecting');
       ws.onopen = () => {
         attempt = 0;
@@ -1194,7 +1200,7 @@ export function useChatSession(
       untrackSocket(SOCKET_KEY);
       wsRef.current?.close();
     };
-  }, [token, endpoint, setActiveId, showToast, clearStream, setStreamingByConv, promotePendingUserMsg, hasOlderHistory, isSubAgentConv, onSubAgentEvent, onSubAgentSync, onSubAgentStreamSync, onSubAgentStreamEvent, onSubAgentStreamEnd, resubscribeSubAgents, forgetSpawnedBy, forgetRemovedCursor, observeRunNotice, onRunSocketOpen, runLimits, loadRunReviews, onReviewSync, onReviewEvent, onReviewEnd, onNotice]);
+  }, [token, endpoint, serverKey, setActiveId, showToast, clearStream, setStreamingByConv, promotePendingUserMsg, hasOlderHistory, isSubAgentConv, onSubAgentEvent, onSubAgentSync, onSubAgentStreamSync, onSubAgentStreamEvent, onSubAgentStreamEnd, resubscribeSubAgents, forgetSpawnedBy, forgetRemovedCursor, observeRunNotice, onRunSocketOpen, runLimits, loadRunReviews, onReviewSync, onReviewEvent, onReviewEnd, onNotice]);
 
   const handleSend = useCallback(
     (text: string, model: string, attachments?: AttachmentRef[]) => {

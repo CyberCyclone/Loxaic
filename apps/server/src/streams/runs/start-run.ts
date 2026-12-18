@@ -2,6 +2,7 @@ import type { AttachmentRef } from "@loxaic/types";
 import { turnErrorText } from "../error-text.ts";
 import { getStreamBroker } from "../index.ts";
 import { handedOverRuns, notifyFinished } from "../../notifications/runEvents.ts";
+import { shouldNotifyFinished } from "./settle-notice.ts";
 import { startModeLog, unregisterRun, type RunHandle } from "../registry.ts";
 import type { StreamProducer } from "../broker.ts";
 import { announceNewRun } from "../watchers.ts";
@@ -90,12 +91,15 @@ export async function startRunOnRow(input: {
   const settle = onceSettled(
     (info) => {
       input.onSettled?.(info);
-      notifyFinished({
-        conversationId: convId,
-        streamId,
-        status: info.status,
-        handedOver: handedOverRuns.has(streamId),
-      });
+      const handedOver = handedOverRuns.has(streamId);
+      if (shouldNotifyFinished({ callerSettles: input.onSettled !== undefined, handedOver, status: info.status })) {
+        notifyFinished({ conversationId: convId, streamId, status: info.status, handedOver });
+      } else if (input.onSettled) {
+        // A caller that settles the run announces it itself, with better copy
+        // (a routine's name). The marker's only reader was the call this run
+        // does not make.
+        handedOverRuns.delete(streamId);
+      }
     },
     broker.onEnd.bind(broker),
     streamId,

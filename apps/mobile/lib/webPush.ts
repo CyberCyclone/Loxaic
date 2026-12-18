@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 import { getWebPushKey, registerPushToken, unregisterPushToken } from '@loxaic/api-client';
 import { canSubscribeWeb, type PushState } from './pushCore';
 import { recordTap } from './pushPayload';
-import { deviceIdentifier } from './push';
+import { deviceIdentifier } from './deviceId';
 
 /**
  * Web Push: the browser half of notifications. The only file that touches a

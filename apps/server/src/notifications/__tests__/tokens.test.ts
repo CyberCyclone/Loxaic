@@ -2,10 +2,11 @@
  * Push tokens: how a registration is stored, and what happens when the same token
  * comes back from a different account.
  *
- * The one rule worth a test on its own is reassignment. A push service hands one
- * token to one install; if a second account could add a row for it, one person's
- * notifications would be answered by another's phone. The unique index is what makes
- * the upsert safe, and this is the only place that behaviour is pinned.
+ * The rule worth a test on its own is that a token **does not change owner**. A
+ * token is where a person's notifications get delivered, so an account that could
+ * claim one could read that person's notifications on its own device, or hold the
+ * address so the real owner's phone stops waking. The unique index is what makes
+ * the refresh safe, and this is the only place either behaviour is pinned.
  *
  * Scoped to this suite's own rows, as `apps/server/AGENTS.md` requires.
  */
@@ -13,7 +14,17 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { v4 as uuid } from "uuid";
 import { db, eq } from "@loxaic/db";
 import { notificationTokens, user } from "@loxaic/db/schema";
-import { countTokensForTest, deleteDeviceTokens, deleteToken, normalizeDeviceId, normalizeToken, saveToken, tokensForUser } from "../tokens.ts";
+import {
+  TokenOwnedByOtherError,
+  countTokensForTest,
+  deleteDeviceTokens,
+  deleteToken,
+  normalizeDeviceId,
+  normalizeToken,
+  saveToken,
+  subscriptionRefusal,
+  tokensForUser,
+} from "../tokens.ts";
 
 const ownerA = `test-tokens-a-${uuid()}`;
 const ownerB = `test-tokens-b-${uuid()}`;
@@ -76,6 +87,42 @@ describe("normalizeToken", () => {
   });
 });
 
+describe("normalizeToken on a web push subscription", () => {
+  const sub = (endpoint: string) => JSON.stringify({ endpoint, keys: { p256dh: "k", auth: "a" } });
+
+  it("takes a subscription with a sendable endpoint", () => {
+    expect(normalizeToken("webpush", sub("https://updates.push.services.mozilla.com/wpush/v2/abc"))).not.toBeNull();
+  });
+
+  it("refuses a subscription whose endpoint the server will not dial", () => {
+    // The registration side of `channels/pushEndpoint.ts`: the server POSTs to
+    // this URL on every notification, so an endpoint pointing at the operator's
+    // own loopback or LAN must not reach the table at all.
+    expect(normalizeToken("webpush", sub("http://127.0.0.1:4002/sdctl"))).toBeNull();
+    expect(normalizeToken("webpush", sub("https://169.254.169.254/latest/meta-data/"))).toBeNull();
+    expect(normalizeToken("webpush", sub("http://push.example/abc"))).toBeNull();
+  });
+
+  it("still reads a refused endpoint when the caller is only removing it", () => {
+    // Unregister passes `false`: a subscription stored before the policy existed
+    // (or while it was relaxed) has to stay removable, or the row is stuck and
+    // retried forever by the one request the user makes to get rid of it.
+    const legacy = sub("http://127.0.0.1:4002/sdctl");
+    expect(normalizeToken("webpush", legacy, false)).not.toBeNull();
+  });
+
+  it("says which rule a subscription broke", () => {
+    // `https`, so the scheme check passes and the answer is about the address.
+    // (`http://127.0.0.1/x` fails on the scheme first, which is its own message.)
+    expect(subscriptionRefusal(sub("https://127.0.0.1/x"))).toContain("private or loopback");
+    expect(subscriptionRefusal(sub("http://push.example/abc"))).toContain("https:");
+    // A shape problem and a policy problem are different things to fix.
+    expect(subscriptionRefusal("not json")).toContain("endpoint");
+    expect(subscriptionRefusal(JSON.stringify({ keys: {} }))).toContain("endpoint");
+    expect(subscriptionRefusal(sub("https://push.example/abc"))).toBeNull();
+  });
+});
+
 describe("saveToken", () => {
   it("stores a registration", async () => {
     await saveToken({ userId: ownerA, kind: "expo", token: EXPO, deviceId: "phone-a" });
@@ -83,18 +130,41 @@ describe("saveToken", () => {
     await deleteToken("expo", EXPO);
   });
 
-  it("reassigns rather than duplicates when another account presents it", async () => {
-    // One token, one install: a second row would mean one person's notifications
-    // answered by another's phone. Both accounts start from nothing, so what comes
-    // back is only what this test put there.
+  it("refreshes the same install's own registration without duplicating it", async () => {
     await deleteToken("expo", EXPO);
     await saveToken({ userId: ownerA, kind: "expo", token: EXPO, deviceId: "phone-a" });
-    await saveToken({ userId: ownerB, kind: "expo", token: EXPO, deviceId: "phone-b" });
-    expect(await countTokensForTest(ownerA)).toBe(0);
+    await saveToken({ userId: ownerA, kind: "expo", token: EXPO, deviceId: "phone-a" });
+    expect(await countTokensForTest(ownerA)).toBe(1);
+    await deleteToken("expo", EXPO);
+  });
+
+  it("refuses to hand a token to another account", async () => {
+    // The bug this pins: the upsert set `userId` to whoever presented the value,
+    // so learning somebody's Expo token — a log, a backup, a debug screen — let a
+    // second account receive that person's notifications, or park the address and
+    // silence their phone. One token, one owner: the first one wins.
+    await deleteToken("expo", EXPO);
+    await saveToken({ userId: ownerA, kind: "expo", token: EXPO, deviceId: "phone-a" });
+    await expect(saveToken({ userId: ownerB, kind: "expo", token: EXPO, deviceId: "phone-b" })).rejects.toBeInstanceOf(
+      TokenOwnedByOtherError,
+    );
+    // Nothing moved: A still owns it, B has nothing, and there is no second row.
+    expect(await countTokensForTest(ownerA)).toBe(1);
+    expect(await countTokensForTest(ownerB)).toBe(0);
+    const rows = await tokensForUser(ownerA);
+    expect(rows[0].deviceId).toBe("phone-a");
+    await deleteToken("expo", EXPO);
+  });
+
+  it("accepts the token after its owner lets it go", async () => {
+    // The path a real account switch takes: sign-out unregisters, and then the
+    // next account on the same install can register. Refusing across accounts does
+    // not strand a phone that was signed out properly.
+    await deleteToken("expo", EXPO);
+    await saveToken({ userId: ownerA, kind: "expo", token: EXPO, deviceId: "shared-phone" });
+    await deleteDeviceTokens(ownerA, "shared-phone");
+    await expect(saveToken({ userId: ownerB, kind: "expo", token: EXPO, deviceId: "shared-phone" })).resolves.toBeUndefined();
     expect(await countTokensForTest(ownerB)).toBe(1);
-    const rows = await tokensForUser(ownerB);
-    expect(rows).toHaveLength(1);
-    expect(rows[0].deviceId).toBe("phone-b");
     await deleteToken("expo", EXPO);
   });
 
@@ -131,16 +201,23 @@ describe("deleteToken / deleteDeviceTokens", () => {
 
   it("forgets everything from one install, and nobody else's", async () => {
     const second = "ExpoPushToken[cccccccc-cccc-cccc-cccc-cccccccccccc]";
+    const bToken = "ExpoPushToken[dddddddd-dddd-dddd-dddd-dddddddddddd]";
     await saveToken({ userId: ownerA, kind: "expo", token: EXPO, deviceId: "phone-a" });
     await saveToken({ userId: ownerA, kind: "expo", token: second, deviceId: "laptop-a" });
-    await saveToken({ userId: ownerB, kind: "expo", token: EXPO, deviceId: "phone-a" });
+    // B registers under its own device id string, with a token of its own: a token
+    // has one owner (`saveToken`), so the "nobody else's" half of this test needs a
+    // second address rather than a shared one. Same `deviceId` value on purpose —
+    // the delete is scoped by (user, device), and the ids collide across accounts
+    // because an install id means one phone, not one row in this table.
+    await saveToken({ userId: ownerB, kind: "expo", token: bToken, deviceId: "phone-a" });
     await deleteDeviceTokens(ownerA, "phone-a");
     expect(await countTokensForTest(ownerA)).toBe(1);
-    // The other account's registration of the same token survives: deleting one
-    // person's install must not unregister somebody else's phone.
+    // B's registration survives: deleting one person's install must not unregister
+    // somebody else's phone.
     expect(await countTokensForTest(ownerB)).toBe(1);
     await deleteToken("expo", EXPO);
     await deleteToken("expo", second);
+    await deleteToken("expo", bToken);
   });
 });
 

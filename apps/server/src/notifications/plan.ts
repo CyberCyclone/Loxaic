@@ -54,6 +54,20 @@ export interface NotificationPlan {
   /** Whether the conversation should be marked as having activity at all: true
    * when at least one device is not looking at it. */
   markActivity: boolean;
+  /**
+   * The people to raise the in-app banner on, once each.
+   *
+   * Not every person the conversation is about: the plan's own filters apply,
+   * so this excludes anyone whose switches refuse the trigger and anyone whose
+   * devices are all looking at the thread. It is deliberately a list of ids
+   * rather than a flag, because the notice must be addressed — `assertConversationAccess`
+   * gives an admin `viewer` on every conversation, and an admin is not a
+   * recipient.
+   *
+   * Independent of `targets`: a person with no push token still gets the banner,
+   * and a person whose only device is focused appears in neither.
+   */
+  announceTo: string[];
 }
 
 /**
@@ -69,16 +83,24 @@ export function planNotification(
   dedupeKey: string | undefined,
   alreadyAnnounced: (key: string) => boolean,
 ): NotificationPlan {
-  if (dedupeKey !== undefined && alreadyAnnounced(dedupeKey)) return { targets: [], markActivity: false };
+  if (dedupeKey !== undefined && alreadyAnnounced(dedupeKey)) {
+    return { targets: [], markActivity: false, announceTo: [] };
+  }
 
   const targets: PlannedTarget[] = [];
-  let anyoneUnfocused = false;
+  // The people the notice is addressed to, in audience order. A set because a
+  // person is told once however many devices they have.
+  const announceTo: string[] = [];
+  const announced = new Set<string>();
   for (const recipient of recipients) {
     if (!wantsTrigger(recipient.prefs, draft)) continue;
     // Somebody is watching this thread on a device of theirs: no dot, however few
-    // channels this deployment can use.
+    // channels this deployment can use, and no banner for news already on screen.
     if (recipient.anyDeviceFocused) continue;
-    anyoneUnfocused = true;
+    if (!announced.has(recipient.userId)) {
+      announced.add(recipient.userId);
+      announceTo.push(recipient.userId);
+    }
     // The same defaults `wantsTrigger` read: a person with no prefs row is told,
     // and is not given a preview they never asked for.
     const wantsPreview = (recipient.prefs ?? DEFAULT_NOTIFICATION_PREFS).notifyPreviews;
@@ -90,5 +112,5 @@ export function planNotification(
       targets.push({ tokenId: device.id, userId: recipient.userId, kind: device.kind, token: device.token, payload });
     }
   }
-  return { targets, markActivity: anyoneUnfocused };
+  return { targets, markActivity: announceTo.length > 0, announceTo };
 }

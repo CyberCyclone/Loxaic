@@ -107,7 +107,9 @@ The one frontend (Expo + expo-router + gluestack-ui v5 + UniWind) for iOS, Andro
 
 - `lib/push.ts` is the only file that imports `expo-notifications`, and `lib/webPush.ts` the only one that touches a `ServiceWorkerRegistration` — the same one-file rule `lib/expo-updates.ts` has. Nothing else guards for a platform without push.
 - A push token and its `deviceId` are keyed by `currentServerKey()` (`deviceStorageKey`); an install can belong to two hosts, and one id would have their tokens overwrite each other.
+- `lib/deviceId.ts` holds that id (`deviceIdentifier`), not `lib/push.ts`: a session socket needs to name itself on every platform, and `push.ts` is barred from being imported broadly. Both sides of focus read the same value — an id the token has and the socket hasn't suppresses nothing.
 - `notifications.focus` is sent whenever the open thread changes, and cleared when the screen closes: it is the only input to suppression, and a device that went away must not stay suppressed.
+- `useNotificationSocket` connects **without** a `deviceId` on purpose: focus is keyed per `(userId, deviceId)` and a closing socket clears its own, so the notice socket sharing the screens' id would wipe their focus on every reconnect. It never sends `notifications.focus`.
 - One copy of the notice (`hooks/useNoticeState.ts`) and of unread state (`hooks/useUnread.ts`), read through `useSyncExternalStore`: chat and agent are separate screens with separate sockets, and a run finishing on one is told about on both.
 - A banner is `components/shell/NoticeBanner.tsx`, not a toast: muted, bottom-placed and 2.5 s is right for a refusal and wrong for "the chat you left has finished, and here is which one".
 - A tapped notification is held in `lib/pushPayload.ts` until a screen can navigate it — a cold start is the case push exists for, and the first thing it does is arrive with nothing mounted.

@@ -1070,8 +1070,10 @@ export const notificationTokens = pgTable(
   (t) => [
     // A push service hands one token to one install; the same value under two
     // owners would mean one person's notifications answered by another's phone.
-    // Re-registration of an existing token therefore reassigns rather than
-    // duplicates (notifications/tokens.ts).
+    // Re-registration refreshes the owner's own row and nothing else — an
+    // existing token is never reassigned to a second account, which the upsert's
+    // `setWhere` enforces and which `POST /v1/notifications/tokens` answers 409
+    // (notifications/tokens.ts).
     uniqueIndex("notification_tokens_kind_token_idx").on(t.kind, t.token),
     index("notification_tokens_user_idx").on(t.userId),
   ],

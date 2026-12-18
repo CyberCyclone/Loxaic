@@ -28,7 +28,8 @@ import {
   type ExecutorView,
 } from '@loxaic/api-client';
 import type { McpOverrides, ThinkingLevel } from '@loxaic/types';
-import { useEndpoint } from './useEndpoint';
+import { useEndpoint, useServerKey } from './useEndpoint';
+import { deviceIdentifier } from '@/lib/deviceId';
 import { useLocalExecutor } from './useLocalExecutor';
 import { defaultWorkspaceChoice } from '@/lib/defaultWorkspace';
 import { NOT_SENT_RECONNECTING, connectionState, describeRequestError, disconnectedCopy, isOffline } from '@/lib/connection';
@@ -117,6 +118,7 @@ export function useAgentSession(
   // mode switch or a Settings change reconnects to the new host instead of
   // silently holding the old one until the app restarts.
   const endpoint = useEndpoint();
+  const serverKey = useServerKey();
   const [runs, setRuns] = useState<Conversation[]>([]);
   const runsRef = useRef(runs);
   runsRef.current = runs;
@@ -873,7 +875,9 @@ export function useAgentSession(
     // Reports itself to the connection monitor — see useChatSession.
     const connect = () => {
       reconnectTimer = null;
-      const ws = createAgentSocket(token, onEvent);
+      // Named with this install's id, so the server can suppress a notice on
+      // the device already showing it — see useChatSession.
+      const ws = createAgentSocket(token, onEvent, deviceIdentifier(serverKey));
       trackSocket(SOCKET_KEY, 'connecting');
       ws.onopen = () => {
         attempt = 0;
@@ -928,7 +932,7 @@ export function useAgentSession(
       untrackSocket(SOCKET_KEY);
       wsRef.current?.close();
     };
-  }, [token, endpoint, updateRunMsgs, setActiveId, setRunLevels, updateRunLevel, showToast, clearStream, setStreamingByConv, promotePendingUserMsg, hasOlderHistory, isSubAgentConv, onSubAgentEvent, onSubAgentSync, onSubAgentStreamSync, onSubAgentStreamEvent, onSubAgentStreamEnd, resubscribeSubAgents, forgetSpawnedBy, forgetRemovedCursor, observeRunNotice, onRunSocketOpen, recordThreadMode, refreshThreadMode, runLimits, loadRunReviews, onReviewSync, onReviewEvent, onReviewEnd, onNotice]);
+  }, [token, endpoint, serverKey, updateRunMsgs, setActiveId, setRunLevels, updateRunLevel, showToast, clearStream, setStreamingByConv, promotePendingUserMsg, hasOlderHistory, isSubAgentConv, onSubAgentEvent, onSubAgentSync, onSubAgentStreamSync, onSubAgentStreamEvent, onSubAgentStreamEnd, resubscribeSubAgents, forgetSpawnedBy, forgetRemovedCursor, observeRunNotice, onRunSocketOpen, recordThreadMode, refreshThreadMode, runLimits, loadRunReviews, onReviewSync, onReviewEvent, onReviewEnd, onNotice]);
 
   // The selector follows the thread on screen (#311): its live run's mode,
   // else its last one, on opening it, on a load and on a reconnect; and the

@@ -52,6 +52,13 @@ export function useNotificationSocket(): void {
 
     const connect = () => {
       timer = null;
+      // **No `deviceId` here, on purpose** — the two session sockets name
+      // themselves and this one must not. Focus is stored per
+      // `(userId, deviceId)` and cleared when a socket with an id closes
+      // (`ws/delivery.ts`); this socket reconnects on its own rhythm, so sharing
+      // the screens' id would wipe the focus they set every time it dropped. It
+      // never sends `notifications.focus` — a screen owns that — and it is
+      // receive-only, so it loses nothing by being unnamed.
       const ws = createChatSocket(token, onEvent);
       ws.onopen = () => { attempt = 0; };
       ws.onclose = () => {
