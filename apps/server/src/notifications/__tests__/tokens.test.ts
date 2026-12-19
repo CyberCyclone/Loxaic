@@ -2,11 +2,12 @@
  * Push tokens: how a registration is stored, and what happens when the same token
  * comes back from a different account.
  *
- * The rule worth a test on its own is that a token **does not change owner**. A
- * token is where a person's notifications get delivered, so an account that could
- * claim one could read that person's notifications on its own device, or hold the
- * address so the real owner's phone stops waking. The unique index is what makes
- * the refresh safe, and this is the only place either behaviour is pinned.
+ * The rule worth a test on its own is that a token **does not change owner** for
+ * anyone but the install that holds it. A token is where a person's notifications
+ * get delivered, so an account that could claim one could read that person's
+ * notifications on its own device, or hold the address so the real owner's phone
+ * stops waking. The unique index is what makes the refresh safe, and this is the
+ * only place either behaviour is pinned.
  *
  * Scoped to this suite's own rows, as `apps/server/AGENTS.md` requires.
  */
@@ -164,6 +165,19 @@ describe("saveToken", () => {
     await saveToken({ userId: ownerA, kind: "expo", token: EXPO, deviceId: "shared-phone" });
     await deleteDeviceTokens(ownerA, "shared-phone");
     await expect(saveToken({ userId: ownerB, kind: "expo", token: EXPO, deviceId: "shared-phone" })).resolves.toBeUndefined();
+    expect(await countTokensForTest(ownerB)).toBe(1);
+    await deleteToken("expo", EXPO);
+  });
+
+  it("moves the token when the install that holds it signs in to another account", async () => {
+    // A phone whose sign-out could not unregister (offline, or a session that had
+    // already expired): its token is still A's. The same install, signed in as B,
+    // names the same device id, and is the one party that may move it. Refusing
+    // here left A told on a phone B now uses, and B refused for good.
+    await deleteToken("expo", EXPO);
+    await saveToken({ userId: ownerA, kind: "expo", token: EXPO, deviceId: "shared-phone" });
+    await expect(saveToken({ userId: ownerB, kind: "expo", token: EXPO, deviceId: "shared-phone" })).resolves.toBeUndefined();
+    expect(await countTokensForTest(ownerA)).toBe(0);
     expect(await countTokensForTest(ownerB)).toBe(1);
     await deleteToken("expo", EXPO);
   });

@@ -51,12 +51,24 @@ export function canToggleTransport(
 export function webPushBlockedReason(settings: NotificationTransportSettings): string | null {
   if (settings.envOverrides.webPush) return null;
   if (!settings.vapidSubject) return 'Set a subject address first (mailto:… or https://…). A browser refuses a subscription signed without one.';
+  // The server refuses the switch without a key pair too, and a refusal the
+  // switch did not warn about reads as a broken setting.
+  if (!settings.hasVapidKeys) return 'Generate Web Push keys first. Every notification is signed with them.';
   return null;
 }
 
 /** What to tell someone a write failed. Never the raw message. */
 export function describeNotificationError(err: unknown): string {
   const message = err instanceof Error ? err.message : String(err);
+  if (/environment variable/i.test(message)) {
+    return 'That switch is set by an environment variable on this server and cannot be changed here.';
+  }
+  if (/could not be read/i.test(message)) {
+    return 'This server could not read its notification settings, so nothing was saved. Restart it once its database is reachable.';
+  }
+  if (/needs VAPID keys/i.test(message)) {
+    return 'Web push needs keys before it can be turned on. Generate them first.';
+  }
   if (/subject/i.test(message)) {
     return 'Web push needs a subject address before it can be turned on.';
   }

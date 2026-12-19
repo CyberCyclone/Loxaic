@@ -25,7 +25,10 @@ const webpush: typeof WebPushTypes =
 import type { NotificationPayload } from "../types.ts";
 import { endpointAllowed, pushAgent } from "./pushEndpoint.ts";
 
-export const WEB_PUSH_TTL_MS = 60 * 60 * 1000;
+/** How long a push service holds a notification for a browser that is offline.
+ * In **seconds**: `web-push` sends `TTL` as the header of that name, and the
+ * header is seconds. One hour — news about a run is stale long before that. */
+export const WEB_PUSH_TTL_SECONDS = 60 * 60;
 
 export interface WebPushSubscription {
   endpoint: string;
@@ -119,7 +122,7 @@ export async function sendWebPush(
   });
   try {
     await sender(push, body, {
-      TTL: WEB_PUSH_TTL_MS,
+      TTL: WEB_PUSH_TTL_SECONDS,
       urgency: "normal",
       topic: payload.trigger,
       // Per-send rather than `webpush.setVapidDetails`, once per process: keys

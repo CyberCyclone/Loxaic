@@ -219,6 +219,17 @@ describe("sendWebPush", () => {
     });
   });
 
+  it("asks the push service to hold it for an hour, in seconds", async () => {
+    // `TTL` is the header of that name and is seconds. It was given milliseconds,
+    // which asked for ~41 days: a "chat finished" could arrive weeks late.
+    let seenOptions: Record<string, unknown> | undefined;
+    await sendWebPush(payload(), sub, (_s, _b, options) => {
+      seenOptions = options;
+      return Promise.resolve();
+    }, VAPID);
+    expect(seenOptions?.TTL).toBe(3600);
+  });
+
   it("refuses to send unsigned rather than failing silently at the push service", async () => {
     // No sender is ever called: the answer is local. The row stays — the
     // subscription is fine, the server is not.

@@ -87,8 +87,10 @@ describe("a patch stores only what it was given", () => {
   });
 
   it("refuses to change a channel the environment pins", async () => {
+    // Refused out loud (409 at the route), not dropped: a dropped write answered
+    // 200 and looked like it had worked.
     pinEnv("NTFY_ENABLED", "1");
-    await updateNotificationSettings({ ntfy: false });
+    await expect(updateNotificationSettings({ ntfy: false })).rejects.toMatchObject({ code: "envOverride" });
     const row = await storedRow();
     expect(row).not.toHaveProperty("ntfy");
     expect(getNotificationSettings().ntfy).toBe(true);
@@ -126,6 +128,18 @@ describe("a failed boot read", () => {
     await loadNotificationSettings();
     expect(getNotificationSettings().vapidPublicKey).toBe("real-pub");
     expect((await storedRow()).vapidPrivateKeyEnc).toBe("real-enc");
+  });
+
+  it("refuses to generate keys over the stored pair", async () => {
+    // While it holds, the view says "no keys" whatever the row has, so the
+    // route's "already has keys" guard passes and a new pair would replace the
+    // real one: every browser subscription lost.
+    await storeVapidKeys({ publicKey: "real-pub", privateKeyEnc: "real-enc" });
+    __failNotificationLoadForTest();
+    await expect(storeVapidKeys({ publicKey: "new-pub", privateKeyEnc: "new-enc" })).rejects.toMatchObject({
+      code: "unavailable",
+    });
+    expect(await storedRow()).toMatchObject({ vapidPublicKey: "real-pub", vapidPrivateKeyEnc: "real-enc" });
   });
 
   it("reads as everything off while it holds", () => {
@@ -173,6 +187,15 @@ describe("switching web push on", () => {
       updateNotificationSettings({ webPush: true, vapidSubject: "mailto:admin@example.test" }),
     ).resolves.toBeTruthy();
     expect(getNotificationSettings().webPush).toBe(true);
+  });
+
+  it("accepts the subject the environment supplies", async () => {
+    // The admin UI has no subject field, so `VAPID_SUBJECT` is how a deployment
+    // sets it; the sends sign with it, and the check must judge the same value.
+    pinEnv("VAPID_SUBJECT", "mailto:env@example.test");
+    await expect(updateNotificationSettings({ webPush: true })).resolves.toBeTruthy();
+    expect(getNotificationSettings()).toMatchObject({ webPush: true, vapidSubject: "mailto:env@example.test" });
+    expect(await storedRow()).not.toHaveProperty("vapidSubject");
   });
 
   it("refuses without a subject", async () => {

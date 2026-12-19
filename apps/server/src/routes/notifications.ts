@@ -6,9 +6,10 @@
  * and it carries nothing a session can be forged from — so it is stored in the
  * clear, unlike a provider key (`inference/provider-secrets.ts`) or a GitHub
  * token (`github/connection.ts`). What it *does* mean is that whoever holds the
- * row's user receives that install's notifications, which is why a token never
- * moves to an account that did not register it (`notifications/tokens.ts`) and
- * why the endpoint it points at is checked before it is stored at all.
+ * row's user receives that install's notifications, which is why a token moves
+ * to another account only when the install that holds it asks
+ * (`notifications/tokens.ts`), and why the endpoint it points at is checked
+ * before it is stored at all.
  */
 import type { FastifyInstance } from "fastify";
 import { and, db, eq } from "@loxaic/db";
@@ -30,10 +31,18 @@ import { markAllRead, unreadCounts } from "../notifications/unread.ts";
 import { markRead } from "../notifications/dispatch.ts";
 import {
   NotificationSettingsError,
+  type NotificationSettingsErrorCode,
   getNotificationSettings,
+  notificationSettingsReadable,
   storeVapidKeys,
   updateNotificationSettings,
 } from "../notifications/serverSettings.ts";
+
+const SETTINGS_ERROR_STATUS: Record<NotificationSettingsErrorCode, number> = {
+  invalid: 400,
+  envOverride: 409,
+  unavailable: 503,
+};
 
 export function notificationRoutes(app: FastifyInstance) {
   /**
@@ -65,9 +74,9 @@ export function notificationRoutes(app: FastifyInstance) {
     try {
       await saveToken({ userId, kind, token, deviceId });
     } catch (err) {
-      // The address belongs to another account. 409, and phrased so a client can
-      // act: signing out unregisters, and the next account can then register. A
-      // 500 here would read as a server fault and the app would retry forever.
+      // The address belongs to another account and this request came from a
+      // different install. 409, not 500: a 500 would read as a server fault and
+      // the app would retry forever.
       if (err instanceof TokenOwnedByOtherError) {
         return reply.code(409).send({ error: err.message, code: "TOKEN_OWNED_BY_OTHER" });
       }
@@ -176,7 +185,9 @@ export function notificationRoutes(app: FastifyInstance) {
     try {
       await updateNotificationSettings(request.body);
     } catch (err) {
-      if (err instanceof NotificationSettingsError) return reply.code(400).send({ error: err.message });
+      if (err instanceof NotificationSettingsError) {
+        return reply.code(SETTINGS_ERROR_STATUS[err.code]).send({ error: err.message, envOverride: err.code === "envOverride" });
+      }
       throw err;
     }
     const settings = getNotificationSettings();
@@ -201,6 +212,11 @@ export function notificationRoutes(app: FastifyInstance) {
    */
   app.post("/v1/admin/settings/notifications/vapid", async (request, reply) => {
     await requireAdmin(request, reply);
+    // First, before the guard: after a failed boot read the view shows no keys
+    // whatever the row holds, so the guard below cannot see a pair to protect.
+    if (!notificationSettingsReadable()) {
+      return reply.code(503).send({ error: "Notification settings could not be read; nothing was saved" });
+    }
     const settings = getNotificationSettings();
     if (settings.vapidPublicKey) {
       const body = (request.body ?? {}) as { regenerate?: unknown };

@@ -57,8 +57,13 @@ describe('webPushBlockedReason', () => {
     expect(webPushBlockedReason(settings())).toMatch(/subject/);
   });
 
-  it('says nothing once there is one', () => {
-    expect(webPushBlockedReason(settings({ vapidSubject: 'mailto:a@b.c' }))).toBeNull();
+  it('names the missing keys once there is a subject', () => {
+    // The API refuses the switch without a key pair as well as without a subject.
+    expect(webPushBlockedReason(settings({ vapidSubject: 'mailto:a@b.c' }))).toMatch(/keys/);
+  });
+
+  it('says nothing once there is a subject and keys', () => {
+    expect(webPushBlockedReason(settings({ vapidSubject: 'mailto:a@b.c', hasVapidKeys: true }))).toBeNull();
   });
 
   it('says nothing about a pinned field, which the switch already refuses', () => {
@@ -78,6 +83,9 @@ describe('describeNotificationError', () => {
     expect(describeNotificationError(new Error('Web push needs a VAPID subject first'))).toMatch(/subject/);
     expect(describeNotificationError(new Error('already has Web Push keys — pass regenerate'))).toMatch(/re-subscribe|Replace/i);
     expect(describeNotificationError(new Error('admin only'))).toMatch(/administrator/);
+    expect(describeNotificationError(new Error('Web push needs VAPID keys — generate them before switching it on'))).toMatch(/Generate them/);
+    expect(describeNotificationError(new Error('ntfy is pinned by the NTFY_ENABLED environment variable'))).toMatch(/environment variable/);
+    expect(describeNotificationError(new Error('Notification settings could not be read; nothing was saved'))).toMatch(/nothing was saved/);
   });
 
   it('describes something that is not an Error too', () => {

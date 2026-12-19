@@ -1,14 +1,14 @@
 /**
  * Registered push tokens, one row per install.
  *
- * Registration is an **upsert on (kind, token) scoped to the owner**: a push
- * service hands one token to one install, so the same value arriving twice is the
- * same device checking in, not a new one. It is never moved to a different
- * account (`saveToken`), because a token is where that person's notifications
- * are delivered. The unique index is what makes the refresh safe under two
- * simultaneous sign-ins.
+ * Registration is an **upsert on (kind, token)**: a push service hands one token
+ * to one install, so the same value arriving twice is the same device checking
+ * in, not a new one. It moves to a different account only when the install that
+ * holds it asks (`saveToken`), because a token is where that person's
+ * notifications are delivered. The unique index is what makes the refresh safe
+ * under two simultaneous sign-ins.
  */
-import { db, and, asc, eq } from "@loxaic/db";
+import { db, and, asc, eq, or } from "@loxaic/db";
 import { notificationTokens } from "@loxaic/db/schema";
 import { endpointRefusal } from "./channels/pushEndpoint.ts";
 
@@ -87,7 +87,8 @@ export class TokenOwnedByOtherError extends Error {
 }
 
 /**
- * Record a device's token. Refuses to move a token between accounts.
+ * Record a device's token. Moves it between accounts only for the install that
+ * holds it.
  *
  * A push token is an address, but it is an address that *delivers that person's
  * notifications*. Reassigning it on sight means anyone who learns somebody's Expo
@@ -96,16 +97,14 @@ export class TokenOwnedByOtherError extends Error {
  * device — or, more quietly, keep it registered to themselves so the real owner's
  * phone never wakes again.
  *
- * So the conflict update is scoped to the row's own owner: a registration from
- * the owner refreshes it, and one from anybody else inserts nothing and throws.
- *
- * The cases that used to rely on reassignment still work:
- * - **switching accounts on one phone**: the app unregisters on sign-out, so the
- *   row is gone before the next account registers the same token;
- * - **a re-sold or wiped phone**: the old token is dead, and Expo answers
- *   `DeviceNotRegistered` on the next attempt, which prunes it — after that the
- *   new owner's registration succeeds. Until then they get this error, which is
- *   the correct answer to "this address is somebody else's mailbox".
+ * So the conflict update applies only when the row is the caller's own, or when
+ * the request names the **same `deviceId`** the row was registered with — the
+ * install itself, now signed in to another account. That second case is a phone
+ * whose sign-out could not unregister (offline, or a session that had already
+ * expired, so the DELETE was refused): without it the token stays with the old
+ * account, which keeps being told on a phone somebody else now uses, and the new
+ * account is refused for as long as the install lives. A token alone, from a
+ * different install, inserts nothing and throws.
  */
 export async function saveToken(input: {
   userId: string;
@@ -123,11 +122,12 @@ export async function saveToken(input: {
     })
     .onConflictDoUpdate({
       target: [notificationTokens.kind, notificationTokens.token],
-      set: { deviceId: input.deviceId, lastSeenAt: new Date() },
+      set: { userId: input.userId, deviceId: input.deviceId, lastSeenAt: new Date() },
       // The update's `WHERE` is evaluated against the existing row: it is what
-      // makes this "refresh mine, refuse anybody else's" in one statement, with
-      // no read-then-write window to race. `setWhere`, not the deprecated `where`.
-      setWhere: eq(notificationTokens.userId, input.userId),
+      // makes this "refresh mine, or move it for the install that holds it, refuse
+      // anybody else" in one statement, with no read-then-write window to race.
+      // `setWhere`, not the deprecated `where`.
+      setWhere: or(eq(notificationTokens.userId, input.userId), eq(notificationTokens.deviceId, input.deviceId)),
     })
     .returning({ id: notificationTokens.id });
   if (rows.length > 0) return;

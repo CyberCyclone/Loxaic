@@ -85,9 +85,10 @@ trigger to a device; a caller hands it a `NotificationDraft` and forgets about i
 
 ## Tokens and configuration
 
-- `saveToken` scopes its upsert to the owner and throws `TokenOwnedByOtherError`, which
-  `POST /v1/notifications/tokens` answers 409: a token never changes account. The
-  owner deletes it first.
+- `saveToken` updates a conflicting row only when it is the caller's own or carries the
+  same `deviceId` (the install itself, now on another account); anything else throws
+  `TokenOwnedByOtherError`, which `POST /v1/notifications/tokens` answers 409. A token
+  alone never moves an account's notifications to another install.
 - A password change drops the account's every registration (`deleteUserTokens`), as it
   drops every session. It is safe because a signed-in device re-registers on the new
   token; nothing may add a local "already registered" guard to that path.
@@ -97,9 +98,11 @@ trigger to a device; a caller hands it a `NotificationDraft` and forgets about i
   through the typed query API: the raw-driver read hands back a zone-less timestamp and
   `isBanned` misjudges every row on it.
 - `updateNotificationSettings` and `storeVapidKeys` refuse to write when the boot read
-  failed, rather than replacing the row with defaults, and `webPushIsUsable()` validates
-  the **merged** value — a request that switches Web Push on must carry a usable VAPID
-  subject and both key halves.
+  failed (503), rather than replacing the row with defaults, and `webPushIsUsable()`
+  validates the **merged** value — a request that switches Web Push on must carry a
+  usable VAPID subject and both key halves. The subject judged is the effective one:
+  `VAPID_SUBJECT` counts, as the admin UI has no subject field.
+- A write to an env-pinned channel throws `envOverride` (409), never drops silently.
 
 ## Read state
 

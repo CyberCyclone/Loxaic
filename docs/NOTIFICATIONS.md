@@ -97,12 +97,15 @@ push module.
 
 ### Browser Web Push
 
-1. Generate keys: `POST /v1/admin/settings/notifications/vapid` as an admin, or set
-   `VAPID_SUBJECT` and let the first enable generate them.
-2. Turn **Web push** on in **Settings → Server → Notifications**.
-3. Load the web app over **HTTPS**. A plain `http://` origin on a LAN address has no
+1. Set `VAPID_SUBJECT` on the server to a `mailto:` address or an `https:` URL the
+   push services can reach you at. The admin UI has no field for it.
+2. Generate keys: **Generate keys** in **Settings → Server → Notifications**, or
+   `POST /v1/admin/settings/notifications/vapid` as an admin. Nothing generates them
+   for you, and web push refuses to switch on without them.
+3. Turn **Web push** on in the same place.
+4. Load the web app over **HTTPS**. A plain `http://` origin on a LAN address has no
    service worker and no push service; this is the browser's rule, not Loxaic's.
-4. On iPhone, **Share → Add to Home Screen** first. A tab cannot be woken.
+5. On iPhone, **Share → Add to Home Screen** first. A tab cannot be woken.
 
 ### ntfy
 

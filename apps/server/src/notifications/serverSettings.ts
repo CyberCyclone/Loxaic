@@ -90,15 +90,20 @@ export async function loadNotificationSettings(): Promise<void> {
   }
 }
 
+/** `VAPID_SUBJECT`, or undefined. An empty value means unset, as `envBool` treats
+ * it: `VAPID_SUBJECT=` in an operator's env file must not shadow a subject saved
+ * from the admin UI. */
+function envSubject(): string | undefined {
+  // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- an empty value must fall through to the stored subject; ?? would keep "" and blank it.
+  return process.env.VAPID_SUBJECT?.trim() || undefined;
+}
+
 export function getNotificationSettings(): NotificationServerSettingsView {
   const stored = loadFailed ? {} : persisted;
   const expoEnv = envBool("EXPO_PUSH_ENABLED");
   const webEnv = envBool("WEB_PUSH_ENABLED");
   const ntfyEnv = envBool("NTFY_ENABLED");
-  // An empty value means unset, as `envBool` above treats it: `VAPID_SUBJECT=` in
-  // an operator's env file must not shadow a subject saved from the admin UI.
-  // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing -- an empty value must fall through to the stored subject; ?? would keep "" and blank it.
-  const subject = process.env.VAPID_SUBJECT || undefined;
+  const subject = envSubject();
   return {
     expoPush: expoEnv ?? (loadFailed ? false : (stored.expoPush ?? DEFAULTS.expoPush)),
     webPush: webEnv ?? (loadFailed ? false : (stored.webPush ?? DEFAULTS.webPush)),
@@ -135,12 +140,23 @@ function webPushIsUsable(s: NotificationServerSettings): true | string {
   return true;
 }
 
+/** `invalid` is the request's fault (400), `envOverride` names a field the
+ * environment pins (409, as every other settings route answers it), and
+ * `unavailable` is a server whose boot read failed (503). */
+export type NotificationSettingsErrorCode = "invalid" | "envOverride" | "unavailable";
+
 export class NotificationSettingsError extends Error {
-  constructor(message: string) {
+  readonly code: NotificationSettingsErrorCode;
+  constructor(message: string, code: NotificationSettingsErrorCode = "invalid") {
     super(message);
     this.name = "NotificationSettingsError";
+    this.code = code;
   }
 }
+
+const ENV_NAME = { expoPush: "EXPO_PUSH_ENABLED", webPush: "WEB_PUSH_ENABLED", ntfy: "NTFY_ENABLED" } as const;
+
+const UNAVAILABLE = "Notification settings could not be read; nothing was saved";
 
 /** Validates and persists a change. Partial, like every other settings patch.
  * Web push refuses to be turned on without a subject *and* keys: a browser's
@@ -154,24 +170,32 @@ export async function updateNotificationSettings(input: unknown): Promise<Notifi
   // write that must not happen until the read works again. (The merge below is
   // done in the database, so the row itself is safe either way; refusing is
   // about not *saving* a change an admin cannot see the effect of.)
-  if (loadFailed) throw new NotificationSettingsError("Notification settings could not be read; nothing was saved");
+  if (loadFailed) throw new NotificationSettingsError(UNAVAILABLE, "unavailable");
   const raw = input as Record<string, unknown>;
   const env = getNotificationSettings().envOverrides;
   const patch: Partial<NotificationServerSettings> = {};
 
-  if (typeof raw.expoPush === "boolean" && !env.expoPush) patch.expoPush = raw.expoPush;
-  if (typeof raw.ntfy === "boolean" && !env.ntfy) patch.ntfy = raw.ntfy;
-  if (typeof raw.webPush === "boolean" && !env.webPush) patch.webPush = raw.webPush;
+  for (const field of ["expoPush", "ntfy", "webPush"] as const) {
+    if (typeof raw[field] !== "boolean") continue;
+    // Refused, not dropped: a write the server ignores answers 200 and looks
+    // like it worked (`apps/server/AGENTS.md`: an env-pinned field answers 409).
+    if (env[field]) {
+      throw new NotificationSettingsError(`${field} is pinned by the ${ENV_NAME[field]} environment variable`, "envOverride");
+    }
+    patch[field] = raw[field];
+  }
   if (typeof raw.vapidSubject === "string" && raw.vapidSubject.trim()) {
     patch.vapidSubject = raw.vapidSubject.trim();
   }
 
   // Validated against the row this patch would produce, not against the row
   // before it: `{ webPush: true, vapidSubject: "mailto:…" }` is a complete
-  // request, and `{ webPush: true }` with no keys anywhere is not.
+  // request, and `{ webPush: true }` with no keys anywhere is not. The subject
+  // judged is the one sends will sign with, so `VAPID_SUBJECT` counts: the admin
+  // UI has no subject field, and the env var is how most deployments set it.
   const mergedStored = storedWith(patch);
   if (mergedStored.webPush) {
-    const verdict = webPushIsUsable(mergedStored);
+    const verdict = webPushIsUsable({ ...mergedStored, vapidSubject: envSubject() ?? mergedStored.vapidSubject });
     if (verdict !== true) throw new NotificationSettingsError(verdict);
   }
 
@@ -188,8 +212,13 @@ export async function updateNotificationSettings(input: unknown): Promise<Notifi
     })
     .returning({ value: serverSettings.value });
   persisted = coerce(row.value);
-  loadFailed = false;
   return getNotificationSettings();
+}
+
+/** False after a failed boot read: the view then says "off, no keys" whatever
+ * the row holds, and every write refuses. */
+export function notificationSettingsReadable(): boolean {
+  return !loadFailed;
 }
 
 /**
@@ -201,6 +230,11 @@ export async function updateNotificationSettings(input: unknown): Promise<Notifi
  * keys.
  */
 export async function storeVapidKeys(keys: { publicKey: string; privateKeyEnc: string }): Promise<void> {
+  // After a failed boot read the view says "no keys" whatever the row holds, so
+  // the route's "already has keys" guard cannot see them, and this write would
+  // put a fresh pair over the real one: every browser subscription lost. Refused
+  // until a read works, exactly as `updateNotificationSettings` is.
+  if (loadFailed) throw new NotificationSettingsError(UNAVAILABLE, "unavailable");
   const patch = { vapidPublicKey: keys.publicKey, vapidPrivateKeyEnc: keys.privateKeyEnc };
   const [row] = await db
     .insert(serverSettings)
@@ -211,7 +245,6 @@ export async function storeVapidKeys(keys: { publicKey: string; privateKeyEnc: s
     })
     .returning({ value: serverSettings.value });
   persisted = coerce(row.value);
-  loadFailed = false;
 }
 
 /** For tests. */
