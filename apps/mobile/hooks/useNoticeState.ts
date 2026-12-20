@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ServerMessage } from '@loxaic/api-client';
 import { NOTICE_DURATION_MS, shouldShowNotice, type Notice } from '@/lib/notificationCore';
-import { marksFromNotice } from '@/lib/unreadStore';
-import { setUnreadMarks } from './useUnread';
 
 /**
  * The shell's notice: the newest thing that happened in a conversation this
@@ -114,8 +112,6 @@ export function dismissNotice(): void {
  * surface can call this from its `onmessage` without filtering first. */
 export function observeNotice(message: ServerMessage, openConversationId: string | null): void {
   if (message.type !== 'notification.item') return;
-  // The thread's dot, live: the list only carries marks when it loads.
-  setUnreadMarks(marksFromNotice(message.conversation_id, openConversationId));
   showNotice(
     {
       notificationId: message.notification_id,

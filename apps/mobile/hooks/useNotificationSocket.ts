@@ -3,6 +3,8 @@ import { createChatSocket, type ServerMessage } from '@loxaic/api-client';
 import { useEndpoint } from '@/hooks/useEndpoint';
 import { useSession } from '@/lib/session';
 import { getOpenConversation, observeNotice } from '@/hooks/useNoticeState';
+import { setUnreadMarks } from '@/hooks/useUnread';
+import { marksFromNotice } from '@/lib/unreadStore';
 
 /**
  * The socket that carries notifications.
@@ -48,6 +50,12 @@ export function useNotificationSocket(): void {
       // rather than guessing. Without it a banner would be raised over the very
       // thread carrying the answer — the one case it must never do.
       observeNotice(event, getOpenConversation());
+      // And the thread's dot, live: a list carries marks only when it loads. Here
+      // rather than in `observeNotice`, which every socket calls and which stays
+      // free of the unread store's session and connection imports.
+      if (event.type === 'notification.item') {
+        setUnreadMarks(marksFromNotice(event.conversation_id, getOpenConversation()));
+      }
     };
 
     const connect = () => {
