@@ -657,15 +657,31 @@ describe("sub-agents", () => {
     expect((await snapshotOf(streamId)).pending_approval).toBeUndefined();
     const callId = approval?.call_id ?? "";
 
-    // Naming the wrong run answers nothing — the parent holds no such call.
-    await answerApproval(userId, callId, false, streamId);
+    // Naming the wrong run answers nothing — the parent holds no such call —
+    // and says so to the owner, whose device then fetches the run afresh.
+    expect(await answerApproval(userId, callId, false, streamId)).toEqual({
+      stale: { callId, streamId, conversationId: convId },
+    });
     expect(getRun(info.streamId)?.approvals.has(callId)).toBe(true);
-    // A stranger, a viewer: nothing.
-    await answerApproval(strangerId, callId, false, info.streamId);
+    // A stranger, a viewer: nothing, and not even that it went nowhere.
+    expect(await answerApproval(strangerId, callId, false, info.streamId)).toBeNull();
+    expect(await answerApproval(strangerId, callId, false, streamId)).toBeNull();
     expect(getRun(info.streamId)?.approvals.has(callId)).toBe(true);
+    // Anything but a run's id is not looked up at all.
+    const getMeta = vi.spyOn(getStreamBroker(), "getMeta");
+    try {
+      expect(await answerApproval(userId, callId, false, "not-a-run")).toBeNull();
+      expect(getMeta).not.toHaveBeenCalled();
+    } finally {
+      getMeta.mockRestore();
+    }
 
     // The owner, naming the child's run.
-    await answerApproval(userId, callId, false, info.streamId);
+    expect(await answerApproval(userId, callId, false, info.streamId)).toBeNull();
+    // A second answer from another device finds it gone.
+    expect(await answerApproval(userId, callId, true, info.streamId)).toEqual({
+      stale: { callId, streamId: info.streamId, conversationId: child.id },
+    });
     await waitFor("the parent to end", ended(convId));
     const [childResult] = await resultsOf(child.id);
     expect(childResult).toMatchObject({ ok: false, output: "User denied this tool call." });

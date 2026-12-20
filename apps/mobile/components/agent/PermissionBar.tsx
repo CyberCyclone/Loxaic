@@ -44,6 +44,14 @@ interface PermissionBarProps {
   /** Offer the Details sheet (#267). Not where the bar is itself a sheet's
    * footer — sheets never stack; the call's card above it expands instead. */
   detailsSheet?: boolean;
+  /** The answers' ids where they predate the bar (chat's, from its sheet);
+   * `<testIDBase>.deny` and so on otherwise. */
+  ids?: { deny: string; allow: string; allowAlways: string; rule: string };
+  denyLabel?: string;
+  /** What the model said alongside the call, for the Details sheet. */
+  reason?: string;
+  /** An answer was sent and the server has not confirmed it yet. */
+  answering?: boolean;
 }
 
 export function PermissionBar({
@@ -61,6 +69,10 @@ export function PermissionBar({
   source,
   testIDBase = 'agent.permission',
   detailsSheet = true,
+  ids,
+  denyLabel,
+  reason,
+  answering = false,
 }: PermissionBarProps) {
   const { user } = useSession();
   const view = permissionBarView({ tool, mode, granterUserId, rules, check }, user?.id, selectorMode);
@@ -105,17 +117,26 @@ export function PermissionBar({
         summary={summary === '{}' ? undefined : summary}
       />
       <ApprovalNotes view={view} offerAlways={offerAlways} deadline={deadline} testIDBase={testIDBase} />
+      {answering ? (
+        <Text testID={`${testIDBase}.answering`} size="xs" className="text-muted-foreground">
+          Sending your answer…
+        </Text>
+      ) : null}
       <ApprovalActions
         view={view}
         onAllow={onAllow}
         onAllowAlways={onAllowAlways}
         onDeny={onDeny}
-        ids={{
-          deny: `${testIDBase}.deny`,
-          allow: `${testIDBase}.allow`,
-          allowAlways: `${testIDBase}.allowAlways`,
-          rule: `${testIDBase}.rule`,
-        }}
+        disabled={answering}
+        denyLabel={denyLabel}
+        ids={
+          ids ?? {
+            deny: `${testIDBase}.deny`,
+            allow: `${testIDBase}.allow`,
+            allowAlways: `${testIDBase}.allowAlways`,
+            rule: `${testIDBase}.rule`,
+          }
+        }
         leading={
           detailsSheet ? (
             // Reading, not answering: stays enabled offline.
@@ -139,6 +160,8 @@ export function PermissionBar({
           tool={tool}
           args={args}
           source={source}
+          reason={reason}
+          denyLabel={denyLabel}
           deadline={deadline}
           mode={mode}
           selectorMode={selectorMode}
@@ -148,6 +171,7 @@ export function PermissionBar({
           onAllow={answer(onAllow)}
           onAllowAlways={onAllowAlways ? answer(onAllowAlways) : undefined}
           onDeny={answer(onDeny)}
+          answering={answering}
         />
       ) : null}
     </VStack>

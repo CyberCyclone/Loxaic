@@ -146,7 +146,9 @@ export function createDelivery(
     // describes a run parked on a person, which cannot be answered once the
     // stream has ended — so advertising one to a client catching up is
     // offering a button that does nothing. `reviewing` is the same: a run that
-    // ended mid-review leaves no `run.review.end` (progress-review.ts).
+    // ended mid-review leaves no `run.review.end` (progress-review.ts), and so
+    // is `checking`: a stop that lands mid-check ends the stream before any
+    // `check.end` a client could wait for.
     //
     // Stripped here rather than in `foldSnapshot`, which is pure over the
     // record log and cannot see the terminal status: `producer.end` writes no
@@ -160,7 +162,7 @@ export function createDelivery(
     const snapshot: StreamSnapshot =
       status === "active"
         ? folded
-        : (({ pending_approval: _a, pending_device_request: _d, reviewing: _r, subagents, reviews, ...rest }) => ({
+        : (({ pending_approval: _a, pending_device_request: _d, reviewing: _r, checking: _c, subagents, reviews, ...rest }) => ({
             ...rest,
             // A review the run ended under never finished: no card for it.
             ...(reviews && settledRunReviews(reviews).length ? { reviews: settledRunReviews(reviews) } : {}),

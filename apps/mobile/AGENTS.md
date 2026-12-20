@@ -76,6 +76,7 @@ The one frontend (Expo + expo-router + gluestack-ui v5 + UniWind) for iOS, Andro
 
 - Never read a waiting approval's mode from the mode selector — the selector is the next message's mode.
 - The selector follows the thread on screen only through `followSelector` (`lib/modeSelector.ts`); never reset it to a fixed mode on load, reconnect or thread switch.
+- Every state a live run can be in has a `RunPhase` (`lib/runPhase.ts`). The run status line, the typing indicator's words and each tool card's state all come from one `threadRunView` per screen; never decide any of them elsewhere.
 
 ### Updates (`expo-updates.ts`)
 
@@ -89,6 +90,8 @@ The one frontend (Expo + expo-router + gluestack-ui v5 + UniWind) for iOS, Andro
 - Read the clock once per socket message in the handler (`arrivedAt` in `onEvent`) and pass it down; never call `Date.now()` inside a fold or a state updater (React may defer or repeat it).
 - Socket hooks never listen to AppState; the connection monitor owns that listener and asks for a replacement through `onReconnectRequest`.
 - Every approval answer, the thread's own included, names the stream it arrived on (`toPendingApproval`'s `streamId`, `approvalStreamId`) — an unnamed answer can run another thread's call.
+- A prompt clears only on the server's word (`approval.resolved`, its call's `tool.result`, the run's end). An answer marks it `answeringAt` (`withAnswering`); one unconfirmed after `ANSWER_CONFIRM_MS`, or met with `approval.stale`, gets its buttons back (`withoutAnswering`) and the run is asked for afresh (a subscribe at cursor 0). A resync keeps a question already answered here answering (`pendingAfterSnapshot`).
+- A `stream.sync` for an active run always sets its prompt, whatever stream tracking named last. A thread whose `conversation.run` activity says `awaiting_approval` with no prompt or location request here (`approvalMissing`) asks for its run afresh.
 - An answer sent after an OS prompt or a position fix goes through `sendWhenOpen`: on Android those background the app and replace its socket. Call expo-location's `request…PermissionsAsync` only when `get…` is not already granted, and never let it show Play's settings dialog (`mayShowUserSettingsDialog: false`).
 
 ### Promotion: local id to real id

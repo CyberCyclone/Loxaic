@@ -42,8 +42,17 @@ import { applyRewound, rewindClearsLiveRun, restoreReportLine } from '@/lib/rewi
 import { useOlderMessages } from './useOlderMessages';
 import { applyEventToMsgs, applySnapshotToMsgs, isServerConvId, reconstructMessages } from '@/lib/streamMessages';
 import { todosInMessages } from '@/lib/todos';
-import { approvalStreamId } from '@/lib/pendingWaits';
 import {
+  ANSWER_CONFIRM_MS,
+  approvalStreamId,
+  pendingAfterSnapshot,
+  restoringApproval,
+  staleFor,
+  withAnswering,
+  withoutAnswering,
+} from '@/lib/pendingWaits';
+import {
+  answeringKeyOf,
   runLevelAfterEnd,
   runLevelAfterEvent,
   runLevelAfterRewind,
@@ -62,10 +71,11 @@ import { foldPromptCache } from '@/lib/promptCache';
 import { foldStageCard, isStageActive, shouldInstallStageSnapshot, type StageCard } from '@/lib/stageCard';
 import type { Promotion } from '@/lib/mcpSwitches';
 import { useToastHelper } from './useToastHelper';
-import { localRunStart } from '@/lib/runStart';
+import { localRunStart, syncFollowsRun } from '@/lib/runStart';
 import { ConversationWatches } from '@/lib/conversationWatch';
 import { rowBadgesFor, useRunNotices } from './useRunNotices';
 import { setOpenConversation, useNoticeState } from './useNoticeState';
+import type { RunNotice } from '@/lib/runWatch';
 import { isSubAgentEvent } from '@/lib/subAgents';
 import { useRunReviewState } from './useRunReviewState';
 import { useSubAgentState } from './useSubAgentState';
@@ -87,11 +97,18 @@ interface StreamState {
    * until the reply's first output. */
   promptCache?: PromptCacheStatus | null;
   responseStartedAt: number;
+  /** See useChatSession's StreamState. */
+  startedAt?: number;
   model: string;
 }
 
 /** Minimum spacing between resync requests for the same stream. */
 const RESYNC_COOLDOWN_MS = 500;
+/** As useChatSession's: how long "awaiting approval" may go without a prompt
+ * here before the run is asked for afresh, and at most how often. */
+const RESTORE_DELAY_MS = 1_500;
+const RESTORE_COOLDOWN_MS = 15_000;
+const RESTORE_ANSWER_MS = 5_000;
 
 /** This hook's socket, as the connection monitor knows it. */
 const SOCKET_KEY = 'agent';
@@ -290,7 +307,14 @@ export function useAgentSession(
   // This thread's sub-agents, and the transcript of whichever one's panel is
   // open. A child's own stream arrives on this socket under a conversation id
   // that is not a run's, so the handler below asks this first — see the hook.
-  const subAgents = useSubAgentState({ wsRef, cursorsRef, showToast });
+  /** Asks for a thread's run afresh — see useChatSession. */
+  const resyncRun = useCallback((convId: string, streamId?: string) => {
+    const ws = wsRef.current;
+    if (!ws) return;
+    const stream = streamId ?? streamingByConvRef.current[convId]?.streamId;
+    subscribeStreams(ws, convId, stream ? { [stream]: 0 } : {});
+  }, []);
+  const subAgents = useSubAgentState({ wsRef, cursorsRef, showToast, resyncParent: resyncRun });
   // Every review's card, a thread's and a sub-agent's alike — see the hook.
   const runReviews = useRunReviewState();
   const { loadFor: loadRunReviews, onSync: onReviewSync, onEvent: onReviewEvent, onEnd: onReviewEnd } = runReviews;
@@ -322,6 +346,7 @@ export function useAgentSession(
     loadFor: loadSubAgents,
     resubscribe: resubscribeSubAgents,
     forgetSpawnedBy,
+    onStale: onSubAgentStale,
   } = subAgents;
 
   const setStreamingByConv = useCallback(
@@ -338,6 +363,11 @@ export function useAgentSession(
     },
     [],
   );
+
+  /** When each thread last asked for its run afresh (`restoring`). */
+  const restoreAskedAtRef = useRef<Partial<Record<string, number>>>({});
+  /** Per conversation, the notice whose fresh look brought no prompt. */
+  const [restoreSpent, setRestoreSpent] = useState<Partial<Record<string, RunNotice>>>({});
 
   const clearStream = useCallback(
     (id: string) => {
@@ -568,13 +598,17 @@ export function useAgentSession(
       serverNow?: number,
     ) => {
       // A reconnect's catch-up re-syncs the conversation's last few runs,
-      // not just the current one — an older, already-finished run's sync
-      // must not overwrite the state of a genuinely still-active *different*
-      // run. Only applied if this sync is for the stream being tracked, or
-      // nothing is tracked yet.
-      const tracked = streamingByConvRef.current[convId];
-      if (tracked && tracked.streamId !== streamId) return;
-      setRunLevels((prev) => ({ ...prev, [convId]: runLevelFromSnapshot(snapshot, status, streamId, Date.now(), serverNow) }));
+      // not just the current one — an older run's sync must not overwrite
+      // the state of a genuinely still-active *different* run. Applied only
+      // where the sync follows the run (`syncFollowsRun`; the caller checks),
+      // which a newer active run's does — see useChatSession.
+      const fresh = runLevelFromSnapshot(snapshot, status, streamId, Date.now(), serverNow);
+      // A resync is not an answer: a question this device already answered
+      // stays "answering" (lib/pendingWaits.ts).
+      setRunLevels((prev) => ({
+        ...prev,
+        [convId]: { ...fresh, pendingApproval: pendingAfterSnapshot(runLevelOf(prev, convId).pendingApproval, fresh.pendingApproval) },
+      }));
     };
 
     const onEvent = (event: ServerMessage) => {
@@ -650,7 +684,8 @@ export function useAgentSession(
         updateRunMsgs(convId, (msgs) =>
           applySnapshotToMsgs(msgs, event.snapshot, { olderUnloaded: hasOlderHistory(convId), serverNow: event.server_now, now: arrivedAt }),
         );
-        applyRunLevelState(convId, event.stream_id, event.snapshot, event.status, event.server_now);
+        const follows = syncFollowsRun(streamingByConvRef.current[convId], event);
+        if (follows) applyRunLevelState(convId, event.stream_id, event.snapshot, event.status, event.server_now);
         const stageSnapshot = event.snapshot.context_stage;
         if (stageSnapshot) {
           setStageCardByConv((prev) => {
@@ -662,7 +697,7 @@ export function useAgentSession(
         if (event.status !== 'active') {
           const tracked = streamingByConvRef.current[convId];
           if (!tracked || tracked.streamId === event.stream_id) clearStream(convId);
-        } else {
+        } else if (follows) {
           // Synchronously, before any further event can be handled.
           cursorsRef.current[event.stream_id] = event.seq;
           // A compaction's model is on its summary message.
@@ -679,6 +714,7 @@ export function useAgentSession(
                     promptCache: event.snapshot.prompt_cache ?? null,
                     // From the run's real start — see lib/runStart.ts.
                     responseStartedAt: localRunStart(event.started_at, event.server_now),
+                    ...(event.started_at !== undefined ? { startedAt: event.started_at } : {}),
                     model: assistantMsg?.model ?? '',
                   },
           }));
@@ -795,6 +831,18 @@ export function useAgentSession(
       } else if (event.type === 'conversation.mode') {
         // The owner picked or sent on another device (or this one).
         recordThreadMode(event.conversation_id, event.mode);
+      } else if (event.type === 'approval.stale') {
+        // An answer that reached nothing — see useChatSession.
+        for (const [convId, level] of Object.entries(runLevelsRef.current)) {
+          if (!staleFor(level?.pendingApproval, event.call_id, event.stream_id)) continue;
+          updateRunLevel(convId, (prev) => {
+            const next = withoutAnswering(prev.pendingApproval);
+            return next === prev.pendingApproval ? prev : { ...prev, pendingApproval: next };
+          });
+          resyncRun(convId, event.stream_id ?? level?.pendingApproval?.streamId);
+        }
+        // Or a sub-agent's question answered here.
+        onSubAgentStale(event.call_id, event.stream_id);
       } else if (event.type === 'conversation.limits') {
         // See useChatSession.
         runLimits?.current?.onChange(event.conversation_id, {
@@ -932,7 +980,7 @@ export function useAgentSession(
       untrackSocket(SOCKET_KEY);
       wsRef.current?.close();
     };
-  }, [token, endpoint, serverKey, updateRunMsgs, setActiveId, setRunLevels, updateRunLevel, showToast, clearStream, setStreamingByConv, promotePendingUserMsg, hasOlderHistory, isSubAgentConv, onSubAgentEvent, onSubAgentSync, onSubAgentStreamSync, onSubAgentStreamEvent, onSubAgentStreamEnd, resubscribeSubAgents, forgetSpawnedBy, forgetRemovedCursor, observeRunNotice, onRunSocketOpen, recordThreadMode, refreshThreadMode, runLimits, loadRunReviews, onReviewSync, onReviewEvent, onReviewEnd, onNotice]);
+  }, [token, endpoint, serverKey, updateRunMsgs, setActiveId, setRunLevels, updateRunLevel, showToast, clearStream, setStreamingByConv, promotePendingUserMsg, hasOlderHistory, isSubAgentConv, onSubAgentEvent, onSubAgentSync, onSubAgentStreamSync, onSubAgentStreamEvent, onSubAgentStreamEnd, resubscribeSubAgents, forgetSpawnedBy, forgetRemovedCursor, observeRunNotice, onRunSocketOpen, recordThreadMode, refreshThreadMode, runLimits, loadRunReviews, onReviewSync, onReviewEvent, onReviewEnd, onNotice, resyncRun, onSubAgentStale]);
 
   // The selector follows the thread on screen (#311): its live run's mode,
   // else its last one, on opening it, on a load and on a reconnect; and the
@@ -1198,30 +1246,57 @@ export function useAgentSession(
     return approvalStreamId(runLevelOf(runLevelsRef.current, id).pendingApproval, callId, id ? streamingByConvRef.current[id]?.streamId : undefined);
   }, []);
 
-  // The answered prompt closes on the thread it was on — only that one, and
-  // only if it is still the prompt that was answered.
-  const clearApproval = useCallback((callId: string) => {
+  // The answered prompt stays on the thread it was on, buttons held, until the
+  // server says the answer landed — see useChatSession.
+  const markAnswering = useCallback((callId: string) => {
     const id = activeIdRef.current;
     if (!id) return;
-    updateRunLevel(id, (prev) => (prev.pendingApproval?.callId === callId ? { ...prev, pendingApproval: null } : prev));
+    const now = Date.now();
+    updateRunLevel(id, (prev) => {
+      const next = withAnswering(prev.pendingApproval, callId, now);
+      return next === prev.pendingApproval ? prev : { ...prev, pendingApproval: next };
+    });
   }, [updateRunLevel]);
 
-  // Closes only once the answer is on the wire — see useChatSession (#231).
+  // An answer unconfirmed in time brings the prompt back and asks for the run
+  // afresh — see useChatSession. Timed again only when the set of answers on
+  // their way changes, not on every streamed event: read from the ref.
+  const answeringKey = useMemo(() => answeringKeyOf(runLevels), [runLevels]);
+  useEffect(() => {
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    for (const [convId, level] of Object.entries(runLevelsRef.current)) {
+      const pending = level?.pendingApproval;
+      const sentAt = pending?.answeringAt;
+      if (!pending || sentAt === undefined) continue;
+      timers.push(
+        setTimeout(() => {
+          updateRunLevel(convId, (prev) => {
+            if (prev.pendingApproval?.callId !== pending.callId || prev.pendingApproval.answeringAt !== sentAt) return prev;
+            return { ...prev, pendingApproval: withoutAnswering(prev.pendingApproval) };
+          });
+          resyncRun(convId, pending.streamId);
+        }, Math.max(0, sentAt + ANSWER_CONFIRM_MS - Date.now())),
+      );
+    }
+    return () => { timers.forEach(clearTimeout); };
+  }, [answeringKey, updateRunLevel, resyncRun]);
+
+  // Closes only once the server confirms the answer — see useChatSession (#231).
   const handleApprove = useCallback((callId: string) => {
     if (isOffline() || !wsRef.current || !approveTool(wsRef.current, callId, approvalStream(callId))) {
       showToast(NOT_SENT_RECONNECTING, 4000);
       return;
     }
-    clearApproval(callId);
-  }, [approvalStream, clearApproval, showToast]);
+    markAnswering(callId);
+  }, [approvalStream, markAnswering, showToast]);
 
   const handleDeny = useCallback((callId: string) => {
     if (isOffline() || !wsRef.current || !denyTool(wsRef.current, callId, approvalStream(callId))) {
       showToast(NOT_SENT_RECONNECTING, 4000);
       return;
     }
-    clearApproval(callId);
-  }, [approvalStream, clearApproval, showToast]);
+    markAnswering(callId);
+  }, [approvalStream, markAnswering, showToast]);
 
   /** "Allow always" (#266): the same answer as Allow, with the request that
    * the tool stop asking. The server records it, for this run and later ones,
@@ -1233,8 +1308,8 @@ export function useAgentSession(
       showToast(NOT_SENT_RECONNECTING, 4000);
       return;
     }
-    clearApproval(callId);
-  }, [approvalStream, clearApproval, showToast]);
+    markAnswering(callId);
+  }, [approvalStream, markAnswering, showToast]);
 
   const handleFork = useCallback(
     (id: string) => {
@@ -1342,7 +1417,29 @@ export function useAgentSession(
   const changedFiles = useMemo(() => (activeRun ? computeChangedFiles(activeRun.msgs) : []), [activeRun]);
   const todos = useMemo(() => (activeRun ? todosInMessages(activeRun.msgs) : null), [activeRun]);
   const activeStream = activeId ? streamingByConv[activeId] : undefined;
-  const { runState, pendingApproval, reviewing, iteration, queuePosition } = runLevelOf(runLevels, activeId);
+  const { runState, pendingApproval, reviewing, iteration, queuePosition, checking } = runLevelOf(runLevels, activeId);
+  // The server says the open thread's run waits on a person, and this device
+  // has no prompt for it, one fresh look per notice — see useChatSession.
+  const activeNotice = activeId ? runNotices[activeId] : undefined;
+  const restoring = activeId !== null && restoringApproval(activeNotice, restoreSpent[activeId], pendingApproval, null);
+  useEffect(() => {
+    if (!restoring || !activeId || !activeNotice) return;
+    const convId = activeId;
+    const notice = activeNotice;
+    const ask = setTimeout(() => {
+      const now = Date.now();
+      if (now - (restoreAskedAtRef.current[convId] ?? 0) < RESTORE_COOLDOWN_MS) return;
+      restoreAskedAtRef.current[convId] = now;
+      resyncRun(convId);
+    }, RESTORE_DELAY_MS);
+    const giveUp = setTimeout(() => {
+      setRestoreSpent((prev) => (prev[convId] === notice ? prev : { ...prev, [convId]: notice }));
+    }, RESTORE_DELAY_MS + RESTORE_ANSWER_MS);
+    return () => {
+      clearTimeout(ask);
+      clearTimeout(giveUp);
+    };
+  }, [restoring, activeId, activeNotice, resyncRun]);
   // Overlaid on whatever the server last said, rather than replacing it: the
   // run genuinely is still running until its stream ends, and the events that
   // keep arriving until then would otherwise overwrite this the moment the
@@ -1373,6 +1470,11 @@ export function useAgentSession(
     selectRun,
     /** Per-row running badges for the thread list (#282), keyed by run id. */
     runStatus: rowBadgesFor(runNotices, stoppingConvId),
+    /** The open thread's call under auto mode's permission check, or null. */
+    checking,
+    /** The server says the open thread waits on a person this device has no
+     * prompt for yet; the run has been asked for afresh. */
+    restoring,
     mode,
     runState: effectiveRunState,
     busy,

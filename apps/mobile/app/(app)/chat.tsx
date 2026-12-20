@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform } from 'react-native';
 import { MessagesSquare } from 'lucide-react-native';
 import type { McpOverrides, ThinkingLevel } from '@loxaic/types';
-import { disconnectedCopy, requireServer, showsDisconnected, useConnection } from '@/lib/connection';
+import { disconnectedCopy, requireServer, showsDisconnected, useConnection, useServerReachable } from '@/lib/connection';
 import { Box } from '@/components/ui/box';
 import { HStack } from '@/components/ui/hstack';
 import { VStack } from '@/components/ui/vstack';
@@ -16,10 +16,13 @@ import { MessageList } from '@/components/chat/MessageList';
 import { FavouriteQuestions } from '@/components/chat/FavouriteQuestions';
 import { LocationPrompt } from '@/components/chat/LocationPrompt';
 import { deviceRequestKey } from '@/lib/deviceRequest';
-import { CHAT_APPROVAL_IDS, ToolApprovalSheet } from '@/components/agent/ToolApprovalSheet';
+import { CHAT_APPROVAL_IDS } from '@/components/agent/ToolApprovalSheet';
+import { PermissionBar } from '@/components/agent/PermissionBar';
+import { RunStatusLine } from '@/components/chat/RunStatusLine';
+import { ToolCardStatesContext } from '@/components/chat/ToolCardStates';
+import { threadRunView } from '@/lib/runPhase';
 import { ReviewStatus } from '@/components/chat/ReviewStatus';
 import { approvalKey } from '@/lib/pendingWaits';
-import { useOverlayGone } from '@/hooks/useOverlayGone';
 import { useRunReviews } from '@/hooks/useRunReviews';
 import { RunReviewContext } from '@/components/chat/RunReviewContext';
 import { RunReviewPanel } from '@/components/chat/RunReviewPanel';
@@ -82,6 +85,8 @@ export default function ChatScreen() {
     queuePosition,
     responseStartedAt,
     pendingApproval,
+    checking,
+    restoring,
     pendingDevice,
     locationAction,
     answerLocation,
@@ -260,23 +265,35 @@ export default function ChatScreen() {
   useEffect(() => {
     if (pendingApproval && reviewPanelOpen) closeReviewPanel();
   }, [pendingApproval, reviewPanelOpen, closeReviewPanel]);
-  // The approval opens by itself, so it waits for whatever is open over the
-  // screen — this one's dialogs and sheets, the composer's `+`, the shell's
-  // Settings — to close and leave: overlays never stack, and on iOS one put
-  // over another is never presented, so the request would sit unseen until
-  // its deadline refused it. The thread list still says "Awaiting approval".
-  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
-  const overlayGone = useOverlayGone(
-    modelModalOpen ||
-      sharingId !== null ||
-      deletingId !== null ||
-      noRoom !== null ||
-      renaming !== null ||
-      rewind.dialog !== null ||
-      stages.dialog !== null ||
-      plusMenuOpen ||
-      runReviews.sheetOpen ||
-      shell.overlayOpen,
+  // What the run is doing or waiting for, and each call's card: one decision
+  // (lib/runPhase.ts) for the status line above the composer, the typing
+  // indicator and the cards, so they never disagree. The approval is a bar in
+  // the page, not a sheet that opens by itself: a sheet had to wait for every
+  // other overlay to close, and on a phone back from the background one could
+  // stay unseen while the run waited on it.
+  const reachable = useServerReachable();
+  const runView = useMemo(
+    () =>
+      threadRunView({
+        msgs: activeConv?.msgs ?? [],
+        live: streaming,
+        stopping,
+        reachable,
+        approval: pendingApproval,
+        location: pendingDevice
+          ? locationAction === 'prompt'
+            ? 'ask'
+            : locationAction === 'waitingForOther'
+              ? 'other'
+              : null
+          : null,
+        restoring,
+        checking,
+        queuePosition,
+        loadingModel,
+        reviewPaused: reviewing === 'paused',
+      }),
+    [activeConv?.msgs, streaming, stopping, reachable, pendingApproval, pendingDevice, locationAction, restoring, checking, queuePosition, loadingModel, reviewing],
   );
 
   const handleRunCommand = useCallback(
@@ -398,6 +415,7 @@ export default function ChatScreen() {
         >
         {activeConv ? (
           <RunReviewContext.Provider value={runReviews.ui}>
+          <ToolCardStatesContext.Provider value={runView.cards}>
           <MessageList
             conversation={activeConv}
             responseStartedAt={responseStartedAt}
@@ -410,7 +428,9 @@ export default function ChatScreen() {
             promptCache={promptCache}
             actions={rewind.actions}
             reviews={runReviews.list}
+            statusText={runView.phase?.text}
           />
+          </ToolCardStatesContext.Provider>
           </RunReviewContext.Provider>
         ) : (
           <FavouriteQuestions
@@ -424,6 +444,31 @@ export default function ChatScreen() {
         {/* Above the composer, in the flow: a progress review of this run
             under way. Nothing to press — it decides on its own. */}
         <ReviewStatus mode={reviewLineMode(reviewing, runReviews.list)} />
+        {/* What the run is doing or waiting for, for as long as it goes. */}
+        <RunStatusLine view={runView.phase} />
+        {/* The run waiting on the person's permission: how to answer. */}
+        {pendingApproval ? (
+          <PermissionBar
+            // A new question is a new bar: re-rendering one in place could
+            // carry a tap meant for the last request onto the next.
+            key={approvalKey(pendingApproval)}
+            testIDBase="chat.approval"
+            ids={CHAT_APPROVAL_IDS}
+            denyLabel="Reject"
+            tool={pendingApproval.tool}
+            args={pendingApproval.args}
+            deadline={pendingApproval.deadline}
+            reason={approvalReason}
+            mode={pendingApproval.mode}
+            granterUserId={pendingApproval.granterUserId}
+            rules={pendingApproval.rules}
+            check={pendingApproval.check}
+            answering={pendingApproval.answeringAt !== undefined}
+            onAllow={() => { handleApprove(pendingApproval.callId); }}
+            onAllowAlways={() => { handleAllowAlways(pendingApproval.callId); }}
+            onDeny={() => { handleDeny(pendingApproval.callId); }}
+          />
+        ) : null}
         {/* The run asking for the person's location (get_location). */}
         {pendingDevice ? (
           <LocationPrompt key={deviceRequestKey(pendingDevice)} pending={pendingDevice} action={locationAction} onAnswer={answerLocation} />
@@ -432,7 +477,6 @@ export default function ChatScreen() {
           <PromptCacheBanner banner={cacheNotice.banner} onDismiss={() => { if (cacheNotice.banner) cacheNotice.dismiss(cacheNotice.banner.key); }} />
         )}
         <Composer
-          onMenuOpenChange={setPlusMenuOpen}
           onSend={(text, attachments) => {
             // Reordered locally the moment the send happens, so reopening the
             // picker is already right rather than a turn behind. The server
@@ -484,28 +528,6 @@ export default function ChatScreen() {
         onRetry={runReviews.panel.retry}
         onClose={runReviews.panel.close}
       />
-      {pendingApproval && overlayGone && (
-        <ToolApprovalSheet
-          // A new question is a new sheet: re-rendering one in place could
-          // carry a tap meant for the last request onto the next.
-          key={approvalKey(pendingApproval)}
-          open
-          testIDBase="chat.approval"
-          ids={CHAT_APPROVAL_IDS}
-          denyLabel="Reject"
-          tool={pendingApproval.tool}
-          args={pendingApproval.args}
-          deadline={pendingApproval.deadline}
-          reason={approvalReason}
-          mode={pendingApproval.mode}
-          granterUserId={pendingApproval.granterUserId}
-          rules={pendingApproval.rules}
-          check={pendingApproval.check}
-          onAllow={() => { handleApprove(pendingApproval.callId); }}
-          onAllowAlways={() => { handleAllowAlways(pendingApproval.callId); }}
-          onDeny={() => { handleDeny(pendingApproval.callId); }}
-        />
-      )}
 
       <ModelModal
         open={modelModalOpen}

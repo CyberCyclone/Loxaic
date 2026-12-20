@@ -253,7 +253,7 @@ function MessageInner({ msg, onFork, liveThinking, elapsedSince, isNewest, liveC
             </HStack>
 
             {msg.thinking && <ThinkingBlock text={msg.thinking} live={liveThinking} since={elapsedSince} />}
-            {msg.tools?.map((tool, i) => <ToolOrPlanCard key={i} tool={tool} />)}
+            {msg.tools?.map((tool, i) => <ToolOrPlanCard key={i} tool={tool} messageId={msg.id} />)}
             {isUser && !!msg.attachments?.length && (
               <AttachmentThumbs
                 attachments={msg.attachments}

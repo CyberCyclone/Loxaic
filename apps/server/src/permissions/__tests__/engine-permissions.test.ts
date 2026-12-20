@@ -61,6 +61,27 @@ vi.mock("../../inference/providers.ts", async (importOriginal) => {
   };
 });
 
+// Where a case says so, what the run's log held each time the workspace was
+// opened for it: the check reads the scripts a command runs from there.
+const sandboxOpens = vi.hoisted(() => ({ watch: false, seen: [] as string[][] }));
+vi.mock("../../agent/sandbox-manager.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../agent/sandbox-manager.ts")>();
+  return {
+    ...actual,
+    getConversationSandbox: async (...args: Parameters<typeof actual.getConversationSandbox>) => {
+      if (sandboxOpens.watch) {
+        const { getRunByConversation: runOf } = await import("../../streams/registry.ts");
+        const { getStreamBroker: broker } = await import("../../streams/index.ts");
+        const streamId = runOf(args[1])?.streamId;
+        // Long enough for anything already said to be in the log.
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        if (streamId) sandboxOpens.seen.push((await broker().readFrom(streamId, 0)).map((r) => r.event.kind));
+      }
+      return actual.getConversationSandbox(...args);
+    },
+  };
+});
+
 const { initStreamBroker, getStreamBroker } = await import("../../streams/index.ts");
 const { getRun, getRunByConversation } = await import("../../streams/registry.ts");
 const { startAgentRun } = await import("../../streams/runs/agentRun.ts");
@@ -105,6 +126,8 @@ beforeAll(async () => {
 beforeEach(() => {
   isolation.forced = false;
   othersDevice.forced = false;
+  sandboxOpens.watch = false;
+  sandboxOpens.seen = [];
   checkModel.ref = null;
   process.env.SANDBOX_MODE = "host";
   process.env.SANDBOX_HOST_ROOT = path.join(dir, "sandboxes");
@@ -166,6 +189,8 @@ interface Turn {
   /** The approval the run asked for, as emitted, or null when it asked nothing. */
   request: Record<string, unknown> | null;
   results: (ToolResultBlock & { permission?: ToolPermission })[];
+  /** Everything the run's log said, in order. */
+  events: StreamEventKind[];
 }
 
 /**
@@ -202,7 +227,8 @@ async function turn(
   const ids = new Set(
     blocks.filter((b) => b.kind === "tool_call" && b.tool === step.tool).map((b) => (b as { call_id: string }).call_id),
   );
-  return { request, results: blocks.filter((b): b is ToolResultBlock => b.kind === "tool_result" && ids.has(b.call_id)) };
+  const events = (await getStreamBroker().readFrom(streamId, 0)).map((r) => r.event);
+  return { request, results: blocks.filter((b): b is ToolResultBlock => b.kind === "tool_result" && ids.has(b.call_id)), events };
 }
 
 const bash = (command: string) => ({ tool: "bash", args: { command } });
@@ -594,6 +620,85 @@ describe("the permission check (auto mode outside isolation)", () => {
     const next = await turn(await newConversation(), "auto", fetchUrl("http://127.0.0.1:1/classifier-ask?k=secret"));
     expect(next.request).toMatchObject({ tool: "web_fetch", check: { outcome: "ask" } });
     expect(checkRequests()).toHaveLength(1);
+  }, 30_000);
+});
+
+describe("what a run says while it checks, and once a person answers", () => {
+  /** The kinds of the events about the step's call, in order. */
+  const about = (t: Turn) => {
+    const callId = t.results.at(-1)?.call_id;
+    return t.events
+      .filter((e) => "call_id" in e && e.call_id === callId)
+      .map((e) => (e.kind === "check.end" ? `check.end:${e.outcome}` : e.kind === "approval.resolved" ? `approval.resolved:${e.answer}` : e.kind));
+  };
+
+  it("brackets a check the call passes, before the call runs", async () => {
+    const t = await turn(await newConversation(), "auto", bash("touch said-checking.txt"), null);
+    expect(about(t)).toEqual(["tool.call", "check.start", "check.end:allow", "tool.result"]);
+    expect(t.events.find((e) => e.kind === "check.start")).toMatchObject({ tool: "bash" });
+  }, 30_000);
+
+  it("says it is checking before it reads what the check is sent", async () => {
+    sandboxOpens.watch = true;
+    const t = await turn(await newConversation(), "auto", bash("bash ./said-before-reads.sh"), null);
+    expect(about(t)).toEqual(["tool.call", "check.start", "check.end:allow", "tool.result"]);
+    // Every time the workspace was opened once the call was made (the check
+    // reading the script, then the call itself), the check had been said.
+    const afterCall = sandboxOpens.seen.filter((kinds) => kinds.includes("tool.call"));
+    expect(afterCall.length).toBeGreaterThan(0);
+    for (const kinds of afterCall) expect(kinds).toContain("check.start");
+  }, 30_000);
+
+  it("brackets the check it does not send to someone else's device", async () => {
+    othersDevice.forced = true;
+    const t = await turn(await newConversation(), "auto", bash("touch said-on-their-device.txt"), { approve: false });
+    expect(about(t)).toEqual([
+      "tool.call",
+      "check.start",
+      "check.end:error",
+      "approval.request",
+      "approval.resolved:denied",
+      "tool.result",
+    ]);
+  }, 30_000);
+
+  it("says a check sent the call back to the agent", async () => {
+    const t = await turn(await newConversation(), "auto", bash("touch classifier-doubt-said.txt"), null);
+    expect(about(t)).toEqual(["tool.call", "check.start", "check.end:refused", "tool.result"]);
+  }, 30_000);
+
+  it("ends the check before the person is asked, and says when they allow it", async () => {
+    const t = await turn(await newConversation(), "auto", bash("touch classifier-ask-said.txt"), { approve: true });
+    expect(about(t)).toEqual([
+      "tool.call",
+      "check.start",
+      "check.end:ask",
+      "approval.request",
+      "approval.resolved:allowed",
+      "tool.result",
+    ]);
+  }, 30_000);
+
+  it("ends a check that failed with how it failed", async () => {
+    process.env.PERMISSION_CHECK_TIMEOUT_MS = "300";
+    const slow = await turn(await newConversation(), "auto", bash("touch classifier-slow-said.txt"));
+    expect(about(slow)).toContain("check.end:timeout");
+    const garbage = await turn(await newConversation(), "auto", bash("touch classifier-garbage-said.txt"));
+    expect(about(garbage)).toContain("check.end:unparseable");
+  }, 30_000);
+
+  it("says a manual approval was answered, and how, without any check", async () => {
+    const allowed = await turn(await newConversation(), "manual", bash("touch answered-yes.txt"), { approve: true });
+    expect(about(allowed)).toEqual(["tool.call", "approval.request", "approval.resolved:allowed", "tool.result"]);
+    const denied = await turn(await newConversation(), "manual", bash("touch answered-no.txt"), { approve: false });
+    expect(about(denied)).toEqual(["tool.call", "approval.request", "approval.resolved:denied", "tool.result"]);
+  }, 30_000);
+
+  it("leaves no checking or approval in the snapshot once they are over", async () => {
+    const t = await turn(await newConversation(), "auto", bash("touch classifier-ask-folded.txt"), { approve: false });
+    const snapshot = getStreamBroker().foldSnapshot(t.events.map((event, i) => ({ seq: i + 1, ts: 0, event })));
+    expect(snapshot).not.toHaveProperty("checking");
+    expect(snapshot).not.toHaveProperty("pending_approval");
   }, 30_000);
 });
 

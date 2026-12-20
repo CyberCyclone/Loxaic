@@ -22,6 +22,8 @@ interface TypingIndicatorProps {
   queuePosition?: number | null;
   /** What is being evaluated, when the server said. */
   promptStats?: PromptStats | null;
+  /** The run status line's words, so the two never disagree. */
+  label?: string;
 }
 
 // Shown only before *any* token (reasoning or answer) has streamed — once
@@ -37,7 +39,7 @@ interface TypingIndicatorProps {
 // `return_progress`), its own measured progress, which replaces the estimate
 // and adds a bar. Those are what tell twenty minutes of real work on 80k
 // fresh tokens apart from a hang; only the measured kind *proves* it.
-export function TypingIndicator({ loadingModel, since, model, queuePosition, promptStats }: TypingIndicatorProps) {
+export function TypingIndicator({ loadingModel, since, model, queuePosition, promptStats, label }: TypingIndicatorProps) {
   // Shown through a model load too — see showPromptStats for why. A
   // compaction never reaches here: its own card shows its progress.
   const showStats = showPromptStats({ promptStats, queuePosition });
@@ -56,11 +58,12 @@ export function TypingIndicator({ loadingModel, since, model, queuePosition, pro
           <HStack space="xs" className="items-center">
             <Spinner size="small" className="text-muted-foreground" />
             <Text testID="chat.status" size="xs" className="text-muted-foreground">
-              {queuePosition
-                ? `Queued · #${String(queuePosition)}`
-                : loadingModel
-                  ? 'Loading model…'
-                  : 'Processing prompt…'}
+              {label ??
+                (queuePosition
+                  ? `Queued · #${String(queuePosition)}`
+                  : loadingModel
+                    ? 'Loading model…'
+                    : 'Processing prompt…')}
             </Text>
             <LiveElapsed since={since} testID="chat.typing.elapsed" />
           </HStack>

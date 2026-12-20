@@ -1,4 +1,4 @@
-import type { PermissionCheckNote, PermissionMode, TimeoutBasis, WaitDeadlineFields } from '@loxaic/api-client';
+import type { PermissionCheckNote, PermissionMode, StreamEventKind, TimeoutBasis, WaitDeadlineFields } from '@loxaic/api-client';
 
 /**
  * When a parked run stops waiting for an approval, on *this device's* clock.
@@ -33,6 +33,9 @@ export interface PendingApproval {
   check?: PermissionCheckNote;
   /** The run that asked. The answer has to name it — see `approvalStreamId`. */
   streamId?: string;
+  /** Local epoch ms this device sent an answer at, until the server says it
+   * landed. Client-only: never from the wire. */
+  answeringAt?: number;
 }
 
 /** `serverNow` present means "from a snapshot"; absent means "live, just now". */
@@ -104,4 +107,102 @@ export function approvalStreamId(
 ): string | undefined {
   if (pending?.callId === callId && pending.streamId) return pending.streamId;
   return trackedStreamId;
+}
+
+/**
+ * How long an answer may go unconfirmed before the device stops trusting it.
+ *
+ * A sent answer is not a delivered one: on Android a socket that came back
+ * from the background can say it is open while nothing reaches the server,
+ * and the answer goes nowhere. The run then waits on a person who believes
+ * they answered — and with the prompt cleared on send, nothing on screen said
+ * so. Past this, the device asks for the run afresh.
+ */
+export const ANSWER_CONFIRM_MS = 10_000;
+
+/**
+ * The prompt once its answer is sent: still there, buttons held, until the
+ * server says it was answered (`approval.resolved`, the call's `tool.result`,
+ * or the run's end). Null in, null out; a different call is left alone.
+ */
+export function withAnswering(pending: PendingApproval | null | undefined, callId: string, now: number): PendingApproval | null {
+  if (!pending) return null;
+  if (pending.callId !== callId) return pending;
+  return { ...pending, answeringAt: now };
+}
+
+/** Whether this live event says the prompt has been answered or is over. */
+export function settlesApproval(pending: PendingApproval | null | undefined, event: StreamEventKind): boolean {
+  if (!pending) return false;
+  return (event.kind === 'approval.resolved' || event.kind === 'tool.result') && event.call_id === pending.callId;
+}
+
+/**
+ * The prompt a snapshot brings, against the one held. The same question
+ * already answered here stays "answering": a resync is not an answer, and
+ * offering the buttons again would invite a second one. Anything else is the
+ * snapshot's word.
+ */
+export function pendingAfterSnapshot(
+  have: PendingApproval | null | undefined,
+  incoming: PendingApproval | null,
+): PendingApproval | null {
+  if (!incoming) return null;
+  if (have?.answeringAt !== undefined && approvalKey(have) === approvalKey(incoming)) {
+    return { ...incoming, answeringAt: have.answeringAt };
+  }
+  return incoming;
+}
+
+/** An answer sent long enough ago, with no word from the server, to ask again. */
+export function answerOverdue(pending: PendingApproval | null | undefined, now: number): boolean {
+  return pending?.answeringAt !== undefined && now - pending.answeringAt >= ANSWER_CONFIRM_MS;
+}
+
+/**
+ * The prompt again with its buttons, when the answer is known not to have
+ * landed (`approval.stale`, or overdue). The fresh snapshot asked for at the
+ * same time then either confirms the prompt or removes it.
+ */
+export function withoutAnswering(pending: PendingApproval | null | undefined): PendingApproval | null {
+  if (!pending) return null;
+  if (pending.answeringAt === undefined) return pending;
+  const { answeringAt: _answeringAt, ...rest } = pending;
+  return rest;
+}
+
+/** Whether an `approval.stale` reply is about this prompt. */
+export function staleFor(pending: PendingApproval | null | undefined, callId: string, streamId: string | undefined): boolean {
+  if (pending?.callId !== callId) return false;
+  return !streamId || !pending.streamId || pending.streamId === streamId;
+}
+
+/**
+ * The server says the run waits on a person (`conversation.run` activity),
+ * and this device has neither a prompt nor a location request to show for
+ * it: something that should have arrived did not.
+ */
+export function approvalMissing(
+  activity: string | undefined,
+  pending: PendingApproval | null | undefined,
+  deviceRequest: unknown,
+): boolean {
+  return activity === 'awaiting_approval' && !pending && !deviceRequest;
+}
+
+/**
+ * `approvalMissing`, while the server's notice saying so has not yet had its
+ * one fresh look. `spent` is the notice that look was spent on: a run that
+ * does wait on a person brings its prompt with that look, so one that brings
+ * none means the notice itself is out of date (a lost "running", a lost end)
+ * and is not believed again. Notices are compared by identity, so the next
+ * notice the server sends, even one saying the same, gets a look of its own.
+ */
+export function restoringApproval(
+  notice: { activity: string } | undefined,
+  spent: unknown,
+  pending: PendingApproval | null | undefined,
+  deviceRequest: unknown,
+): boolean {
+  return notice !== undefined && notice !== spent && approvalMissing(notice.activity, pending, deviceRequest);
 }
