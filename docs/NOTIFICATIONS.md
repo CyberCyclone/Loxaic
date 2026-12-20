@@ -96,9 +96,9 @@ needs push credentials of its own. This is also the one-time setup behind the st
 apps.
 
 Two of the files involved are secrets: the APNs key and the FCM service account
-key. Neither is ever committed (`.gitignore` refuses `*.p8`, Firebase's
-`*firebase-adminsdk*.json` and `google-services.json`), and the steps below keep
-the APNs key off your disk entirely.
+key. Neither is ever committed (`.gitignore` refuses `*.p8` and Firebase's
+`*firebase-adminsdk*.json`), and the steps below keep the APNs key off your disk
+entirely. `google-services.json` is not a secret, and is committed.
 
 1. **EAS project.** A fork needs one of its own first: `npx eas-cli init` in
    `apps/mobile` (see "If you fork this" in the README).
@@ -117,16 +117,12 @@ the APNs key off your disk entirely.
 4. **Android: `google-services.json`.** In the Firebase console, create a project
    and add an Android app for each package: `com.loxaic.app`, `com.loxaic.app.beta`
    and `com.loxaic.app.dev`. Download `google-services.json`, which then covers all
-   three. It holds public identifiers rather than secrets, but restrict its API key
-   in Google Cloud Console to the FCM Registration and Firebase Installations APIs.
-   Hand it to EAS as a secret file variable in every environment:
-
-   ```bash
-   npx eas-cli env:set --name GOOGLE_SERVICES_JSON --type file --value ./google-services.json --visibility secret --environment production --environment preview --environment development
-   ```
-
-   An EAS Android build without it fails on purpose (`app.config.js`): it would
-   otherwise build an app that never gets a push token.
+   three, and commit it as `apps/mobile/google-services.json`. It holds Firebase's
+   public identifiers, the same ones every APK carries, so restrict its API key in
+   Google Cloud Console to the FCM Registration and Firebase Installations APIs.
+   It is committed rather than handed to EAS as a secret on purpose: a file one
+   machine has and another lacks changes the runtime fingerprint, and then the
+   build fails in "Configure expo-updates" and updates never reach Android.
 5. **Android: the FCM key.** In Firebase, **Project settings → Service accounts →
    Generate new private key**. This file is the secret. Run
    `npx eas-cli credentials -p android`, pick a profile, then **Google Service
