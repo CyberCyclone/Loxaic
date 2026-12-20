@@ -64,6 +64,8 @@ import { localRunStart, syncFollowsRun } from '@/lib/runStart';
 import { ConversationWatches } from '@/lib/conversationWatch';
 import { rowBadgesFor, useRunNotices } from './useRunNotices';
 import { setOpenConversation, useNoticeState } from './useNoticeState';
+import { setUnreadMarks } from './useUnread';
+import { marksFromList } from '@/lib/unreadStore';
 import type { RunNotice } from '@/lib/runWatch';
 import { isSubAgentEvent } from '@/lib/subAgents';
 import { openingOnLoad } from '@/lib/chatOpening';
@@ -166,9 +168,10 @@ const CHAT_SCOPE: ChatScope = {
     // outright, so this filter is the second of two.
     //
     // An empty `kind` is a chat: the column postdates some rows.
-    return convs
-      .filter((c) => (c.kind || 'chat') === 'chat')
-      .map(toConversation);
+    const chats = convs.filter((c) => (c.kind || 'chat') === 'chat');
+    // The list is where each row's dot comes from (lib/unreadStore.ts).
+    setUnreadMarks(marksFromList(chats));
+    return chats.map(toConversation);
   },
   kind: 'chat',
   allowCreate: true,

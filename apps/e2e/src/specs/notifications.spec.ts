@@ -27,11 +27,13 @@ import {
 import {
   goToSurface,
   openSettings,
-  openSidebar,
   openThreadList,
   patchPrefs,
-  sendInNewRun,
+  relaunchApp,
+  sendOnSecondSocket,
+  startNewAgentRun,
   signIn,
+  waitForRunDone,
 } from '../helpers/app.ts';
 import { BASE_URL } from '../../scripts/standup.ts';
 
@@ -58,7 +60,32 @@ async function prefs(): Promise<Record<string, unknown>> {
   return (await res.json()) as Record<string, unknown>;
 }
 
+/**
+ * A run that finishes on another device of this person's, which is the only time
+ * a dot is owed: a thread its reader is looking at gets none (`notifications/
+ * AGENTS.md`). Sent from this browser instead, the thread opens here, and its
+ * focus can reach the server before a mock reply ends — so the dot is suppressed,
+ * correctly, and a case that expected one only passed by winning that race.
+ */
+async function finishedElsewhere(conversationId?: string): Promise<string> {
+  const run = await sendOnSecondSocket(creds, 'Reply with the single word: ready', 'agent', conversationId);
+  try {
+    await waitForRunDone(creds, run.conversationId);
+  } finally {
+    run.close();
+  }
+  await browser.waitUntil(async () => (await conversations()).find((c) => c.id === run.conversationId)?.unread === true, {
+    timeout: 60_000,
+    interval: 500,
+    timeoutMsg: 'expected the finished run to mark its thread unread',
+  });
+  return run.conversationId;
+}
+
 describe('notifications', () => {
+  /** The thread the first unread case finishes and reads; the live case runs in it again. */
+  let readThread: string | null = null;
+
   before(async () => {
     await provisionUser(creds);
     await signIn(creds);
@@ -100,21 +127,17 @@ describe('notifications', () => {
     expect((await prefs()).notifyRunFinished).toBe(true);
   });
 
-  it('marks a finished run unread, and clears it when the thread is opened', async () => {
-    // The agent surface, because `sendInNewRun` finds the conversation a send
-    // created by the kind it expects — a chat send does not make a listed row of
-    // its own until the server names it.
+  it('marks a finished run unread, shows the dot, and clears it when the thread is opened', async () => {
+    const id = await finishedElsewhere();
+    // A thread started on another device reaches this list when it next loads:
+    // the list is fetched when the screen mounts, and nothing adds a row live.
+    await relaunchApp();
     await goToSurface('agent');
-    const id = await sendInNewRun(creds, 'Reply with the single word: ready');
-    await browser.waitUntil(async () => (await conversations()).find((c) => c.id === id)?.unread === true, {
-      timeout: 60_000,
-      interval: 500,
-      timeoutMsg: 'expected the finished run to mark its thread unread',
-    });
+    await openThreadList('agent');
+    await waitForVisible(`threadList.unread.${id}`);
     await shot('thread-unread');
 
     // Opening it tells the server, which is what makes every other device agree.
-    await openSidebar();
     await tap(`threadList.item.${id}`);
     await closeKeyboard();
     await browser.waitUntil(async () => (await conversations()).find((c) => c.id === id)?.unread === false, {
@@ -122,22 +145,21 @@ describe('notifications', () => {
       interval: 500,
       timeoutMsg: 'expected opening the thread to clear its unread mark',
     });
+    await openThreadList('agent');
+    await waitForAbsent(`threadList.unread.${id}`);
+    readThread = id;
   });
 
-  it('shows the dot on the row, and takes it away', async () => {
-    // The row's dot is the thing a person sees; the API above proves the server
-    // agrees. Both, because a client that never told the server would pass the
-    // first alone.
-    await goToSurface('agent');
-    await openThreadList();
-    const list = await conversations();
-    const unreadRow = list.find((c) => c.unread === true);
-    if (unreadRow) {
-      await waitForVisible(`threadList.unread.${unreadRow.id}`);
-      await tap(`threadList.item.${unreadRow.id}`);
-      await closeKeyboard();
-      await waitForAbsent(`threadList.unread.${unreadRow.id}`);
-    }
+  it('lights the dot live when a thread this device lists finishes elsewhere', async () => {
+    // The thread above is listed here and read. This device moves off it, and the
+    // next run in it finishes on another device: the notice that run raises is
+    // what lights the row, with no reload.
+    const id = readThread;
+    if (!id) throw new Error('[e2e] expected the previous case to leave a read agent thread');
+    await startNewAgentRun();
+    await finishedElsewhere(id);
+    await openThreadList('agent');
+    await waitForVisible(`threadList.unread.${id}`);
   });
 
   it('counts unread threads per surface, and drops the count when read', async () => {

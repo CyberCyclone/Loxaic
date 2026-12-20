@@ -7,6 +7,8 @@ import {
   isUnread,
   markUnreadFailed,
   markUnreadLoading,
+  marksFromList,
+  marksFromNotice,
   withCounts,
   withMarks,
 } from './unreadStore';
@@ -108,5 +110,31 @@ describe('markUnreadFailed / markUnreadLoading', () => {
 
   it('stays as it is when nothing had failed', () => {
     expect(markUnreadLoading(RESET_UNREAD).source).toBe('loading');
+  });
+});
+
+describe('marksFromList', () => {
+  it('takes a mark from every row the server answered for', () => {
+    expect(marksFromList([{ id: 'a', unread: true }, { id: 'b', unread: false }])).toEqual({ a: true, b: false });
+  });
+
+  it('leaves out a row with no mark, rather than reading it as read', () => {
+    // An older server sends no field; "read" would wipe a dot a notice just set.
+    expect(marksFromList([{ id: 'a' }, { id: 'b', unread: true }])).toEqual({ b: true });
+  });
+
+  it('is nothing for an empty list', () => {
+    expect(marksFromList([])).toEqual({});
+  });
+});
+
+describe('marksFromNotice', () => {
+  it('marks the thread a notice is about', () => {
+    expect(marksFromNotice('a', null)).toEqual({ a: true });
+    expect(marksFromNotice('a', 'b')).toEqual({ a: true });
+  });
+
+  it('marks nothing when this device has that thread open', () => {
+    expect(marksFromNotice('a', 'a')).toEqual({});
   });
 });

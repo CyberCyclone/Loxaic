@@ -42,6 +42,22 @@ export function withMarks(state: UnreadState, marks: Record<string, boolean>): U
   return { ...state, marks: { ...state.marks, ...marks }, source: 'server' };
 }
 
+/** The marks a loaded list carries, one per row the server answered for. A row
+ * without the field (an older server) says nothing, so it is left out rather
+ * than read as "read". */
+export function marksFromList(rows: readonly { id: string; unread?: boolean }[]): Record<string, boolean> {
+  const marks: Record<string, boolean> = {};
+  for (const row of rows) if (typeof row.unread === 'boolean') marks[row.id] = row.unread;
+  return marks;
+}
+
+/** The mark a `notification.item` means. The server announces only to a person
+ * none of whose devices had the thread open, having just marked it, so it is
+ * unread here too — unless this device has it open now, where it is being read. */
+export function marksFromNotice(conversationId: string, openConversationId: string | null): Record<string, boolean> {
+  return conversationId === openConversationId ? {} : { [conversationId]: true };
+}
+
 /** Whether one row shows a dot. Unknown reads as no: a badge that appeared
  * because a request failed would be a lie in the other direction from the one
  * AGENTS.md warns about, since the row would insist there is news there is no

@@ -75,6 +75,8 @@ import { localRunStart, syncFollowsRun } from '@/lib/runStart';
 import { ConversationWatches } from '@/lib/conversationWatch';
 import { rowBadgesFor, useRunNotices } from './useRunNotices';
 import { setOpenConversation, useNoticeState } from './useNoticeState';
+import { setUnreadMarks } from './useUnread';
+import { marksFromList } from '@/lib/unreadStore';
 import type { RunNotice } from '@/lib/runWatch';
 import { isSubAgentEvent } from '@/lib/subAgents';
 import { useRunReviewState } from './useRunReviewState';
@@ -514,6 +516,8 @@ export function useAgentSession(
     getConversations()
       .then((convs) => {
         const agentConvs = convs.filter((c) => c.kind === 'agent');
+        // The list is where each row's dot comes from (lib/unreadStore.ts).
+        setUnreadMarks(marksFromList(agentConvs));
         if (agentConvs.length === 0) return;
         const apiRuns: Conversation[] = agentConvs.map((c) => ({
           id: c.id,
