@@ -44,18 +44,18 @@ transport below.
 ## Push: choosing a transport
 
 Your server is your own machine. It holds no Apple Developer key and no Firebase
-project, and Loxaic operates no relay on anybody's behalf — so each transport is a
-choice about who else sees the notification.
+project, so each transport is a choice about who else sees the notification.
 
 ### Expo Push Service (the Loxaic app)
 
-The app registers an Expo push token, and the server hands the notification to Expo,
-which holds the APNs and FCM credentials. Nothing to run; one setup in the EAS
-dashboard, once per project.
+The app registers an Expo push token, and the server hands the notification to Expo.
+Expo delivers it through Apple and Google with the push credentials of the app's own
+EAS project. With the app from the App Store or Play Store those credentials are
+already in place: your server needs a switch, not an Expo account.
 
-**What this means:** notification text travels through Expo's servers. With previews
-off that is the conversation's title and the words "Chat finished" — but it does
-travel, and it is stored on the device.
+**What this means:** notification text travels through Expo's servers, and through
+Apple's or Google's. With previews off that is the conversation's title and the
+words "Chat finished" — but it does travel, and it is stored on the device.
 
 ### Browser Web Push
 
@@ -78,7 +78,26 @@ only, and never carries a preview.
 
 ### Expo Push Service
 
-1. In [EAS](https://expo.dev), open the Loxaic project → **Push notifications**.
+#### With the app from the App Store or Play Store
+
+1. Set `EXPO_PUSH_ENABLED=1` on the server, or an admin turns **Expo push** on in
+   **Settings → Server → Notifications**.
+2. Let the server reach `https://exp.host` over the internet. A server with no route
+   out cannot use this transport; ntfy is the one that never leaves your network.
+
+That is all. You need no Expo account, no Apple Developer key and no Firebase
+project: the token the app registers belongs to the published Loxaic app, and Expo
+sends with the credentials its publisher set up once for every server.
+
+#### If you build the app yourself
+
+A push token belongs to the EAS project that built the binary, so an app you build
+needs push credentials of its own. This is also the one-time setup behind the store
+apps.
+
+1. In [EAS](https://expo.dev), open your project → **Push notifications**. A fork
+   needs a project of its own first: `npx eas-cli init` in `apps/mobile` (see "If
+   you fork this" in the README).
 2. **iOS**: upload an APNs key (`.p8`) from your Apple Developer account, and enable
    the **Push Notifications** capability on each bundle id Loxaic ships
    (`com.loxaic.app`, and the `.beta` and `.dev` variants).
@@ -86,14 +105,15 @@ only, and never carries a preview.
    Firebase Cloud Messaging API — note this is *not* the Play Store submission key,
    which is a different thing), then the generated `google-services.json` into the
    EAS file store as `google-services.json`.
-4. Set `EXPO_PUSH_ENABLED=1` on the server, or an admin turns **Expo push** on in
-   **Settings → Server → Notifications**.
+4. Leave **Enhanced security for push notifications** off in the project's
+   settings. With it on, Expo refuses every send that lacks the project's access
+   token, and the servers using your app do not have it.
 5. **Build a new binary.** Push is a native module, and Loxaic's runtime version is
    fingerprinted, so an OTA update cannot deliver it to an install that predates it.
    Run `eas build` for each platform and variant you want to notify.
 
 Until step 5 there is nothing to test against: the app in front of you has no
-push module.
+push module. Then turn the server on as in the section above.
 
 ### Browser Web Push
 

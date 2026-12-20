@@ -4,9 +4,11 @@
  * Loxaic's server holds no APNs key and no Firebase project, and there is no
  * Loxaic-operated relay: a deployment is somebody's own machine, on their
  * tailnet or behind their own proxy. So the app registers an *Expo* push token
- * and this server hands the notification to Expo, which does hold the Apple and
- * Google credentials. The operator sets that up once in the EAS dashboard
- * (docs/NOTIFICATIONS.md); the server only needs `EXPO_PUSH_ENABLED=1`.
+ * and this server hands the notification to Expo, which sends it with the Apple
+ * and Google credentials of the app's EAS project. Whoever publishes the app sets
+ * those up once (docs/NOTIFICATIONS.md); a server running against the store app
+ * needs no Expo account, only `EXPO_PUSH_ENABLED=1`. Sends carry no access token
+ * for that reason.
  *
  * The consequence an operator must know: **notification content leaves this
  * network** and is stored on the phone in the clear. That is why previews are
