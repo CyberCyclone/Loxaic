@@ -13,13 +13,15 @@
  * transport — who is told, and whether the thread says so.
  */
 import { browser } from '@wdio/globals';
-import { apiToken, provisionUser, uniqueCreds } from '../helpers/auth.ts';
+import { apiToken, provisionAdmin, provisionUser, uniqueCreds } from '../helpers/auth.ts';
 import { shot } from '../helpers/screenshot.ts';
 import {
   closeKeyboard,
+  isDisabled,
   scrollTo,
   tap,
   waitForAbsent,
+  waitForTextIn,
   waitForVisible,
 } from '../helpers/selectors.ts';
 import {
@@ -196,5 +198,58 @@ describe('notifications', () => {
       headers: { authorization: `Bearer ${await apiToken(creds)}` },
     });
     expect(res.status).not.toBe(200);
+  });
+
+  it('sends a test notification, and makes the next one wait', async () => {
+    // The transports are the operator's, so an admin sets them and puts them back.
+    // ntfy is the one turned on: it needs no keys and no registered device, and
+    // nothing listens for it in the lane, so the send is refused at once without
+    // leaving the machine — a real send through the real route and limiter.
+    const adminToken = await apiToken(await provisionAdmin());
+    const settingsUrl = `${BASE_URL}/v1/admin/settings/notifications`;
+    const before = (await (await fetch(settingsUrl, { headers: { authorization: `Bearer ${adminToken}` } })).json()) as {
+      expoPush: boolean;
+      webPush: boolean;
+      ntfy: boolean;
+    };
+    const setTransports = async (body: Record<string, boolean>) => {
+      const res = await fetch(settingsUrl, {
+        method: 'PATCH',
+        headers: { authorization: `Bearer ${adminToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      expect(res.status).toBe(200);
+    };
+    try {
+      await setTransports({ expoPush: false, webPush: false, ntfy: false });
+      await openSettings();
+      await scrollTo('settings.nav.notifications');
+      await tap('settings.nav.notifications');
+      await scrollTo('notifications.test');
+
+      // Nothing can carry it: the button says so, and the press costs nothing.
+      await tap('notifications.test');
+      await waitForTextIn('notifications.test.result', 'switched off');
+      expect(await isDisabled('notifications.test')).toBe(false);
+
+      await setTransports({ ntfy: true });
+      await tap('notifications.test');
+      await waitForTextIn('notifications.test.result', 'ntfy');
+      // Sent, so the button waits for the server's gap and says how long.
+      expect(await isDisabled('notifications.test')).toBe(true);
+      await waitForTextIn('notifications.test', 'Send another in');
+      await shot('notifications-test');
+
+      // The limit is the server's, not the button's: a press the button would not
+      // offer is refused, with the wait in the header.
+      const again = await fetch(`${BASE_URL}/v1/notifications/test`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${await apiToken(creds)}` },
+      });
+      expect(again.status).toBe(429);
+      expect(again.headers.get('retry-after')).toMatch(/^\d+$/);
+    } finally {
+      await setTransports({ expoPush: before.expoPush, webPush: before.webPush, ntfy: before.ntfy });
+    }
   });
 });

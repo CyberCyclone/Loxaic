@@ -3320,6 +3320,20 @@ export async function getWebPushKey(): Promise<{ publicKey: string | null }> {
   return (await authedFetch("/v1/notifications/webpush/key")).json() as Promise<{ publicKey: string | null }>;
 }
 
+/** What a test notification did. `sent` means handed to the push services,
+ * not delivered: they queue. `retry_after_seconds` is when the next test is
+ * allowed. A press too soon after the last throws `ApiError` 429 with code
+ * `RATE_LIMITED`, whose message is the sentence to show. */
+export type TestNotificationResult =
+  | { outcome: "sent"; devices: number; accepted: number; ntfy: boolean; retry_after_seconds: number }
+  | { outcome: "no_channel" }
+  | { outcome: "no_device" };
+
+/** Send yourself a test notification on your own devices. */
+export async function sendTestNotification(): Promise<TestNotificationResult> {
+  return (await authedFetch("/v1/notifications/test", { method: "POST" })).json() as Promise<TestNotificationResult>;
+}
+
 /** Unread counts per surface — the sidebar's badges. */
 export async function getNotificationSummary(): Promise<NotificationSummary> {
   return (await authedFetch("/v1/notifications/summary")).json() as Promise<NotificationSummary>;

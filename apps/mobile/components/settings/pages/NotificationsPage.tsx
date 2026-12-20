@@ -1,14 +1,24 @@
+import { useEffect, useState } from 'react';
 import { ScrollView } from 'react-native';
+import { sendTestNotification } from '@loxaic/api-client';
 import { Box } from '@/components/ui/box';
 import { VStack } from '@/components/ui/vstack';
 import { HStack } from '@/components/ui/hstack';
 import { Text } from '@/components/ui/text';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
+import { Button, ButtonText } from '@/components/ui/button';
 import { SettingsPageHeader } from '@/components/settings/SettingsPageHeader';
 import { usePrefs } from '@/hooks/usePrefs';
 import { useServerReachable } from '@/lib/connection';
 import { usePushRegistration } from '@/hooks/usePushRegistration';
+import {
+  testButtonLabel,
+  testCooldownUntil,
+  testErrorCopy,
+  testResultCopy,
+  testSecondsLeft,
+} from '@/lib/notificationTest';
 
 /**
  * Notifications: what tells you about your runs, and how much of it leaves this
@@ -139,6 +149,8 @@ export function NotificationsPage() {
           )}
         </VStack>
 
+        <TestNotification reachable={reachable} />
+
         {push.serverCopy && (
           <VStack space="xs">
             <Text size="xs" className="text-muted-foreground">
@@ -164,6 +176,78 @@ export function NotificationsPage() {
         {body()}
       </ScrollView>
     </>
+  );
+}
+
+/**
+ * "Send a test notification": a push to every device of this person's that the
+ * server can reach, to check one arrives without waiting for a run.
+ *
+ * The server limits how often (`notifications/testLimit.ts`); after a test is
+ * sent the button counts down to the next one it would accept, and a refusal
+ * shows the server's own sentence. A server call, so disabled offline.
+ */
+function TestNotification({ reachable }: { reachable: boolean }) {
+  const [sending, setSending] = useState(false);
+  const [answer, setAnswer] = useState<{ text: string; failed: boolean } | null>(null);
+  const [until, setUntil] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (until === null) return;
+    const tick = setInterval(() => {
+      const at = Date.now();
+      setNow(at);
+      if (at >= until) setUntil(null);
+    }, 1000);
+    return () => { clearInterval(tick); };
+  }, [until]);
+
+  const left = testSecondsLeft(until, now);
+  const send = async () => {
+    setSending(true);
+    try {
+      const result = await sendTestNotification();
+      const at = Date.now();
+      setNow(at);
+      setUntil(testCooldownUntil(result, at));
+      setAnswer({ text: testResultCopy(result), failed: false });
+    } catch (err) {
+      setAnswer({ text: testErrorCopy(err), failed: true });
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <VStack space="xs">
+      <Text size="xs" className="text-muted-foreground">
+        Test
+      </Text>
+      <Box className="flex-row">
+        <Button
+          testID="notifications.test"
+          size="sm"
+          variant="outline"
+          isDisabled={sending || !reachable || left > 0}
+          onPress={() => { void send(); }}
+        >
+          <ButtonText>{testButtonLabel(sending, left)}</ButtonText>
+        </Button>
+      </Box>
+      <Text size="xs" className="text-muted-foreground">
+        Sends a notification to every device of yours this server can reach, so you can check one arrives.
+      </Text>
+      {answer && (
+        <Text
+          testID="notifications.test.result"
+          size="xs"
+          className={answer.failed ? 'text-destructive' : 'text-foreground'}
+        >
+          {answer.text}
+        </Text>
+      )}
+    </VStack>
   );
 }
 

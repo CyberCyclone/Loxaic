@@ -27,7 +27,8 @@ import { sendExpo } from "./channels/expo.ts";
 import { sendWebPush } from "./channels/webpush.ts";
 import { sendNtfy } from "./channels/ntfy.ts";
 import { surfaceOf } from "./copy.ts";
-import { composeNotification } from "./copy.ts";
+import { TEST_NOTIFICATION, composeNotification } from "./copy.ts";
+import { createTestLimiter, type TestLimiter } from "./testLimit.ts";
 import { anyDeviceFocused, isDeviceFocused } from "./focus.ts";
 import { planNotification, type PlanRecipient } from "./plan.ts";
 import { audienceFor, prefsOf } from "./recipients.ts";
@@ -197,9 +198,12 @@ export function __setSendersForTest(next: Senders | null): void {
   senders = next ?? realSenders;
 }
 
+/** Send to one target, pruning its registration when the push service says it
+ * is gone. Never throws; a send that threw answers `"skipped"`, like any other
+ * failure that says nothing about the registration. */
 async function deliver(
   target: { tokenId: string; userId: string; kind: string; token: string; payload: NotificationPayload },
-): Promise<void> {
+): Promise<ChannelResult> {
   try {
     // A token's kind decides the channel, and `usableToken` already refused a
     // registration whose channel is switched off, so both are reachable here.
@@ -214,9 +218,57 @@ async function deliver(
     }
     // Nothing else to do here: the socket announcement is made once per person,
     // whether or not any transport was on (see `notify`).
+    return result;
   } catch (err) {
     console.error(`[notifications] channel ${target.kind} failed:`, err instanceof Error ? err.message : err);
+    return "skipped";
   }
+}
+
+/** What pressing "Send a test notification" did. */
+export type TestNotificationResult =
+  /** Handed to the push services: `accepted` of `devices` registrations were
+   * taken, and ntfy said yes when `ntfy`. Accepted is not delivered — a push
+   * service queues — which is why the person is asked to look at the device. */
+  | { outcome: "sent"; devices: number; accepted: number; ntfy: boolean }
+  /** This deployment has every transport off: nothing could carry it. */
+  | { outcome: "no_channel" }
+  /** A transport is on, but this person has no registration it can use. */
+  | { outcome: "no_device" }
+  /** Too soon after the last one (`testLimit.ts`). */
+  | { outcome: "limited"; retryAfterMs: number };
+
+const testLimiter = createTestLimiter();
+
+/**
+ * Send the person who asked a test notification on every registration of
+ * theirs this deployment can use, and ntfy when it is on.
+ *
+ * Their own switches do not apply — they asked for this one — and nothing is
+ * marked or announced: a test is about no conversation. Rate-limited per person,
+ * and the limit is taken only when there is something to send, after the reads
+ * and before the first send, with no await between the check and the record, so
+ * two presses that arrive together cannot both pass.
+ */
+export async function sendTestNotification(
+  userId: string,
+  limiter: TestLimiter = testLimiter,
+  clock: () => number = Date.now,
+): Promise<TestNotificationResult> {
+  const settings = getNotificationSettings();
+  if (!settings.expoPush && !settings.webPush && !settings.ntfy) return { outcome: "no_channel" };
+  const devices = (await tokensForUser(userId)).filter((t) => usableToken(t, settings));
+  if (devices.length === 0 && !settings.ntfy) return { outcome: "no_device" };
+  const verdict = limiter.take(userId, clock());
+  if (!verdict.ok) return { outcome: "limited", retryAfterMs: verdict.retryAfterMs };
+  let accepted = 0;
+  for (const device of devices) {
+    const result = await deliver({ tokenId: device.id, userId, kind: device.kind, token: device.token, payload: TEST_NOTIFICATION });
+    if (result === "ok") accepted++;
+  }
+  // ntfy is generic-only and the test says nothing private, so it goes as is.
+  const ntfy = settings.ntfy ? await sendNtfy(userId, TEST_NOTIFICATION).catch(() => false) : false;
+  return { outcome: "sent", devices: devices.length, accepted, ntfy };
 }
 
 /**

@@ -44,13 +44,20 @@ export interface NotificationRecipient {
   wants: (draft: NotificationDraft) => boolean;
 }
 
+/** What a payload is about: a trigger, or the test a person sends themself
+ * from settings (`sendTestNotification`). A test is not a trigger — no run
+ * raised it and no conversation is about it — so it never reaches `notify`,
+ * the plan or the socket banner, only the channels. */
+export type PayloadKind = NotificationTrigger | "test";
+
 /** What a channel sends. `preview` is already absent unless the recipient
- * asked for it. */
+ * asked for it. `conversationId` is null only for a test, which a tap has
+ * nothing to open for. */
 export interface NotificationPayload {
   title: string;
   body: string;
-  conversationId: string;
-  trigger: NotificationTrigger;
+  conversationId: string | null;
+  trigger: PayloadKind;
 }
 
 /** A channel that may refuse.

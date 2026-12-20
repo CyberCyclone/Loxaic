@@ -13,8 +13,9 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { v4 as uuid } from "uuid";
 import { db, eq, sql } from "@loxaic/db";
 import { conversationReads, conversations, notificationTokens, user, userPrefs } from "@loxaic/db/schema";
-import { __resetAnnouncedForTest, __setSendersForTest, notify, notifyNtfy } from "../dispatch.ts";
-import { GENERIC_BODY } from "../copy.ts";
+import { __resetAnnouncedForTest, __setSendersForTest, notify, notifyNtfy, sendTestNotification } from "../dispatch.ts";
+import { GENERIC_BODY, TEST_NOTIFICATION } from "../copy.ts";
+import { createTestLimiter } from "../testLimit.ts";
 import { clearPersonFocus, setDeviceFocus } from "../focus.ts";
 import { saveToken } from "../tokens.ts";
 import { unreadMarks } from "../unread.ts";
@@ -450,5 +451,81 @@ describe("notifyNtfy", () => {
 
   it("is on when the operator turns it on", () => {
     expect(getNotificationSettings().ntfy).toBe(false);
+  });
+});
+
+describe("sendTestNotification", () => {
+  // A fresh limiter per case, so a case's own presses are the only ones counted.
+  const send = (limiter = createTestLimiter(), clock = () => 0) => sendTestNotification(owner, limiter, clock);
+
+  it("sends the test, about no conversation, to every usable registration", async () => {
+    await register("expo", owner, "phone");
+    await register("webpush", owner, "laptop");
+    const result = await send();
+    expect(result).toEqual({ outcome: "sent", devices: 2, accepted: 2, ntfy: false });
+    expect(sent.map((s) => s.kind).sort()).toEqual(["expo", "webpush"]);
+    for (const s of sent) expect(s.payload).toEqual(TEST_NOTIFICATION);
+    expect(TEST_NOTIFICATION.conversationId).toBeNull();
+  });
+
+  it("is sent whatever the person's own switches say: they asked for it", async () => {
+    await register("expo", owner, "phone");
+    await db.insert(userPrefs).values({ userId: owner, notifyEnabled: false });
+    expect((await send()).outcome).toBe("sent");
+    expect(sent).toHaveLength(1);
+  });
+
+  it("announces nothing on the socket and marks no thread", async () => {
+    await register("expo", owner, "phone");
+    const seen: string[] = [];
+    const off = watchNotifications(owner, (event) => { seen.push(event.conversation_id); });
+    await send();
+    off();
+    expect(seen).toEqual([]);
+  });
+
+  it("prunes a registration the push service says is gone, and counts it as not accepted", async () => {
+    await register("expo", owner, "phone");
+    verdicts = ["dead"];
+    expect(await send()).toEqual({ outcome: "sent", devices: 1, accepted: 0, ntfy: false });
+    const left = await db.select().from(notificationTokens).where(eq(notificationTokens.userId, owner));
+    expect(left).toHaveLength(0);
+  });
+
+  it("skips a registration whose channel is off", async () => {
+    await register("expo", owner, "phone");
+    await register("webpush", owner, "laptop");
+    pinEnv("WEB_PUSH_ENABLED", "0");
+    __resetNotificationSettingsForTest();
+    expect(await send()).toEqual({ outcome: "sent", devices: 1, accepted: 1, ntfy: false });
+    expect(sent.map((s) => s.kind)).toEqual(["expo"]);
+  });
+
+  it("says when every channel is off, and sends nothing", async () => {
+    await register("expo", owner, "phone");
+    pinEnv("EXPO_PUSH_ENABLED", "0");
+    pinEnv("WEB_PUSH_ENABLED", "0");
+    __resetNotificationSettingsForTest();
+    expect(await send()).toEqual({ outcome: "no_channel" });
+    expect(sent).toHaveLength(0);
+  });
+
+  it("says when this person has nothing a channel can reach", async () => {
+    expect(await send()).toEqual({ outcome: "no_device" });
+  });
+
+  it("refuses a second test inside the gap, sending nothing", async () => {
+    await register("expo", owner, "phone");
+    const limiter = createTestLimiter();
+    expect((await send(limiter, () => 0)).outcome).toBe("sent");
+    expect(await send(limiter, () => 5_000)).toEqual({ outcome: "limited", retryAfterMs: 25_000 });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("spends no test on a press that had nothing to send", async () => {
+    const limiter = createTestLimiter();
+    expect((await send(limiter, () => 0)).outcome).toBe("no_device");
+    await register("expo", owner, "phone");
+    expect((await send(limiter, () => 1)).outcome).toBe("sent");
   });
 });

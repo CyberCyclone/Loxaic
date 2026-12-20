@@ -28,7 +28,8 @@ import {
 } from "../notifications/tokens.ts";
 import { generateStoredVapidKeys } from "../notifications/vapid.ts";
 import { markAllRead, unreadCounts } from "../notifications/unread.ts";
-import { markRead } from "../notifications/dispatch.ts";
+import { markRead, sendTestNotification } from "../notifications/dispatch.ts";
+import { TEST_COOLDOWN_MS } from "../notifications/testLimit.ts";
 import {
   NotificationSettingsError,
   type NotificationSettingsErrorCode,
@@ -37,6 +38,14 @@ import {
   storeVapidKeys,
   updateNotificationSettings,
 } from "../notifications/serverSettings.ts";
+
+/** "25 seconds", "4 minutes": how long until another test, in the words the
+ * app shows as the server wrote them. */
+export function waitWords(seconds: number): string {
+  if (seconds < 60) return seconds === 1 ? "1 second" : `${String(seconds)} seconds`;
+  const minutes = Math.ceil(seconds / 60);
+  return minutes === 1 ? "1 minute" : `${String(minutes)} minutes`;
+}
 
 const SETTINGS_ERROR_STATUS: Record<NotificationSettingsErrorCode, number> = {
   invalid: 400,
@@ -133,6 +142,38 @@ export function notificationRoutes(app: FastifyInstance) {
   app.get("/v1/notifications/summary", async (request, reply) => {
     const userId = await authenticate(request, reply);
     return { counts: await unreadCounts(userId) };
+  });
+
+  /**
+   * Send the caller a test notification on their own devices: the button in
+   * Settings → Notifications. Rate-limited per person (`notifications/testLimit.ts`),
+   * because each test is a request to a third party on this deployment's behalf;
+   * a refusal is 429 with `Retry-After`, and its `error` is the sentence to show.
+   */
+  app.post("/v1/notifications/test", async (request, reply) => {
+    const userId = await authenticate(request, reply);
+    const result = await sendTestNotification(userId);
+    if (result.outcome === "limited") {
+      const seconds = Math.max(1, Math.ceil(result.retryAfterMs / 1000));
+      reply.header("Retry-After", String(seconds));
+      return reply.code(429).send({
+        error: `Too many test notifications. Try again in ${waitWords(seconds)}.`,
+        code: "RATE_LIMITED",
+        retry_after_seconds: seconds,
+      });
+    }
+    if (result.outcome === "sent") {
+      return {
+        outcome: "sent",
+        devices: result.devices,
+        accepted: result.accepted,
+        ntfy: result.ntfy,
+        // When the next one is allowed, so the button can say so instead of
+        // offering a press the server will refuse.
+        retry_after_seconds: TEST_COOLDOWN_MS / 1000,
+      };
+    }
+    return { outcome: result.outcome };
   });
 
   /** Mark one conversation read — what opening a thread does. Viewer or better:

@@ -35,6 +35,16 @@ const TITLES: Record<NotificationDraft["trigger"], string> = {
   needs_you: "Needs your answer",
 };
 
+/** What a test notification says. Fixed, and about nothing but the device it
+ * lands on: it is sent to every registration of the person who asked, so the
+ * sentence has to be true on whichever of them shows it. */
+export const TEST_NOTIFICATION: NotificationPayload = {
+  title: "Test notification",
+  body: "Notifications from this server reach this device.",
+  conversationId: null,
+  trigger: "test",
+};
+
 export function truncatePreview(text: string, max = PREVIEW_MAX_CHARS): string | undefined {
   const flat = text.replace(/\s+/g, " ").trim();
   if (!flat) return undefined;

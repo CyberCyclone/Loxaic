@@ -117,7 +117,9 @@ export async function sendWebPush(
     // conversation id is not a secret the notification reveals — the person has
     // to be signed in to read it.
     data: { conversationId: payload.conversationId, kind: payload.trigger },
-    tag: `loxaic:${payload.conversationId}:${payload.trigger}`,
+    // A test has no conversation; its own tag keeps a second test replacing
+    // the first rather than stacking, and never collides with a real one.
+    tag: `loxaic:${payload.conversationId ?? "test"}:${payload.trigger}`,
     timestamp: Date.now(),
   });
   try {

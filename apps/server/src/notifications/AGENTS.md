@@ -10,6 +10,9 @@ trigger to a device; a caller hands it a `NotificationDraft` and forgets about i
   a `get_location` question is asked, a plan or questions is handed over, and a
   routine completed or failed. Nothing else may notify — a new caller is a new rule
   and belongs in `copy.ts`'s trigger vocabulary.
+- The one exception is the test a person sends themself (`sendTestNotification`): push
+  only, about no conversation (`conversationId: null`), never through `notify`, and
+  limited per person by `testLimit.ts`, which a new send path must not bypass.
 - **A stop never notifies**: a person who pressed Stop knows. `notifyFinished`
   returns on any status but `complete`, and the routine scheduler already skipped
   `cancelled`.
