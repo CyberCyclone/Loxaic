@@ -59,6 +59,8 @@ apps/server/browsers/
 credentials.json
 secrets.json
 service-account*.json
+# The FCM key as Firebase names it on download: <project>-firebase-adminsdk-<id>.json
+*firebase-adminsdk*.json
 google-services.json
 GoogleService-Info.plist
 

@@ -13,7 +13,9 @@ const require_ = createRequire(import.meta.url);
 interface AppConfig {
   expo: Record<string, unknown>;
 }
-type ConfigFn = (args: { config: Record<string, unknown> }) => Record<string, unknown>;
+type ConfigFn = ((args: { config: Record<string, unknown> }) => Record<string, unknown>) & {
+  googleServicesFile: (env: Record<string, string | undefined>, exists?: (p: string) => boolean) => string | undefined;
+};
 
 const appJson = require_('../app.json') as AppConfig;
 const configFn = require_('../app.config.js') as ConfigFn;
@@ -27,6 +29,9 @@ function build(variant?: string) {
 
 afterEach(() => {
   delete process.env.APP_VARIANT;
+  delete process.env.GOOGLE_SERVICES_JSON;
+  delete process.env.EAS_BUILD;
+  delete process.env.EAS_BUILD_PLATFORM;
 });
 
 describe('app variants', () => {
@@ -112,5 +117,42 @@ describe('app variants', () => {
 
   it('records which variant it is, for anything that needs to ask at runtime', () => {
     expect((build('dev').extra as { variant: string }).variant).toBe('dev');
+  });
+});
+
+describe('google-services.json', () => {
+  const none = () => false;
+  const android = (config: Record<string, unknown>) => config.android as { googleServicesFile?: string };
+
+  it('takes the file EAS hands the build', () => {
+    // On EAS a file variable arrives as a path to the uploaded file.
+    process.env.GOOGLE_SERVICES_JSON = '/eas/secrets/google-services.json';
+    expect(android(build('beta')).googleServicesFile).toBe('/eas/secrets/google-services.json');
+  });
+
+  it('falls back to a git-ignored copy beside app.config.js', () => {
+    const local = configFn.googleServicesFile({}, (p) => p.endsWith('/google-services.json'));
+    expect(local).toMatch(/apps\/mobile\/google-services\.json$/);
+  });
+
+  it('prefers the EAS file over a local copy', () => {
+    expect(configFn.googleServicesFile({ GOOGLE_SERVICES_JSON: '/eas/file' }, () => true)).toBe('/eas/file');
+  });
+
+  it('leaves the key out when there is neither, off EAS', () => {
+    // A local run, `eas update` in CI, Expo Go: none of them needs Firebase,
+    // and naming a file that is not there would fail prebuild.
+    expect(configFn.googleServicesFile({}, none)).toBeUndefined();
+    expect(configFn.googleServicesFile({ GOOGLE_SERVICES_JSON: '' }, none)).toBeUndefined();
+  });
+
+  it('fails an EAS Android build that has no file, rather than ship an app that never gets a push', () => {
+    expect(() => configFn.googleServicesFile({ EAS_BUILD: 'true', EAS_BUILD_PLATFORM: 'android' }, none)).toThrow(
+      /GOOGLE_SERVICES_JSON is not set/,
+    );
+  });
+
+  it('lets an EAS iOS build through without it: iOS push goes through APNs', () => {
+    expect(configFn.googleServicesFile({ EAS_BUILD: 'true', EAS_BUILD_PLATFORM: 'ios' }, none)).toBeUndefined();
   });
 });

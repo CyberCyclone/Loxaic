@@ -23,6 +23,9 @@
 // launches, which makes "which channel is this install on?" a question with
 // two possible answers; a build that can only be one thing has one.
 
+const fs = require("node:fs");
+const path = require("node:path");
+
 const VARIANTS = {
   production: {
     name: "Loxaic",
@@ -77,8 +80,31 @@ function variantFor(raw) {
   return { key, ...variant };
 }
 
+/**
+ * Where the Android build finds Firebase's `google-services.json`, without which
+ * the app cannot get a push token at all.
+ *
+ * On EAS it is the secret file variable `GOOGLE_SERVICES_JSON` (a path to the
+ * uploaded file), so the file never has to be committed; locally, a git-ignored
+ * copy beside this file. An EAS **Android** build with neither throws: it would
+ * otherwise succeed and ship an app that silently never receives a push. iOS
+ * builds, `eas update` and local runs do not need it and carry on without.
+ */
+function googleServicesFile(env, exists = fs.existsSync) {
+  if (env.GOOGLE_SERVICES_JSON) return env.GOOGLE_SERVICES_JSON;
+  const local = path.join(__dirname, "google-services.json");
+  if (exists(local)) return local;
+  if (env.EAS_BUILD === "true" && env.EAS_BUILD_PLATFORM === "android") {
+    throw new Error(
+      "GOOGLE_SERVICES_JSON is not set for this EAS environment: without it the Android app gets no push token (docs/NOTIFICATIONS.md)",
+    );
+  }
+  return undefined;
+}
+
 module.exports = ({ config }) => {
   const variant = variantFor(process.env.APP_VARIANT);
+  const firebase = googleServicesFile(process.env);
   return {
     ...config,
     name: variant.name,
@@ -95,7 +121,11 @@ module.exports = ({ config }) => {
       ...config.ios,
       bundleIdentifier: `${config.ios.bundleIdentifier}${variant.suffix}`,
     },
-    android: { ...config.android, package: `${config.android.package}${variant.suffix}` },
+    android: {
+      ...config.android,
+      package: `${config.android.package}${variant.suffix}`,
+      ...(firebase ? { googleServicesFile: firebase } : {}),
+    },
     updates: {
       ...config.updates,
       // expo-updates only honours a channel the build already embeds, and this
@@ -108,5 +138,6 @@ module.exports = ({ config }) => {
   };
 };
 
-// Exported for the test, which is the only thing that needs the table itself.
+// Exported for the test, which is the only thing that needs these directly.
 module.exports.VARIANTS = VARIANTS;
+module.exports.googleServicesFile = googleServicesFile;

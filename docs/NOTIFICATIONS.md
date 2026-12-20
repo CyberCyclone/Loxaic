@@ -95,24 +95,52 @@ A push token belongs to the EAS project that built the binary, so an app you bui
 needs push credentials of its own. This is also the one-time setup behind the store
 apps.
 
-1. In [EAS](https://expo.dev), open your project → **Push notifications**. A fork
-   needs a project of its own first: `npx eas-cli init` in `apps/mobile` (see "If
-   you fork this" in the README).
-2. **iOS**: upload an APNs key (`.p8`) from your Apple Developer account, and enable
-   the **Push Notifications** capability on each bundle id Loxaic ships
-   (`com.loxaic.app`, and the `.beta` and `.dev` variants).
-3. **Android**: add **FCM** credentials (a service account with the
-   Firebase Cloud Messaging API — note this is *not* the Play Store submission key,
-   which is a different thing), then the generated `google-services.json` into the
-   EAS file store as `google-services.json`.
-4. Leave **Enhanced security for push notifications** off in the project's
+Two of the files involved are secrets: the APNs key and the FCM service account
+key. Neither is ever committed (`.gitignore` refuses `*.p8`, Firebase's
+`*firebase-adminsdk*.json` and `google-services.json`), and the steps below keep
+the APNs key off your disk entirely.
+
+1. **EAS project.** A fork needs one of its own first: `npx eas-cli init` in
+   `apps/mobile` (see "If you fork this" in the README).
+2. **iOS: the APNs key.** In `apps/mobile`, run `npx eas-cli credentials -p ios`,
+   pick a build profile, then **Push Notifications: Manage your Apple Push
+   Notifications Key** and let it generate a new key with your Apple login. EAS
+   keeps the key; you never download the `.p8`. Repeat for each profile
+   (`production`, `beta`, `dev`) and reuse the same key: Apple allows two per
+   account, and one serves every bundle id.
+3. **iOS: the capability.** Do the first iOS build of each profile from your own
+   machine, interactively and signed in to Apple
+   (`npx eas-cli build -p ios --profile beta`), so EAS can turn on **Push
+   Notifications** for the bundle id and issue a provisioning profile that carries
+   it. The release workflow builds `--non-interactive` and has no Apple login to do
+   that with.
+4. **Android: `google-services.json`.** In the Firebase console, create a project
+   and add an Android app for each package: `com.loxaic.app`, `com.loxaic.app.beta`
+   and `com.loxaic.app.dev`. Download `google-services.json`, which then covers all
+   three. It holds public identifiers rather than secrets, but restrict its API key
+   in Google Cloud Console to the FCM Registration and Firebase Installations APIs.
+   Hand it to EAS as a secret file variable in every environment:
+
+   ```bash
+   npx eas-cli env:set --name GOOGLE_SERVICES_JSON --type file --value ./google-services.json --visibility secret --environment production --environment preview --environment development
+   ```
+
+   An EAS Android build without it fails on purpose (`app.config.js`): it would
+   otherwise build an app that never gets a push token.
+5. **Android: the FCM key.** In Firebase, **Project settings → Service accounts →
+   Generate new private key**. This file is the secret. Run
+   `npx eas-cli credentials -p android`, pick a profile, then **Google Service
+   Account → Manage your Google Service Account Key for Push Notifications (FCM
+   V1) → Set up → Upload a new service account key**. Repeat for each profile,
+   choosing the key already uploaded, then **delete the downloaded file**.
+6. Leave **Enhanced security for push notifications** off in the project's
    settings. With it on, Expo refuses every send that lacks the project's access
    token, and the servers using your app do not have it.
-5. **Build a new binary.** Push is a native module, and Loxaic's runtime version is
+7. **Build a new binary.** Push is a native module, and Loxaic's runtime version is
    fingerprinted, so an OTA update cannot deliver it to an install that predates it.
    Run `eas build` for each platform and variant you want to notify.
 
-Until step 5 there is nothing to test against: the app in front of you has no
+Until step 7 there is nothing to test against: the app in front of you has no
 push module. Then turn the server on as in the section above.
 
 ### Browser Web Push
