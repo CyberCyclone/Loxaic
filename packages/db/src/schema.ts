@@ -209,6 +209,19 @@ export const conversations = pgTable("conversations", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
   /**
+   * When this conversation last had something a person did not write themselves
+   * happen in it: a run finished, or a run parked on them with an approval or a
+   * question. Written by the notifier (apps/server/src/notifications/dispatch.ts)
+   * and never by the ordinary message path, because `updatedAt` already moves
+   * on their own send and a badge must not appear for that.
+   *
+   * Deliberately **not backfilled**: null means "nothing here to tell you
+   * about", so the first launch after the migration does not light every thread
+   * up unread. The unread rule is then one comparison against
+   * `conversation_reads.last_read_at`, and a null column reads as read.
+   */
+  activityAt: timestamp("activity_at"),
+  /**
    * When the owner deleted this conversation, on a deployment whose admin
    * turned retention on. It is not the ordinary outcome of a delete: with
    * retention off — the default — deleting erases the row and its messages
@@ -964,8 +977,107 @@ export const userPrefs = pgTable("user_prefs", {
   /** The thinking level a chat with none of its own starts at (a
    * `ThinkingLevel`). Null until chosen: the client then uses Medium. */
   defaultThinkingLevel: text("default_thinking_level"),
+  /**
+   * Whether notifications about this person's runs reach them at all
+   * (notifications/dispatch.ts). The master switch: off and no in-app banner,
+   * no push, is sent on any trigger, whatever the three below say.
+   */
+  notifyEnabled: boolean("notify_enabled").notNull().default(true),
+  /** A chat or agent run finished answering. On by default: this is the one
+   * notification the product exists for. */
+  notifyRunFinished: boolean("notify_run_finished").notNull().default(true),
+  /** A run stopped and is waiting for this person — a tool approval, a
+   * location question, or a plan/questions hand-over. */
+  notifyNeedsYou: boolean("notify_needs_you").notNull().default(true),
+  /** A scheduled routine finished or failed. */
+  notifyRoutines: boolean("notify_routines").notNull().default(true),
+  /**
+   * Whether a notification may carry the content itself — a question's text,
+   * a reply's last line — rather than only "your chat finished".
+   *
+   * **Off by default, and off is the safe answer**: a push leaves this
+   * server's network to be relayed by Expo (or a browser's push service), and
+   * what it carries is stored on the phone in the clear. A person who wants
+   * previews turns them on with that in mind.
+   */
+  notifyPreviews: boolean("notify_previews").notNull().default(false),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
+
+// ── Notification state ──
+/**
+ * When a person last looked at a conversation — one row per person per
+ * conversation, keyed together, and only ever written by opening the thread.
+ *
+ * Read state belongs to the reader rather than to the message: a shared thread
+ * has a reader of its own, so one person reading does not mark it read for
+ * anyone else, and a person who has never opened a thread has no row, which the
+ * unread rule reads as "everything since `conversations.activity_at` is
+ * unread". There is no per-message read state anywhere in Loxaic and none is
+ * planned — the badge is a dot, not a count of unseen rows.
+ */
+export const conversationReads = pgTable(
+  "conversation_reads",
+  {
+    userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+    /** No foreign key, like `messages.conversation_id`: erasing a conversation
+     * erases its rows in `conversations/delete.ts`, which already walks the
+     * tables a cascade cannot reach. */
+    conversationId: uuid("conversation_id").notNull(),
+    /** Always stamped with the conversation's `activity_at`, not with
+     * `now()`: reading a thread must not be able to mark as read activity
+     * that arrived while the open request was in flight. */
+    lastReadAt: timestamp("last_read_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.conversationId] }),
+    // The unread sweep: "which of these rows are newer than this person's read
+    // mark", asked per list load with the conversation already narrowed.
+    index("conversation_reads_conv_idx").on(t.conversationId),
+  ],
+);
+
+/**
+ * A push token a person's device gave the server, one row per install.
+ *
+ * Two kinds share one table because they differ only in what the sender does
+ * with the value: `expo` holds an Expo push token (the app relays to APNs or
+ * FCM), `webpush` holds the whole Web Push subscription as JSON, because a
+ * browser hands over an endpoint and two keys rather than one token.
+ *
+ * `deviceId` is the install's own id, chosen by the client and stable across
+ * sign-ins. It is what suppression is keyed on: the server tracks which
+ * conversation a device is looking at *right now*, and a token that belongs to
+ * that device gets no push while it is.
+ *
+ * Tokens are not credentials — they are addressed by their push service and
+ * carry nothing a person's session can be forged from — so they are stored in
+ * the clear, unlike provider keys (`inference/provider-secrets.ts`).
+ */
+export const notificationTokens = pgTable(
+  "notification_tokens",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["expo", "webpush"] }).notNull(),
+    token: text("token").notNull(),
+    deviceId: text("device_id").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    /** Bumped every time the device re-registers, so a long-dead install with
+     * a token its service keeps rejecting is still findable. */
+    lastSeenAt: timestamp("last_seen_at").defaultNow().notNull(),
+  },
+  (t) => [
+    // A push service hands one token to one install; the same value under two
+    // owners would mean one person's notifications answered by another's phone.
+    // Re-registration refreshes the owner's own row and nothing else — an
+    // existing token is never reassigned to a second account, which the upsert's
+    // `setWhere` enforces and which `POST /v1/notifications/tokens` answers 409
+    // (notifications/tokens.ts).
+    uniqueIndex("notification_tokens_kind_token_idx").on(t.kind, t.token),
+    index("notification_tokens_user_idx").on(t.userId),
+  ],
+);
 
 // ── Command rules ──
 /**

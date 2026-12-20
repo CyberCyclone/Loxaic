@@ -114,3 +114,26 @@ describe('app variants', () => {
     expect((build('dev').extra as { variant: string }).variant).toBe('dev');
   });
 });
+
+describe('google-services.json', () => {
+  // Committed, not supplied per build: a file present on one machine and absent
+  // on another changes the runtime fingerprint, and then neither the build nor
+  // an update agrees with the other (docs/NOTIFICATIONS.md).
+  const firebase = require_('../google-services.json') as {
+    client: { client_info: { android_client_info: { package_name: string } } }[];
+  };
+
+  it('is the file every variant builds with', () => {
+    for (const variant of ['production', 'beta', 'dev']) {
+      expect((build(variant).android as { googleServicesFile?: string }).googleServicesFile).toBe('./google-services.json');
+    }
+  });
+
+  it('registers every variant, or that variant fails to build', () => {
+    // The Google services plugin refuses a package the file has no client for.
+    const registered = firebase.client.map((c) => c.client_info.android_client_info.package_name);
+    for (const variant of ['production', 'beta', 'dev']) {
+      expect(registered).toContain((build(variant).android as { package: string }).package);
+    }
+  });
+});

@@ -3,6 +3,8 @@ import { KeyboardAvoidingView, Platform } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { MessagesSquare, Play } from 'lucide-react-native';
 import { getRoutineConversations, getRoutines, isUnreachableError, runRoutineNow, type Routine } from '@loxaic/api-client';
+import { setUnreadMarks } from '@/hooks/useUnread';
+import { marksFromList } from '@/lib/unreadStore';
 import { describeRequestError, disconnectedCopy, showsDisconnected, useConnection } from '@/lib/connection';
 import { Box } from '@/components/ui/box';
 import { HStack } from '@/components/ui/hstack';
@@ -134,6 +136,8 @@ export default function RoutineChatScreen() {
     () => ({
       list: async () => {
         const rows = await getRoutineConversations(routineId);
+        // The list is where each row's dot comes from (lib/unreadStore.ts).
+        setUnreadMarks(marksFromList(rows));
         // Kept beside the list rather than folded into `Conversation`: the run
         // is a fact about this screen's rows, not about a conversation.
         setRunMeta(

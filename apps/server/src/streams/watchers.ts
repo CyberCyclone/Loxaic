@@ -103,3 +103,37 @@ export function watchConversationRenames(onRenamed: (event: ConversationRenamed)
   emitter.on(RENAME_CHANNEL, onRenamed);
   return () => emitter.off(RENAME_CHANNEL, onRenamed);
 }
+
+/** A notification, as it goes out on the per-person notice channel. */
+export type NotificationNotice = Extract<ServerMessage, { type: "notification.item" }>;
+
+/**
+ * Process-local channel for "this person has something new" — the in-app half
+ * of a notification, for the devices that are connected right now.
+ *
+ * One channel per *person* rather than one per conversation, for the reason the
+ * rename channel is one channel at all: a device sitting on its sidebar never
+ * subscribes to the conversation it is not looking at, and a finished run in a
+ * thread nobody has open is exactly the case a notification exists for.
+ *
+ * Keyed on the recipient's id, not a shared channel, because a notice is not a
+ * broadcast about a conversation: `assertConversationAccess` grants an admin
+ * `viewer` on every thread, so a single shared channel would hand every admin a
+ * banner (and its title) for every other user's conversation, and would tell a
+ * person who switched notifications off. The sender addresses the people the
+ * plan chose; a socket subscribed to nobody's channel hears nothing.
+ *
+ * Push is the other half and does not go through here at all — it reaches a
+ * device with no socket, which is the whole reason both exist.
+ */
+const NOTICE_CHANNEL = (userId: string) => `notice:${userId}`;
+
+export function announceNotification(userId: string, event: NotificationNotice): void {
+  emitter.emit(NOTICE_CHANNEL(userId), event);
+}
+
+export function watchNotifications(userId: string, onNotification: (event: NotificationNotice) => void): () => void {
+  const channel = NOTICE_CHANNEL(userId);
+  emitter.on(channel, onNotification);
+  return () => emitter.off(channel, onNotification);
+}

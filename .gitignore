@@ -59,7 +59,13 @@ apps/server/browsers/
 credentials.json
 secrets.json
 service-account*.json
+# The FCM key as Firebase names it on download: <project>-firebase-adminsdk-<id>.json
+*firebase-adminsdk*.json
 google-services.json
+# Except the app's own: Firebase's public identifiers, which ship inside every APK
+# anyway. Committed so the runtime fingerprint is the same on every machine
+# (docs/NOTIFICATIONS.md).
+!apps/mobile/google-services.json
 GoogleService-Info.plist
 
 # Test run output at any depth — apps/e2e/artifacts/ above all, where e2e

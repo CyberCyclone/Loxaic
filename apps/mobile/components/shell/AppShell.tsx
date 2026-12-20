@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { Keyboard } from 'react-native';
 import { usePathname, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -8,13 +8,48 @@ import { Pressable } from '@/components/ui/pressable';
 import { Sidebar } from './Sidebar';
 import { UpdateReadyBanner } from './UpdateReadyBanner';
 import { ConnectionBanner } from './ConnectionBanner';
+import { NoticeBanner } from './NoticeBanner';
 import { SettingsPanel } from '@/components/settings/SettingsPanel';
 import { ChangelogModal } from '@/components/settings/ChangelogModal';
 import { startMonitor } from '@/lib/connectionMonitor';
+import { dismissNotice, setOpenConversation, useNotice } from '@/hooks/useNoticeState';
+import { useNotificationSocket } from '@/hooks/useNotificationSocket';
+import { takePendingTap } from '@/lib/pushPayload';
+import { useUnread, useUnreadLoader } from '@/hooks/useUnread';
 import { useBreakpoint } from '@/hooks/useBreakpoint';
 import { useAccountDefaultsLoader } from '@/hooks/useAccountDefaults';
 import { SETTINGS_CLOSED, settingsNav, type SettingsEntry, type SettingsPage } from '@/lib/settingsNav';
 import type { SurfaceId } from '@/lib/types';
+
+/**
+ * The thread a notice asked for, waiting for the screen it belongs to.
+ *
+ * Module-level rather than in the shell's state, because the press happens
+ * before that screen mounts and expo-router mounts only the focused one — the
+ * same reason `newChatRequest` is handed down rather than pushed. Consumed once,
+ * by the screen it is for.
+ */
+let pendingOpenRequest: { conversationId: string; at: number } | null = null;
+
+export function consumePendingOpen(): string | null {
+  const pending = pendingOpenRequest;
+  pendingOpenRequest = null;
+  return pending?.conversationId ?? null;
+}
+
+/** Ask the current screen to open a thread. Used when it is already mounted. */
+let openRequestListener: ((conversationId: string) => void) | null = null;
+
+export function onRequestOpen(listener: (conversationId: string) => void): () => void {
+  openRequestListener = listener;
+  return () => {
+    if (openRequestListener === listener) openRequestListener = null;
+  };
+}
+
+function requestOpenConversation(conversationId: string): void {
+  openRequestListener?.(conversationId);
+}
 
 export interface ShellState {
   /** True when the sidebar is a slide-over (medium/narrow layouts). */
@@ -72,12 +107,35 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => startMonitor(), []);
   // The account's defaults for new conversations, for every screen.
   useAccountDefaultsLoader();
+  // The sidebar's unread counts, for every screen.
+  useUnreadLoader();
+  // Notifications ride a socket of their own, for the reason in
+  // hooks/useNotificationSocket.ts: a notice is about a thread nobody has open.
+  useNotificationSocket();
+  const notice = useNotice();
+  const unread = useUnread();
 
   const overlaySidebar = breakpoint !== 'wide';
   // The first segment, not the whole path: a routine's chat lives at
   // `/routines/<id>`, and matching on the full path would leave the sidebar
   // with nothing highlighted the moment you opened one.
   const activeSurface = (pathname.split('/')[1] || 'chat') as SurfaceId;
+
+  /**
+   * A screen that shows no thread is not looking at one.
+   *
+   * The session hooks clear their own open thread when their screen closes, but
+   * only the ones that unmount — and expo-router keeps a screen mounted behind
+   * another, so navigating away from the agent surface leaves its thread "open" as
+   * far as the shell's notification socket is concerned. Suppression would then
+   * read that and stay quiet about a thread nobody is looking at.
+   *
+   * Cleared here, from the route, rather than by each screen: this is the one place
+   * that knows what is actually on screen.
+   */
+  useEffect(() => {
+    if (activeSurface !== 'chat' && activeSurface !== 'agent') setOpenConversation(null);
+  }, [activeSurface]);
 
   const navigate = useCallback(
     (surface: SurfaceId) => {
@@ -86,6 +144,56 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     },
     [router],
   );
+
+  /**
+   * Open the thread a notice is about.
+   *
+   * Rides the same request slot as the sidebar's New chat: the press usually
+   * comes from the shell, before the screen it wants has mounted, and expo-router
+   * mounts only the focused screen. A routine's run belongs to its routine's
+   * history rather than to the thread list, so it lands on the routines screen.
+   */
+  const openConversationFromNotice = useCallback(
+    (opened: { conversationId: string; surface: 'chat' | 'agent' | 'routine' }) => {
+      setSidebarOpen(false);
+      if (opened.surface === 'routine') {
+        navigate('routines');
+        return;
+      }
+      if (opened.surface === activeSurface) {
+        // Already on the screen: it takes the request from its own state, the
+        // same way a New chat does when pressed twice.
+        requestOpenConversation(opened.conversationId);
+        return;
+      }
+      pendingOpenRequest = { conversationId: opened.conversationId, at: Date.now() };
+      navigate(opened.surface);
+    },
+    [navigate, activeSurface],
+  );
+
+  // A notification's tap that arrived before anything could navigate — a cold
+  // start, which is the case push exists for. Read through refs: the tap is taken
+  // once, on mount, and a later render must not take a second one or re-navigate.
+  const tapTargetRef = useRef({ navigate, activeSurface });
+  tapTargetRef.current = { navigate, activeSurface };
+  useEffect(() => {
+    const tap = takePendingTap();
+    if (!tap?.conversationId) return;
+    const { navigate: go, activeSurface: surface } = tapTargetRef.current;
+    // Handed to whichever screen owns that surface: the same slot a tap on an
+    // already-open screen uses.
+    if (tap.surface === 'routine') {
+      go('routines');
+      return;
+    }
+    if (tap.surface === surface) {
+      requestOpenConversation(tap.conversationId);
+      return;
+    }
+    pendingOpenRequest = { conversationId: tap.conversationId, at: Date.now() };
+    go(tap.surface);
+  }, []);
 
   const shell = useMemo<ShellState>(
     () => ({
@@ -120,6 +228,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       activeSurface={activeSurface}
       onNavigate={navigate}
       onOpenSettings={() => { shell.openSettings(); }}
+      unreadCounts={unread.counts}
       onNewChat={() => {
         setNewChatRequest(Date.now());
         // Pushing /chat over /chat mounts a second screen, and the one going
@@ -149,6 +258,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {/* Above everything, the sidebar included: whether the server can be
             reached is a fact about the whole app. */}
         <ConnectionBanner />
+        {/* Below the connection banner and above everything else: whether the
+            server can be reached outranks whether a chat finished. */}
+        {notice && (
+          <NoticeBanner
+            notice={notice}
+            onOpen={(opened) => {
+              dismissNotice();
+              openConversationFromNotice(opened);
+            }}
+            onDismiss={dismissNotice}
+          />
+        )}
         <HStack className="h-full flex-1 bg-background">
           {!overlaySidebar && sidebar}
           <Box className="h-full flex-1">

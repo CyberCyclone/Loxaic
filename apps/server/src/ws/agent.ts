@@ -10,6 +10,7 @@ import { assertConversationAccess } from "../streams/authz.ts";
 import { answerApproval, answerDeviceRequest, changeRunMode, isPermissionMode, mayActOnRun } from "./run-actions.ts";
 import { getRun } from "../streams/registry.ts";
 import { clientRefOf } from "./client-ref.ts";
+import { deviceIdFromQuery } from "../notifications/deviceId.ts";
 import { beginSendFor, sendErrorFor, sendOutcomeFor } from "./send-outcomes.ts";
 import { normalizeContextStage } from "../streams/runs/stageRun.ts";
 
@@ -53,7 +54,16 @@ export function agentWsHandler(app: FastifyInstance) {
     // Never a device for get_location, whatever `caps` claims: nothing on the
     // agent screen answers a location request, and this socket can follow a
     // chat run, which would then wait out its deadline on it.
-    const delivery = createDelivery(userId, safeSend, () => socket.bufferedAmount);
+    const delivery = createDelivery(
+      userId,
+      safeSend,
+      () => socket.bufferedAmount,
+      false,
+      deviceIdFromQuery(url.searchParams.get("device_id")),
+    );
+    // Every socket of this person hears about a notification, not only one
+    // watching a thread (see chat.ts).
+    delivery.ensureNotificationTap();
     socket.on("close", () => {
       delivery.close();
     });
@@ -279,6 +289,10 @@ export function agentWsHandler(app: FastifyInstance) {
         } else if (msg.type === "device.answer") {
           // The sender's own device only; see answerDeviceRequest.
           await answerDeviceRequest(userId, msg);
+        } else if (msg.type === "notifications.focus") {
+          // What this device is looking at: the only input to notification
+          // suppression (notifications/focus.ts).
+          await delivery.handleNotificationsFocus(msg.conversation_id);
         }
       } catch (err) {
         // A no-op when the run already settled it: only the first counts.
