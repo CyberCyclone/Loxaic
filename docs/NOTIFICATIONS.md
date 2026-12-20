@@ -133,9 +133,10 @@ the APNs key off your disk entirely.
    Account → Manage your Google Service Account Key for Push Notifications (FCM
    V1) → Set up → Upload a new service account key**. Repeat for each profile,
    choosing the key already uploaded, then **delete the downloaded file**.
-6. Leave **Enhanced security for push notifications** off in the project's
-   settings. With it on, Expo refuses every send that lacks the project's access
-   token, and the servers using your app do not have it.
+6. Leave Expo's enhanced push security off. It is an account setting, on
+   [Access tokens](https://expo.dev/settings/access-tokens), and off unless someone
+   turned it on. With it on, Expo refuses every send that lacks an access token
+   (`UNAUTHORIZED`), and the servers using your app do not have one.
 7. **Build a new binary.** Push is a native module, and Loxaic's runtime version is
    fingerprinted, so an OTA update cannot deliver it to an install that predates it.
    Run `eas build` for each platform and variant you want to notify.
