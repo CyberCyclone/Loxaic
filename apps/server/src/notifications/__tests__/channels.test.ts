@@ -10,13 +10,14 @@
  * - ntfy is fire-and-forget and has no registrations to prune.
  */
 import { describe, expect, it } from "vitest";
-import { expoMessage, isExpoToken, parseReceipts, sendExpo } from "../channels/expo.ts";
+import { expoMessage, isExpoToken, parseReceipts, sendExpo, sendExpoToOne } from "../channels/expo.ts";
 import { sendWebPush } from "../channels/webpush.ts";
 import { ntfyTopic, sendNtfy } from "../channels/ntfy.ts";
 import type { NotificationPayload } from "../types.ts";
 
 const CONV = "11111111-1111-4111-8111-111111111111";
-const TOKEN = "ExpoPushToken[xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx]";
+// The shape a phone's `getExpoPushTokenAsync` returns.
+const TOKEN = "ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]";
 
 function payload(overrides: Partial<NotificationPayload> = {}): NotificationPayload {
   return {
@@ -37,14 +38,19 @@ const VAPID = {
 };
 
 describe("isExpoToken", () => {
-  it("accepts the shape Expo issues", () => {
+  it("accepts the shape Expo issues to a phone", () => {
     expect(isExpoToken(TOKEN)).toBe(true);
+  });
+
+  it("accepts the other spelling Expo takes", () => {
+    expect(isExpoToken("ExpoPushToken[xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx]")).toBe(true);
   });
 
   it("refuses anything else, rather than spending a round trip on it", () => {
     expect(isExpoToken("not-a-token")).toBe(false);
     expect(isExpoToken("")).toBe(false);
     expect(isExpoToken("ExpoPushToken[]")).toBe(false);
+    expect(isExpoToken("ExponentPushToken[]")).toBe(false);
   });
 });
 
@@ -306,5 +312,40 @@ describe("ntfy", () => {
       return Promise.resolve({ ok: true });
     });
     expect(url).toBe("http://localhost:4003/loxaic-user-1");
+  });
+});
+
+describe("sendExpoToOne", () => {
+  function replying(ticket: unknown) {
+    let calls = 0;
+    const sender = () => {
+      calls += 1;
+      return Promise.resolve({ status: 200, body: { data: [ticket] } });
+    };
+    return { sender, calls: () => calls };
+  }
+
+  it("sends a phone's token and reports it delivered", async () => {
+    const expo = replying({ status: "ok" });
+    expect(await sendExpoToOne(payload(), TOKEN, expo.sender)).toBe("ok");
+    expect(expo.calls()).toBe(1);
+  });
+
+  it("is dead only when Expo says the app is gone", async () => {
+    const expo = replying({ status: "error", details: { error: "DeviceNotRegistered" } });
+    expect(await sendExpoToOne(payload(), TOKEN, expo.sender)).toBe("dead");
+  });
+
+  it("keeps the registration when the send failed for a reason that may pass", async () => {
+    // "dead" deletes the row: a rate limit or Expo's own error must not
+    // unregister a working phone.
+    expect(await sendExpoToOne(payload(), TOKEN, replying({ status: "error", details: { error: "InternalError" } }).sender)).toBe("skipped");
+    expect(await sendExpoToOne(payload(), TOKEN, () => Promise.reject(new Error("timeout")))).toBe("skipped");
+  });
+
+  it("calls a value that can never be a token dead, without a round trip", async () => {
+    const expo = replying({ status: "ok" });
+    expect(await sendExpoToOne(payload(), "nonsense", expo.sender)).toBe("dead");
+    expect(expo.calls()).toBe(0);
   });
 });

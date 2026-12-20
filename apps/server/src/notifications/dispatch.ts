@@ -23,7 +23,7 @@ import { conversations } from "@loxaic/db/schema";
 import { sql } from "@loxaic/db";
 import { randomUUID } from "node:crypto";
 import { announceNotification, type NotificationNotice } from "../streams/watchers.ts";
-import { sendExpo } from "./channels/expo.ts";
+import { sendExpoToOne } from "./channels/expo.ts";
 import { sendWebPush } from "./channels/webpush.ts";
 import { sendNtfy } from "./channels/ntfy.ts";
 import { surfaceOf } from "./copy.ts";
@@ -153,14 +153,13 @@ export async function notify(draft: NotificationDraft, dedupeKey?: string): Prom
  * registration is pruned and a live one is not.
  */
 export interface Senders {
-  expo(payload: NotificationPayload, token: string): Promise<"ok" | "dead">;
+  expo(payload: NotificationPayload, token: string): Promise<ChannelResult>;
   webpush(payload: NotificationPayload, token: string): Promise<ChannelResult>;
 }
 
 const realSenders: Senders = {
-  async expo(payload, token) {
-    const { sent, dead } = await sendExpo(payload, [token]);
-    return dead.includes(token) || sent === 0 ? "dead" : "ok";
+  expo(payload, token) {
+    return sendExpoToOne(payload, token);
   },
   async webpush(payload, token) {
     // Read at send time, not booted once: an admin can generate or replace the

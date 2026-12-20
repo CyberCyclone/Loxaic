@@ -14,7 +14,7 @@
  * network** and is stored on the phone in the clear. That is why previews are
  * off by default and why the whole channel is off by default.
  */
-import type { Channel, NotificationPayload } from "../types.ts";
+import type { Channel, ChannelResult, NotificationPayload } from "../types.ts";
 
 export const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
 
@@ -22,10 +22,11 @@ export const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
  * run must never sit waiting on somebody's phone being reachable. */
 export const EXPO_TIMEOUT_MS = 5_000;
 
-/** Expo accepts `ExpoPushToken[^\s]+`. Checked here rather than by a round
- * trip: a token that fails this would come back as a ticket error anyway. */
+/** Expo issues `ExponentPushToken[…]` (what `getExpoPushTokenAsync` returns on
+ * a phone) and also accepts `ExpoPushToken[…]`. Checked here rather than by a
+ * round trip: a token that fails this would come back as a ticket error anyway. */
 export function isExpoToken(value: string): boolean {
-  return /^ExpoPushToken\[[^\s]+\]$/.test(value);
+  return /^Expo(?:nent)?PushToken\[\S+\]$/.test(value);
 }
 
 /** The messages for one payload, one per token.
@@ -121,14 +122,25 @@ async function defaultSender(url: string, body: string): Promise<ExpoResponse> {
   return { status: res.status, body: await res.json().catch(() => null) };
 }
 
-/** The channel object the dispatcher uses. `target` is this token's row id, so
- * a `"dead"` answer deletes exactly one registration. */
+/** Send to one token and say what became of it. `"dead"` deletes the
+ * registration, so it is only for a token Expo said is gone or one that can never
+ * be a token; a send that failed for any other reason (a timeout, a rate limit,
+ * Expo's own error) is `"skipped"`, and the phone stays registered. */
+export async function sendExpoToOne(
+  payload: NotificationPayload,
+  token: string,
+  sender: ExpoSender = defaultSender,
+): Promise<ChannelResult> {
+  if (!isExpoToken(token)) return "dead";
+  const { sent, dead } = await sendExpo(payload, [token], sender);
+  if (dead.includes(token)) return "dead";
+  return sent > 0 ? "ok" : "skipped";
+}
+
+/** The channel object for one token, `target` being the token itself. */
 export const expoChannel: Channel = {
   name: "expo",
-  async send(payload, target) {
-    const token = String(target);
-    if (!isExpoToken(token)) return "dead";
-    const { sent } = await sendExpo(payload, [token]);
-    return sent > 0 ? "ok" : "dead";
+  send(payload, target) {
+    return sendExpoToOne(payload, String(target));
   },
 };
