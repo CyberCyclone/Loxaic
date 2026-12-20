@@ -1,6 +1,5 @@
 import { Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
-import Constants from 'expo-constants';
 import { registerPushToken, unregisterPushToken, type NotificationTokenKind } from '@loxaic/api-client';
 import { ANDROID_CHANNELS, PUSH_PERMISSION_COPY, canOpenDeviceSettings, shouldAskForPermission, type PushState } from './pushCore';
 import { deviceIdentifier } from './deviceId';
@@ -122,12 +121,14 @@ const tapSubscriptions: { remove: () => void }[] = [];
  */
 export async function registerForPush(serverKey: string | null): Promise<PushRegistration> {
   if (!pushSupported()) {
-    return { state: 'unsupported', copy: PUSH_PERMISSION_COPY.unsupported, canOpenSettings: false };
+    const unsupported: PushRegistration = { state: 'unsupported', copy: PUSH_PERMISSION_COPY.unsupported, canOpenSettings: false };
+    setState(unsupported);
+    return unsupported;
   }
-  if (!Constants.isDevice && Platform.OS !== 'android') {
-    // A simulator has no push service.
-    return { state: 'unsupported', copy: PUSH_PERMISSION_COPY.unsupported, canOpenSettings: false };
-  }
+  // No simulator check: expo-constants no longer has `isDevice` (it reads
+  // `undefined`, which once turned every iPhone away before iOS was asked), and a
+  // simulator without a push service fails at the token below, which the screen
+  // shows as "could not be registered" with the reason.
   try {
     // Asked once: a prompt that returns on every launch after a refusal is the
     // fastest way to get uninstalled, and the settings screen offers the way to
