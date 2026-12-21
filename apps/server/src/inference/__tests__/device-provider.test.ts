@@ -402,6 +402,29 @@ describe("a device's queue, model by model", () => {
     expect(order).toEqual(["other", "behind"]);
   });
 
+  it("takes a run back after an approval at once when its model has a free slot, though another model's run waits", async () => {
+    await offer([{ ...nodeModel, slots: 2 }, { ...nodeModel, id: OTHER_MODEL }], null);
+    const first = await acquire(ref);
+    const second = await acquire(ref);
+    let otherIn = false;
+    const other = acquire(otherRef()).then((s) => { otherIn = true; return s; });
+    await waiting(1);
+    // The first run waits on a person and comes back while the second still
+    // holds its slot: the model's other slot is free, so it is in at once,
+    // not at the second run's next release.
+    let back = false;
+    const resumed = first?.yieldWhile(() => Promise.resolve()).then(() => { back = true; });
+    await settle();
+    expect(back).toBe(true);
+    expect(schedulerState(provider())).toMatchObject({ running: 2, waiting: 1 });
+    expect(otherIn).toBe(false);
+    await resumed;
+    first?.release();
+    second?.release();
+    (await other)?.release();
+    expect(schedulerState(provider())).toMatchObject({ running: 0, waiting: 0 });
+  });
+
   it("lets a waiting run in as soon as the device says its model has more slots", async () => {
     await offer([{ ...nodeModel, slots: 1 }], null);
     const first = await acquire(ref);

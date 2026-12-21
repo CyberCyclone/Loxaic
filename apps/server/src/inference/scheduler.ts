@@ -64,7 +64,13 @@
  * reason the built-in backend holds one run at a time once it serves several
  * models (`builtinSlots`). The line stays one FIFO for the device: a run on
  * another model at the front waits for the device to drain and holds everyone
- * behind it, so neither model can starve the other. `admissible` decides.
+ * behind it, so a run that arrives later never passes it. What it does wait
+ * for is every run admitted before it, to the end, including their re-entries
+ * at the front after an approval or their sub-agents: on a model with several
+ * slots that can be as long as the longest of them, as a one-slot backend
+ * waits out its one long run. Sending a re-entry behind it instead would cost
+ * that run its cached prefix and swap the device's model under it mid-run.
+ * `admissible` decides.
  *
  * Process-local, like the run registry beside it. #78 owns making this work
  * across a cluster.
@@ -462,7 +468,11 @@ async function enter(
   // stopped, or for slots to free or fill.
   if (stopped()) return false;
   const q = queueFor(providerId);
-  if (q.waiting.length === 0 && admissible(q, { exclusive, model }, limits)) {
+  // A re-entry goes to the front of the line (see the module comment), so the
+  // line ahead of it is empty and only the counts decide. On a device its
+  // model can have a free slot while a run on another model waits at the
+  // front; parked there, it would wait for the next release for nothing.
+  if ((q.waiting.length === 0 || priority) && admissible(q, { exclusive, model }, limits)) {
     take(q, model);
     if (exclusive) q.exclusive = true;
     onAdmitted?.();
