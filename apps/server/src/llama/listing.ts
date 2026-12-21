@@ -78,15 +78,34 @@ export async function listLocalModelInfos(provider: ProviderStamp): Promise<Mode
   return (await listLocalModelsWithSlots(provider)).map((m) => m.info);
 }
 
+/** A model's count from the last time it was loaded, and the `parallel` it
+ * was loaded with then. */
+export interface RememberedSlots {
+  count: number;
+  parallel: unknown;
+}
+
 /**
  * How many requests one model serves at once, or null for "cannot say": the
- * count llama.cpp reports for it while loaded, else the `parallel` it loads
- * with. Pure; `totalSlots` is null when it is not loaded or did not answer.
+ * count llama.cpp reports for it while loaded, else the count it had the last
+ * time it was loaded (`remembered`) while its `parallel` is unchanged, else
+ * the `parallel` it loads with. Pure; `totalSlots` is null when it is not
+ * loaded or did not answer.
+ *
+ * The remembered count keeps a device's figure steady through an unload or a
+ * missed `/props`: its host never takes back runs it admitted, so a figure
+ * that dropped to the floor would have the node refuse their next requests
+ * (node/service.ts), and every flap is a `models` message and a write.
  */
-export function modelSlotCount(totalSlots: number | null, settings: LoadSettings): number | null {
+export function modelSlotCount(totalSlots: number | null, settings: LoadSettings, remembered?: RememberedSlots): number | null {
   if (totalSlots !== null && totalSlots > 0) return totalSlots;
+  if (remembered && remembered.parallel === settings.parallel) return remembered.count;
   return typeof settings.parallel === "number" ? settings.parallel : null;
 }
+
+/** By model id: each model's count while it was last loaded, for
+ * `listLocalModelsWithSlots`. Process-local, as the node is one process. */
+const lastLoaded = new Map<string, RememberedSlots>();
 
 /** The built-in provider's models with each one's own slot count
  * (`modelSlotCount`): what a device node offers its host (node/main.ts). */
@@ -99,9 +118,12 @@ export async function listLocalModelsWithSlots(provider: ProviderStamp): Promise
       const status = statuses.get(row.id)?.value;
       const loaded = status === "loaded";
       const props = loaded ? await routerModelProps(row.id) : null;
+      const settings = effectiveSettings(row);
+      const total = props?.totalSlots ?? null;
+      if (total !== null) lastLoaded.set(row.id, { count: total, parallel: settings.parallel });
       return {
         info: toModelInfo(provider, row, { loaded, loading: status === "loading", nCtx: props?.nCtx ?? null }),
-        slots: modelSlotCount(props?.totalSlots ?? null, effectiveSettings(row)),
+        slots: modelSlotCount(total, settings, lastLoaded.get(row.id)),
       };
     }),
   );
