@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform } from 'react-native';
 import { MessagesSquare, PanelRight, TriangleAlert, WifiOff } from 'lucide-react-native';
 import type { McpOverrides, ThinkingLevel } from '@loxaic/types';
-import { disconnectedCopy, showsDisconnected, useConnection } from '@/lib/connection';
+import { disconnectedCopy, showsDisconnected, useConnection, useServerReachable } from '@/lib/connection';
+import { threadRunView } from '@/lib/runPhase';
 import { Box } from '@/components/ui/box';
 import { HStack } from '@/components/ui/hstack';
 import { VStack } from '@/components/ui/vstack';
@@ -13,6 +14,7 @@ import { Text } from '@/components/ui/text';
 import { Badge, BadgeText } from '@/components/ui/badge';
 import { MainHeader } from '@/components/shell/MainHeader';
 import { useShell } from '@/components/shell/AppShell';
+import { markReadOnServer, useUnread } from '@/hooks/useUnread';
 import { ThreadList } from '@/components/chat/ThreadList';
 import { AgentStream } from '@/components/agent/AgentStream';
 import { Inspector } from '@/components/agent/Inspector';
@@ -107,6 +109,8 @@ export default function AgentScreen() {
     promptCache,
     responseStartedAt,
     pendingApproval,
+    checking,
+    restoring,
     reviewing,
     iteration,
     queuePosition,
@@ -141,6 +145,8 @@ export default function AgentScreen() {
     runReviews: runReviewState,
   } = useAgentSession(token, () => { void refreshModels(); }, pendingMcpRef, pendingStageRef, thinkingRef, runLimitsRef);
   // What the "/" palette offers here, most-used first (#283).
+  // Which rows have activity this reader has not looked at (`hooks/useUnread.ts`).
+  const unread = useUnread();
   const { skills, noteUsed: noteSkillUsed } = useSkills(activeId, busy);
   // This run's sub-agents: their cards, the list behind the ⋮ item, the open
   // panel, and the approval to show when the run itself is not asking.
@@ -153,6 +159,27 @@ export default function AgentScreen() {
   // Stop and the header are already about. A sub-agent's follows, named.
   const childApproval = pendingApproval ? null : subAgents.approvalChild;
   const shownApproval = pendingApproval ?? childApproval?.approval ?? null;
+  // What the run is doing or waiting for, and each call's card — the same
+  // decision chat makes (lib/runPhase.ts).
+  const reachable = useServerReachable();
+  const runView = useMemo(
+    () =>
+      threadRunView({
+        msgs: activeRun?.msgs ?? NO_MESSAGES,
+        live: busy,
+        stopping,
+        reachable,
+        approval: shownApproval,
+        approvalFromSubAgent: childApproval !== null,
+        restoring,
+        checking,
+        queuePosition,
+        loadingModel,
+        reviewPaused: reviewing === 'paused',
+        subagentsRunning: subAgents.running,
+      }),
+    [activeRun?.msgs, busy, stopping, reachable, shownApproval, childApproval, restoring, checking, queuePosition, loadingModel, reviewing, subAgents.running],
+  );
   const { models, loading: modelsLoading, error: modelsError, refresh: refreshModels, defaultModel, getName, getChipLabel, getWindow, isKnown } =
     useModels(token);
   const { recentModels, refreshRecentModels, bumpRecentModel } = useRecentModels(token);
@@ -376,9 +403,11 @@ export default function AgentScreen() {
       conversations={runs}
       activeId={activeId}
       onSelect={(id) => {
+        markReadOnServer(id);
         selectRun(id);
         setThreadListOpen(false);
       }}
+      unread={unread.marks}
       onNewChat={() => {
         handleNewRun();
         setThreadListOpen(false);
@@ -634,6 +663,8 @@ export default function AgentScreen() {
                       if (pendingApproval) handleDeny(pendingApproval.callId);
                       else if (childApproval) subAgents.answer(childApproval.conversation_id, false);
                     }}
+                    phase={runView.phase}
+                    cardStates={runView.cards}
                   />
                 </RunReviewContext.Provider>
                 </SubAgentContext.Provider>

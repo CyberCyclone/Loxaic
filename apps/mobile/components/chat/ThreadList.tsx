@@ -78,6 +78,16 @@ interface ThreadListProps {
    * going and returns when it ends.
    */
   runStatus?: Partial<Record<string, RowRunBadge>>;
+  /**
+   * Which rows have activity this reader has not looked at.
+   *
+   * A dot on the row's title, from `conversations.unread` — the server compares
+   * its `activity_at` against this reader's own mark, so a shared thread reads
+   * differently per person. Deliberately not a count: there is no per-message
+   * read state in Loxaic. Omitted on a server too old to answer, which shows no
+   * dot rather than pretending nothing is unread.
+   */
+  unread?: Partial<Record<string, boolean>>;
 }
 
 // Web's thread-row actions only appear on hover, which the design's own
@@ -96,6 +106,7 @@ export function ThreadList({
   onShare,
   rowMeta,
   runStatus,
+  unread,
 }: ThreadListProps) {
   const [search, setSearch] = useState('');
   const [actionsFor, setActionsFor] = useState<Conversation | null>(null);
@@ -152,12 +163,29 @@ export function ThreadList({
               activeId === item.id ? 'bg-muted' : 'web:hover:bg-muted/40'
             }`}
           >
-            {/* Its own testID: on native a container's text cannot be matched,
-                and a rename is exactly the change a spec has to read from the
-                row rather than infer from it being there. */}
-            <Text testID={`threadList.item.${item.id}.title`} size="sm" className="font-medium text-foreground" numberOfLines={1}>
-              {rowMeta?.(item)?.title ?? item.title}
-            </Text>
+            <HStack space="xs" className="items-center">
+              {/* The unread dot. Its own testID beside the title's, because on
+                  native a container's text cannot be matched and the dot is the
+                  only thing a spec can assert about "has news". */}
+              {unread?.[item.id] === true && (
+                <Box
+                  testID={`threadList.unread.${item.id}`}
+                  accessibilityLabel="Unread"
+                  className="h-2 w-2 rounded-full bg-primary"
+                />
+              )}
+              {/* Its own testID: on native a container's text cannot be matched,
+                  and a rename is exactly the change a spec has to read from the
+                  row rather than infer from it being there. */}
+              <Text
+                testID={`threadList.item.${item.id}.title`}
+                size="sm"
+                className="min-w-0 shrink font-medium text-foreground"
+                numberOfLines={1}
+              >
+                {rowMeta?.(item)?.title ?? item.title}
+              </Text>
+            </HStack>
             <HStack space="xs" className="mt-1 items-center">
               {run && (
                 <HStack

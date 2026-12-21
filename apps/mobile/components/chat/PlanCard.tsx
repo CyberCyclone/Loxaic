@@ -45,7 +45,7 @@ const STATUS_TINT: Record<PlanStatus, string> = {
 
 /** A tool call in the transcript: a plan card when it is a plan this screen
  * can show, the ordinary card otherwise. */
-export function ToolOrPlanCard({ tool }: { tool: ToolCall }) {
+export function ToolOrPlanCard({ tool, messageId }: { tool: ToolCall; messageId?: string }) {
   const review = useContext(PlanReviewContext);
   const subAgents = useContext(SubAgentContext);
   // A sub-agent's card, where a screen that can show sub-agents provides the
@@ -59,7 +59,7 @@ export function ToolOrPlanCard({ tool }: { tool: ToolCall }) {
   if (review && tool.tool === QUESTIONS_TOOL && tool.questions && tool.callId && tool.ok === true) {
     return <QuestionsCard callId={tool.callId} count={tool.questions.length} first={tool.questions[0]?.question ?? ''} review={review} />;
   }
-  return <ToolCallCard tool={tool} />;
+  return <ToolCallCard tool={tool} messageId={messageId} />;
 }
 
 /**

@@ -1,27 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ScrollView } from 'react-native';
 import type { LucideIcon } from 'lucide-react-native';
-import {
-  BookOpen,
-  Boxes,
-  Container,
-  Gauge,
-  GitBranch,
-  HardDrive,
-  Hourglass,
-  Layers,
-  MapPin,
-  MessageSquarePlus,
-  MonitorSmartphone,
-  Plug,
-  ScrollText,
-  Server,
-  ShieldCheck,
-  SlidersHorizontal,
-  UserRound,
-  Users,
-  X,
-} from 'lucide-react-native';
+import { Bell, BookOpen, Boxes, Container, Gauge, GitBranch, HardDrive, Hourglass, Layers, MapPin, MessageSquarePlus, MonitorSmartphone, Plug, ScrollText, Server, ShieldCheck, SlidersHorizontal, UserRound, Users, X } from 'lucide-react-native';
 import { Box } from '@/components/ui/box';
 import { HStack } from '@/components/ui/hstack';
 import { VStack } from '@/components/ui/vstack';
@@ -63,6 +43,7 @@ const PAGE_ROW: Record<SettingsPage, { icon: LucideIcon; subtitle: string; nav?:
   account: { icon: UserRound, subtitle: 'Your name, email and password' },
   defaults: { icon: MessageSquarePlus, subtitle: 'The thinking level a chat starts at, and what Accept runs a plan in' },
   checkins: { icon: Hourglass, subtitle: 'How long a routine waits when nobody is there, and how long runs are reviewed' },
+  notifications: { icon: Bell, subtitle: 'A chat that finished, a run waiting on you' },
   location: { icon: MapPin, subtitle: 'Whether the assistant may ask where you are' },
   permissions: { icon: ShieldCheck, subtitle: 'Which commands the agent may run without asking' },
   mcp: { icon: Plug, subtitle: 'Connect external tools for the agent' },

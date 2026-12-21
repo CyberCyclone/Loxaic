@@ -76,6 +76,7 @@ The one frontend (Expo + expo-router + gluestack-ui v5 + UniWind) for iOS, Andro
 
 - Never read a waiting approval's mode from the mode selector — the selector is the next message's mode.
 - The selector follows the thread on screen only through `followSelector` (`lib/modeSelector.ts`); never reset it to a fixed mode on load, reconnect or thread switch.
+- Every state a live run can be in has a `RunPhase` (`lib/runPhase.ts`). The run status line, the typing indicator's words and each tool card's state all come from one `threadRunView` per screen; never decide any of them elsewhere.
 
 ### Updates (`expo-updates.ts`)
 
@@ -89,6 +90,8 @@ The one frontend (Expo + expo-router + gluestack-ui v5 + UniWind) for iOS, Andro
 - Read the clock once per socket message in the handler (`arrivedAt` in `onEvent`) and pass it down; never call `Date.now()` inside a fold or a state updater (React may defer or repeat it).
 - Socket hooks never listen to AppState; the connection monitor owns that listener and asks for a replacement through `onReconnectRequest`.
 - Every approval answer, the thread's own included, names the stream it arrived on (`toPendingApproval`'s `streamId`, `approvalStreamId`) — an unnamed answer can run another thread's call.
+- A prompt clears only on the server's word (`approval.resolved`, its call's `tool.result`, the run's end). An answer marks it `answeringAt` (`withAnswering`); one unconfirmed after `ANSWER_CONFIRM_MS`, or met with `approval.stale`, gets its buttons back (`withoutAnswering`) and the run is asked for afresh (a subscribe at cursor 0). A resync keeps a question already answered here answering (`pendingAfterSnapshot`).
+- A `stream.sync` for an active run always sets its prompt, whatever stream tracking named last. A thread whose `conversation.run` activity says `awaiting_approval` with no prompt or location request here (`approvalMissing`) asks for its run afresh.
 - An answer sent after an OS prompt or a position fix goes through `sendWhenOpen`: on Android those background the app and replace its socket. Call expo-location's `request…PermissionsAsync` only when `get…` is not already granted, and never let it show Play's settings dialog (`mayShowUserSettingsDialog: false`).
 
 ### Promotion: local id to real id
@@ -103,9 +106,20 @@ The one frontend (Expo + expo-router + gluestack-ui v5 + UniWind) for iOS, Andro
 
 - `useKeyboardHeight` pads sheets for the keyboard (minus the bottom inset on iOS, whole on Android); `KeyboardAvoidingView` mis-measures inside a sheet.
 
+### Notifications
+
+- Only `lib/push.ts` imports `expo-notifications`, and only `lib/webPush.ts` touches a `ServiceWorkerRegistration`; nothing else guards for a platform without push.
+- Key a push token and its `deviceId` by `currentServerKey()` (`deviceStorageKey`), and read the id only through `deviceIdentifier` (`lib/deviceId.ts`).
+- Send `notifications.focus` whenever the open thread changes and clear it when the screen closes: it is the only input to suppression. `useNotificationSocket` never sends it and connects without a `deviceId`.
+- One copy of the notice (`hooks/useNoticeState.ts`) and of unread state (`hooks/useUnread.ts`), read through `useSyncExternalStore`.
+- A notice is a `components/shell/NoticeBanner.tsx` banner, never a toast, and is never shown over its own conversation (`shouldShowNotice`).
+- A tapped notification waits in `lib/pushPayload.ts` until a screen can navigate to it.
+- An unknown unread count renders no badge, never "0". `public/sw.js` is served `no-cache` (`apps/server/src/index.ts`).
+
 ## `app/`
 
 ### Screens
 
 - Approval-wait and progress-review settings live on `CheckinsPage` ("Approvals & progress", `settings.nav.checkins`), not the settings menu; each control hides when the server omits its field.
+- Notification switches live on `NotificationsPage` (`settings.nav.notifications`), the operator's transports on `ServerPage`; the OS permission row stays enabled offline.
 - File every setting under the scope its value is stored in (`lib/settingsScopes.ts`): device storage under This device, `/v1/prefs` and other per-user routes under Your account, `/v1/admin/*` and the desktop's own server config under Host server. A row a non-admin cannot change is not offered to them.

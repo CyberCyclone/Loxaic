@@ -47,6 +47,33 @@ export interface AgentRunLevel {
   /** The live run's permission mode, as the server says it is (#311), or
    * null with no run going or from an older server. Never the selector's. */
   runMode: PermissionMode | null;
+  /** The call auto mode's permission check is judging, between its
+   * `check.start` and `check.end`; null otherwise and from an older server. */
+  checking: CheckingCall | null;
+}
+
+/** A call under auto mode's permission check, and the run that made it. */
+export interface CheckingCall {
+  callId: string;
+  tool: string;
+  streamId: string;
+}
+
+/** The check a snapshot says is under way — only an active run's. */
+export function checkingFromSnapshot(
+  snapshot: StreamSnapshot,
+  status: 'active' | 'complete' | 'error' | 'cancelled',
+  streamId: string,
+): CheckingCall | null {
+  if (status !== 'active' || !snapshot.checking) return null;
+  return { callId: snapshot.checking.call_id, tool: snapshot.checking.tool, streamId };
+}
+
+/** One live event's effect on the check under way. Returns `prev` when unchanged. */
+export function checkingAfterEvent(prev: CheckingCall | null, event: StreamEventKind, streamId: string): CheckingCall | null {
+  if (event.kind === 'check.start') return { callId: event.call_id, tool: event.tool, streamId };
+  if ((event.kind === 'check.end' || event.kind === 'tool.result') && prev?.callId === event.call_id) return null;
+  return prev;
 }
 
 export const IDLE_RUN: AgentRunLevel = Object.freeze({
@@ -56,9 +83,25 @@ export const IDLE_RUN: AgentRunLevel = Object.freeze({
   iteration: null,
   queuePosition: null,
   runMode: null,
+  checking: null,
 });
 
 export type RunLevels = Partial<Record<string, AgentRunLevel>>;
+
+/**
+ * The answers on their way, one entry per thread, as a string: the timer that
+ * waits for their confirmation is set again only when one is sent or settled,
+ * not on every streamed event that gives `levels` a new identity.
+ */
+export function answeringKeyOf(levels: RunLevels): string {
+  const out: string[] = [];
+  for (const [convId, level] of Object.entries(levels)) {
+    const pending = level?.pendingApproval;
+    if (pending?.answeringAt === undefined) continue;
+    out.push(`${convId}:${pending.streamId ?? ''}:${pending.callId}:${String(pending.answeringAt)}`);
+  }
+  return out.sort().join('|');
+}
 
 /** A conversation's run, or the idle state when nothing has been heard. */
 export function runLevelOf(levels: RunLevels, convId: string | null | undefined): AgentRunLevel {
@@ -118,6 +161,7 @@ export function runLevelFromSnapshot(
     reviewing: status === 'active' ? (snapshot.reviewing?.mode ?? null) : null,
     queuePosition: snapshot.queued?.position ?? null,
     runMode: status === 'active' ? (snapshot.mode ?? null) : null,
+    checking: checkingFromSnapshot(snapshot, status, streamId),
   };
 }
 
@@ -137,6 +181,8 @@ export function runLevelAfterEvent(
   if (event.kind !== 'run.queued' && event.kind !== 'run.mode' && (next.queuePosition !== null || next.runState === 'queued')) {
     next = { ...next, queuePosition: null, runState: next.runState === 'queued' ? 'running' : next.runState };
   }
+  const checking = checkingAfterEvent(next.checking, event, streamId);
+  if (checking !== next.checking) next = { ...next, checking };
   switch (event.kind) {
     case 'run.queued':
       return { ...next, runState: 'queued', queuePosition: event.position };
@@ -156,6 +202,11 @@ export function runLevelAfterEvent(
       return { ...next, runState: 'running', iteration: { n: event.n } };
     case 'approval.request':
       return { ...next, runState: 'awaiting_approval', pendingApproval: toPendingApproval(event, now, undefined, streamId) };
+    case 'approval.resolved':
+      // Answered, here or on another device: the buttons go now, though the
+      // command it allowed may take minutes to give its result.
+      if (next.pendingApproval?.callId !== event.call_id) return next;
+      return { ...next, runState: 'running', pendingApproval: null };
     case 'tool.result':
       return {
         ...next,
@@ -181,6 +232,7 @@ export function runLevelAfterEnd(prev: AgentRunLevel, status: string): AgentRunL
     pendingApproval: null,
     reviewing: null,
     runMode: null,
+    checking: null,
   };
 }
 
@@ -218,7 +270,7 @@ export function runLevelAfterRewind(
     ...prev,
     runState,
     pendingApproval,
-    ...(clearsLiveRun ? { iteration: null, queuePosition: null, reviewing: null } : {}),
+    ...(clearsLiveRun ? { iteration: null, queuePosition: null, reviewing: null, checking: null } : {}),
   };
 }
 

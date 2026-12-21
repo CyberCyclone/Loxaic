@@ -3,6 +3,7 @@ import { auth } from "../auth";
 import { isBanned } from "../auth/ban.ts";
 import { authenticateForPasswordChange } from "../auth/middleware.ts";
 import { clearMustChangePassword } from "../auth/password-reset.ts";
+import { deleteUserTokens } from "../notifications/tokens.ts";
 
 export function authRoutes(app: FastifyInstance) {
   // Sign up
@@ -121,6 +122,16 @@ export function authRoutes(app: FastifyInstance) {
         await clearMustChangePassword(session.user.id);
       } catch (err) {
         request.log.error({ err, userId: session.user.id }, "password changed but must_change_password was not cleared");
+      }
+      // Every other session is gone (see the comment above), so every push
+      // registration made from one must be too: otherwise a device an attacker
+      // had signed into keeps being woken with this person's notification
+      // bodies. The caller's own device re-registers — its token changed, and
+      // `usePushSetup` registers on every token change.
+      try {
+        await deleteUserTokens(session.user.id);
+      } catch (err) {
+        request.log.error({ err, userId: session.user.id }, "password changed but push registrations were not dropped");
       }
     }
     return body;

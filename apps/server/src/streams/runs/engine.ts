@@ -22,6 +22,7 @@ import {
   TODO_STALE_REMINDER,
   parseTodoList,
   type ThinkingLevel,
+  type CheckEndOutcome,
   type PermissionCheckNote,
   type PermissionCheckScript,
   type ToolNotice,
@@ -117,6 +118,7 @@ import type { StreamProducer } from "../broker.ts";
 import { answerLocationCall, type LocationMemo } from "./location.ts";
 import { clearRunApproval, clearRunQueuePosition, getRun, onRunModeChange, seedRunLimits, setRunApproval, setRunQueuePosition, unregisterRun } from "../registry.ts";
 import { loadRunLimits } from "../../conversations/run-limits.ts";
+import { notifyApproval, notifyHandover, rememberHandover } from "../../notifications/runEvents.ts";
 import { acquireRunSlot, RunSlotAbortedError, type RunSlot } from "../../inference/scheduler.ts";
 import { recentSwitch } from "../../llama/context-stage-switch.ts";
 import { markBackendErrors, shownTurnError, TOOL_FAILED, turnErrorText } from "../error-text.ts";
@@ -1968,6 +1970,12 @@ export async function runToolLoop(ctx: {
       // the plan's own call still ends the turn cancelled.
       if (handedOver) {
         await endTurnComplete(toolMsgId, true);
+        // The turn ended with a plan or questions, so the run is over and the
+        // person has a decision to make: announced as a question rather than as
+        // a finished answer. `rememberHandover` is what stops the stream's own
+        // completion being announced a second time (notifications/runEvents.ts).
+        notifyHandover({ conversationId: convId, streamId: ctx.streamId });
+        rememberHandover(ctx.streamId);
         break;
       }
 
@@ -2306,6 +2314,7 @@ async function runOneToolCall(
     return answerLocationCall(
       {
         streamId: ctx.streamId,
+        convId: ctx.convId,
         userId,
         producer,
         assistantMsgId,
@@ -2354,14 +2363,29 @@ async function runOneToolCall(
       // a client then shows no countdown.
       ...(deadline ? { timeout_ms: deadline.ms, expires_at: deadline.expiresAt, timeout_basis: deadline.basis } : {}),
     });
+    // The run is parked on a person: tell the devices that are not looking at
+    // it. Fire-and-forget, and keyed on the call id so the re-offer a mode
+    // switch produces says nothing twice.
+    notifyApproval({ conversationId: ctx.convId, tool: toolName, args, callId: call.id });
     // The slot goes back while the question is on screen. A manual-mode
     // approval routinely sits for minutes, and holding an inference slot
     // through it would stall every other conversation on the deployment for
     // exactly as long as the user takes to click. Re-taken at the front of the
     // queue afterwards, so approving does not cost the user their place.
-    const answer = await ctx.slot.yieldWhile(() =>
-      waitForApproval(ctx.streamId, call.id, ctx.signal, deadline?.ms ?? null, askedIn),
-    );
+    const answer = await ctx.slot.yieldWhile(async () => {
+      const answered = await waitForApproval(ctx.streamId, call.id, ctx.signal, deadline?.ms ?? null, askedIn);
+      // Said the moment a person answers, inside the yield: re-taking the slot
+      // can queue behind other runs, and a device that sent an answer must not
+      // wait that long to learn it landed (it keeps its request until told).
+      if (answered.outcome === "approved" || answered.outcome === "denied") {
+        producer.emit({
+          kind: "approval.resolved",
+          call_id: call.id,
+          answer: answered.outcome === "approved" ? "allowed" : "denied",
+        });
+      }
+      return answered;
+    });
     if (answer.outcome === "regate") {
       // Back on the slot, which the permission check runs under.
       gate = await permissionGate(ctx, resolved, args, call.id);
@@ -2869,9 +2893,23 @@ async function checkOrAsk(
 ): Promise<Gate> {
   const settings = getInferenceSettings();
   const override = settings.permissionCheckModel;
+  // Said from the first await: a check can take a minute, and without this
+  // the run looks idle to everyone watching, or its call looks to be running
+  // before anything has allowed it. Every exit below says how it ended.
+  ctx.producer.emit({ kind: "check.start", call_id: what.callId, tool: what.tool });
+  const ended = (outcome: CheckEndOutcome) => {
+    ctx.producer.emit({ kind: "check.end", call_id: what.callId, outcome });
+  };
   const calls = priorCalls(ctx.messages, what.callId);
-  const scripts = what.command ? await scriptsForCheck(ctx, what.command, calls) : [];
-  const requests = await requestsForCheck(ctx.workspaceConvId);
+  let scripts: ScriptFile[];
+  let requests: string;
+  try {
+    scripts = what.command ? await scriptsForCheck(ctx, what.command, calls) : [];
+    requests = await requestsForCheck(ctx.workspaceConvId);
+  } catch (err) {
+    ended("error");
+    throw err;
+  }
   const history = historyText(calls, scripts.map((s) => s.path));
   const request = {
     model: override ?? ctx.check.model,
@@ -2890,6 +2928,7 @@ async function checkOrAsk(
   };
   const shown = scripts.length > 0 ? { scripts: scriptsForWire(scripts) } : {};
   if (!override && (await isOnOthersDevice(request.model, ctx.userId))) {
+    ended("error");
     return {
       kind: "ask",
       rules,
@@ -2901,9 +2940,14 @@ async function checkOrAsk(
     outcome = await runPermissionCheck({ ...request, userId: ctx.userId, signal: ctx.signal, timeoutMs: settings.permissionCheckTimeoutMs });
   } catch {
     // Only a stop gets here: every other failure is an outcome.
+    ended("stopped");
     return { kind: "refused", output: STOPPED_BEFORE_RUN };
   }
-  if (outcome.result) {
+  // The check is over when it has answered, not once its usage is written:
+  // each exit says so first, then records it.
+  const result = outcome.result;
+  const recordUsage = async () => {
+    if (!result) return;
     // Real tokens, so recorded; never mistaken for the turn (`purpose`).
     await db
       .insert(usageRecords)
@@ -2914,23 +2958,29 @@ async function checkOrAsk(
           messageId: null,
           runId: ctx.streamId,
           model: request.model,
-          result: outcome.result,
+          result,
           purpose: "permission_check",
         }),
       )
       .catch((err: unknown) => {
         console.warn(`could not record a permission check's usage: ${(err as Error).message}`);
       });
-  }
+  };
   if (outcome.allow) {
+    ended("allow");
+    await recordUsage();
     return { kind: "run", permission: { by: "classifier", ...judgementFields(outcome) } };
   }
   const judgement = judgementFields(outcome);
   const refusals = ctx.check.refusals;
   if (outcome.outcome === "ask" && outcome.risk !== "high" && refusals.consecutive < CHECK_REFUSALS_BEFORE_ASKING) {
     refusals.consecutive++;
+    ended("refused");
+    await recordUsage();
     return { kind: "refused", output: checkRefusalText(judgement), permission: { by: "checked-refused", ...judgement } };
   }
+  ended(outcome.outcome);
+  await recordUsage();
   // The person decides this one, so the count starts again: the next doubt
   // goes back to the agent first, as the first one did.
   const sentBack = refusals.consecutive;

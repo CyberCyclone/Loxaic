@@ -96,6 +96,8 @@ The stream log, run registry and conversation authorization shared by every run 
 
 - A standing grant comes only from `always: true` and only from the run's sender (`always && answeredBy === userId`); an editor's "always" approves once.
 - `approval.request` carries the run's `mode` and `granter_user_id`; clients must not infer either.
+- Emit `approval.resolved` the moment a person answers, inside the slot's yield; never for a timeout, a stop or a re-gate. `foldSnapshot` drops the prompt on it.
+- `check.start`/`check.end` bracket every permission check `checkOrAsk` runs, a stop included (`stopped`). `foldSnapshot` keeps `checking` between them; `ws/delivery.ts` drops it from a finished run's snapshot.
 - An approval has no deadline (no timer, no `timeout_ms`/`expires_at`) unless the run is `scheduled` (a routine's run, and its sub-agents via `SubagentParent.scheduled`); a location request always has one (`locationDeadline`).
 - Read a run's mode live (`liveMode()` / `ctx.mode()`, a child's from `getRun(parent.streamId)` as it registers), never a value captured earlier; change it only through `setRunMode`, which moves only between manual and auto (`liveModeAfter`) and re-gates every waiting approval. Prompt, tools and the planning nudge use the start mode. Whatever opens a run's producer calls `startModeLog`.
 

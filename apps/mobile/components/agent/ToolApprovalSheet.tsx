@@ -51,11 +51,14 @@ interface ToolApprovalSheetProps {
   onAllow: () => void;
   onAllowAlways?: () => void;
   onDeny: () => void;
+  /** An answer was sent and the server has not confirmed it: the answers are
+   * held, as on the bar, so a second one cannot follow it. */
+  answering?: boolean;
 }
 
 /**
  * A permission request with everything the tool was given, in full (#267):
- * the agent bar's Details, and chat's request itself. The sheet fits a short
+ * the permission bar's Details, on every surface. The sheet fits a short
  * call and scrolls a long one, with the answers fixed under it. "Allow always"
  * is offered on the bar's terms (`permissionBarView`).
  */
@@ -78,6 +81,7 @@ export function ToolApprovalSheet({
   onAllow,
   onAllowAlways,
   onDeny,
+  answering = false,
 }: ToolApprovalSheetProps) {
   const { user } = useSession();
   const view = permissionBarView({ tool, mode, granterUserId, rules, check }, user?.id, selectorMode);
@@ -106,6 +110,7 @@ export function ToolApprovalSheet({
           onAllow={onAllow}
           onAllowAlways={onAllowAlways}
           onDeny={onDeny}
+          disabled={answering}
           denyLabel={denyLabel}
           ids={
             ids ?? {

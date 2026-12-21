@@ -8,6 +8,7 @@ import { recordSkillUse } from "../skills/usage.ts";
 import { createDelivery } from "./delivery.ts";
 import { assertConversationAccess } from "../streams/authz.ts";
 import { canShareLocation, capsFromQuery } from "../streams/device-presence.ts";
+import { deviceIdFromQuery } from "../notifications/deviceId.ts";
 import { answerApproval, answerDeviceRequest, mayActOnRun } from "./run-actions.ts";
 import { getRun } from "../streams/registry.ts";
 import { clientRefOf } from "./client-ref.ts";
@@ -61,7 +62,12 @@ export function chatWsHandler(app: FastifyInstance) {
       safeSend,
       () => socket.bufferedAmount,
       canShareLocation(capsFromQuery(url.searchParams.get("caps"))),
+      deviceIdFromQuery(url.searchParams.get("device_id")),
     );
+    // Notifications go to every socket of this person, not only to one that
+    // watches a thread: a finished run in a thread nobody has open is the case
+    // they exist for.
+    delivery.ensureNotificationTap();
     socket.on("close", () => {
       delivery.close();
     });
@@ -264,16 +270,30 @@ export function chatWsHandler(app: FastifyInstance) {
         } else if (msg.type === "agent.approve" || msg.type === "agent.deny") {
           // See answerApproval: run-scoped, and a named stream is the only run
           // answered.
-          await answerApproval(
+          const answered = await answerApproval(
             userId,
             msg.call_id,
             msg.type === "agent.approve",
             msg.stream_id,
             msg.type === "agent.approve" && msg.always === true,
           );
+          // The answer reached nothing: the device fetches the run afresh
+          // rather than keep waiting on it.
+          if (answered) {
+            safeSend({
+              type: "approval.stale",
+              conversation_id: answered.stale.conversationId,
+              call_id: answered.stale.callId,
+              stream_id: answered.stale.streamId,
+            });
+          }
         } else if (msg.type === "device.answer") {
           // The sender's own device only; see answerDeviceRequest.
           await answerDeviceRequest(userId, msg);
+        } else if (msg.type === "notifications.focus") {
+          // What this device is looking at, which is the only input to
+          // notification suppression (notifications/focus.ts).
+          await delivery.handleNotificationsFocus(msg.conversation_id);
         }
       } catch (err) {
         // A no-op when the run already settled it: only the first counts.

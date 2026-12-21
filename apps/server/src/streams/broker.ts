@@ -134,6 +134,7 @@ export class StreamBroker {
     let todos: StreamSnapshot["todos"];
     let pendingApproval: StreamSnapshot["pending_approval"];
     let pendingDevice: StreamSnapshot["pending_device_request"];
+    let checking: StreamSnapshot["checking"];
     let reviewing: StreamSnapshot["reviewing"];
     let reviews: NonNullable<StreamSnapshot["reviews"]> = [];
     let promptStats: StreamSnapshot["prompt_stats"];
@@ -293,6 +294,17 @@ export class StreamBroker {
           pendingApproval = request;
           break;
         }
+        case "approval.resolved":
+          // Answered: the buttons are gone everywhere at once, though the
+          // call's own result may be minutes away.
+          if (pendingApproval?.call_id === event.call_id) pendingApproval = undefined;
+          break;
+        case "check.start":
+          checking = { call_id: event.call_id, tool: event.tool };
+          break;
+        case "check.end":
+          if (checking?.call_id === event.call_id) checking = undefined;
+          break;
         case "device.request": {
           const { kind: _kind, ...request } = event;
           pendingDevice = request;
@@ -313,6 +325,7 @@ export class StreamBroker {
           }
           if (pendingApproval?.call_id === event.call_id) pendingApproval = undefined;
           if (pendingDevice?.call_id === event.call_id) pendingDevice = undefined;
+          if (checking?.call_id === event.call_id) checking = undefined;
           break;
         }
         case "todos":
@@ -343,6 +356,7 @@ export class StreamBroker {
       ...(todos ? { todos } : {}),
       ...(pendingApproval ? { pending_approval: pendingApproval } : {}),
       ...(pendingDevice ? { pending_device_request: pendingDevice } : {}),
+      ...(checking ? { checking } : {}),
       ...(reviewing ? { reviewing } : {}),
       ...(reviews.length ? { reviews } : {}),
       ...(promptStats ? { prompt_stats: promptStats } : {}),

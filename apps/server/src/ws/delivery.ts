@@ -3,7 +3,14 @@ import { assertConversationAccess, filterAccessible } from "../streams/authz.ts"
 import { getStreamBroker } from "../streams/index.ts";
 import type { StreamRecord } from "../streams/types.ts";
 import { getRunByConversation, listBusyRuns, runActivityOf } from "../streams/registry.ts";
-import { watchConversation, watchConversationEvents, watchConversationRenames, watchRunActivity } from "../streams/watchers.ts";
+import {
+  watchConversation,
+  watchConversationEvents,
+  watchConversationRenames,
+  watchNotifications,
+  watchRunActivity,
+} from "../streams/watchers.ts";
+import { clearDeviceFocus, setDeviceFocus } from "../notifications/focus.ts";
 import { followStream } from "../streams/device-presence.ts";
 import { eventForReader, snapshotForReader } from "../streams/for-reader.ts";
 import { withoutRemovedMessages } from "../streams/removed-messages.ts";
@@ -23,6 +30,11 @@ export function createDelivery(
   /** The socket can answer a location request (`caps=location`): while it
    * follows a run, that run's get_location waits for it. */
   canShareLocation = false,
+  /** This install's own id (`device_id` in its query), stable across
+   * sign-ins. What a push token is keyed on, and what its focus is stored
+   * against (notifications/focus.ts). Absent from an older client, which
+   * therefore has no focus and is never suppressed. */
+  deviceId: string | null = null,
 ) {
   const subs = new Map<string, { unsubRecord: () => void; unsubEnd: () => void }>();
   /** Per stream followed: its release from streams/device-presence.ts. */
@@ -134,7 +146,9 @@ export function createDelivery(
     // describes a run parked on a person, which cannot be answered once the
     // stream has ended — so advertising one to a client catching up is
     // offering a button that does nothing. `reviewing` is the same: a run that
-    // ended mid-review leaves no `run.review.end` (progress-review.ts).
+    // ended mid-review leaves no `run.review.end` (progress-review.ts), and so
+    // is `checking`: a stop that lands mid-check ends the stream before any
+    // `check.end` a client could wait for.
     //
     // Stripped here rather than in `foldSnapshot`, which is pure over the
     // record log and cannot see the terminal status: `producer.end` writes no
@@ -148,7 +162,7 @@ export function createDelivery(
     const snapshot: StreamSnapshot =
       status === "active"
         ? folded
-        : (({ pending_approval: _a, pending_device_request: _d, reviewing: _r, subagents, reviews, ...rest }) => ({
+        : (({ pending_approval: _a, pending_device_request: _d, reviewing: _r, checking: _c, subagents, reviews, ...rest }) => ({
             ...rest,
             // A review the run ended under never finished: no card for it.
             ...(reviews && settledRunReviews(reviews).length ? { reviews: settledRunReviews(reviews) } : {}),
@@ -503,7 +517,63 @@ export function createDelivery(
     }
   }
 
+  /* ── Notifications ────────────────────────────────────────────── */
+
+  /**
+   * `notifications.focus`: what this device is looking at right now.
+   *
+   * Stored per device rather than per person, because suppression is per
+   * device: a phone open on the thread that just finished should stay quiet
+   * while a laptop on another thread is still woken.
+   *
+   * Authorized before it is stored, and silently dropped if the socket cannot
+   * see the conversation: a socket that could name any id would otherwise
+   * suppress notifications for threads it has no business knowing about.
+   */
+  async function handleNotificationsFocus(conversationId: unknown): Promise<void> {
+    if (!deviceId) return;
+    if (conversationId === null) {
+      setDeviceFocus(userId, deviceId, null);
+      return;
+    }
+    if (typeof conversationId !== "string" || !CONVERSATION_ID_RE.test(conversationId)) return;
+    try {
+      await assertConversationAccess(userId, conversationId);
+    } catch {
+      return;
+    }
+    setDeviceFocus(userId, deviceId, conversationId);
+  }
+
+  let unwatchNotifications: (() => void) | null = null;
+
+  /**
+   * Passes a notification on to this socket.
+   *
+   * Not filtered by what the socket watches: a notification is about a thread
+   * nobody has open, which is the whole reason it exists. The channel is keyed
+   * on this socket's user, so a notice addressed to another person never
+   * arrives here at all — an admin's socket, whose `assertConversationAccess`
+   * would pass for every thread, gets nothing an admin is not a recipient of.
+   * Authorization is still re-checked per event like every other announcement,
+   * so a share revoked between the plan and this delivery hears nothing.
+   */
+  function ensureNotificationTap(): void {
+    if (unwatchNotifications) return;
+    unwatchNotifications = watchNotifications(userId, (event) => {
+      if (event.conversation_id.length === 0) return;
+      assertConversationAccess(userId, event.conversation_id)
+        .then(() => {
+          send(event);
+        })
+        .catch(() => undefined);
+    });
+  }
+
   function close(): void {
+    // A device that goes away is not looking at anything: a phone that was shut
+    // while a run finished is exactly the device that must be woken.
+    if (deviceId) clearDeviceFocus(userId, deviceId);
     for (const release of follows.values()) release();
     follows.clear();
     for (const s of subs.values()) {
@@ -521,7 +591,18 @@ export function createDelivery(
       unwatchRenames();
       unwatchRenames = null;
     }
+    if (unwatchNotifications) {
+      unwatchNotifications();
+      unwatchNotifications = null;
+    }
   }
 
-  return { handleSubscribe, autoSubscribe, handleConversationsWatch, close };
+  return {
+    handleSubscribe,
+    autoSubscribe,
+    handleConversationsWatch,
+    handleNotificationsFocus,
+    ensureNotificationTap,
+    close,
+  };
 }

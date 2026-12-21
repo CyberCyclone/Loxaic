@@ -13,6 +13,9 @@ import type { Conversation, AgentMode } from '@/lib/types';
 import type { RunState, PendingApproval } from '@/hooks/useAgentSession';
 import { approvalKey } from '@/lib/pendingWaits';
 import { reviewLineMode } from '@/lib/progressReview';
+import { RunStatusLine } from '@/components/chat/RunStatusLine';
+import { ToolCardStatesContext } from '@/components/chat/ToolCardStates';
+import type { RunPhaseView, ToolCardState } from '@/lib/runPhase';
 
 interface AgentStreamProps {
   run: Conversation | null;
@@ -46,6 +49,10 @@ interface AgentStreamProps {
   /** "Allow always" on the bar (#266) — see PermissionBar. */
   onAllowAlways: () => void;
   onDeny: () => void;
+  /** What the run is doing or waiting for, and each call's card state, from
+   * `threadRunView` — the same decision chat makes. */
+  phase?: RunPhaseView | null;
+  cardStates?: ReadonlyMap<string, ToolCardState> | null;
 }
 
 export function AgentStream({
@@ -69,6 +76,8 @@ export function AgentStream({
   onAllow,
   onAllowAlways,
   onDeny,
+  phase = null,
+  cardStates = null,
 }: AgentStreamProps) {
   if (!run) {
     return (
@@ -97,6 +106,7 @@ export function AgentStream({
         queuePosition={queuePosition}
       />
       <Box className="flex-1">
+        <ToolCardStatesContext.Provider value={cardStates}>
         <MessageList
           conversation={run}
           responseStartedAt={responseStartedAt}
@@ -108,9 +118,13 @@ export function AgentStream({
           promptCache={promptCache}
           actions={actions}
           reviews={reviews}
+          statusText={phase?.text}
         />
+        </ToolCardStatesContext.Provider>
       </Box>
       {mode === 'planning' && <PlanningBanner />}
+      {/* What the run is doing or waiting for, for as long as it goes. */}
+      <RunStatusLine view={phase} />
       {pendingApproval && (
         <PermissionBar
           key={approvalKey(pendingApproval)}
@@ -123,6 +137,7 @@ export function AgentStream({
           granterUserId={pendingApproval.granterUserId}
           rules={pendingApproval.rules}
           check={pendingApproval.check}
+          answering={pendingApproval.answeringAt !== undefined}
           onAllow={onAllow}
           onAllowAlways={onAllowAlways}
           onDeny={onDeny}

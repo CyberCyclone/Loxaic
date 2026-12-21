@@ -80,6 +80,26 @@ describe('the connection monitor', () => {
     expect(derive(s, 0)).not.toBe('online');
   });
 
+  it('stays online for a socket no screen replaces, provided it is not tracked', () => {
+    // Why the notification socket (hooks/useNotificationSocket.ts) does not call
+    // trackSocket: `derive` is online only when every tracked socket is open, so a
+    // socket that outlives its screens and connects a moment after them would hold
+    // the whole app in "reconnecting" and flash the offline banner on every start.
+    // The sessions' own sockets still carry reachability — they are what anything
+    // user-facing is gated on.
+    const tracked = run(
+      [
+        [{ type: 'socket', key: 'chat', status: 'open' }, 0],
+        [{ type: 'socket', key: 'notifications', status: 'connecting' }, 0],
+      ],
+      online(),
+    ).state;
+    expect(derive(tracked, 0)).not.toBe('online');
+
+    const untracked = run([[{ type: 'socket', key: 'chat', status: 'open' }, 0]], online()).state;
+    expect(derive(untracked, 0)).toBe('online');
+  });
+
   it('forgets a socket whose screen unmounted (the Chat → Settings staleness)', () => {
     const s = run(
       [[{ type: 'socket', key: 'chat', status: 'closed' }, 0], [{ type: 'untrack', key: 'chat' }, 10]],

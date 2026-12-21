@@ -102,6 +102,9 @@ export interface PermissionCheckJudgement {
   recommend?: PermissionCheckRecommendation;
 }
 
+/** How a permission check ended, as `check.end` reports it. */
+export type CheckEndOutcome = "allow" | "refused" | "ask" | "timeout" | "unparseable" | "error" | "stopped";
+
 /** What the auto-mode permission check made of a command it sent to a person. */
 export interface PermissionCheckNote extends PermissionCheckJudgement {
   by: "classifier";
@@ -790,6 +793,30 @@ export type StreamEventKind =
   | ({ kind: "approval.request"; call_id: string; tool: string; args: Record<string, unknown> } & ApprovalContext &
       WaitDeadlineFields)
   /**
+   * A person answered the call's `approval.request`. Sent the moment the
+   * answer lands, before the run re-takes its inference slot, so every device
+   * stops offering the buttons at once rather than when the command's
+   * `tool.result` arrives (an allowed command can run for minutes). A device
+   * that answered keeps its request until this, `tool.result` or the end:
+   * the server's word, never the send, is what says an answer arrived. An
+   * unanswered request that times out, is withdrawn by a mode switch or ends
+   * with a stop sends none.
+   */
+  | { kind: "approval.resolved"; call_id: string; answer: "allowed" | "denied" }
+  /**
+   * Auto mode's permission check started judging this call
+   * (permissions/check.ts). It can take a minute, and nothing else is said
+   * while it runs. Always followed by `check.end` for the same call.
+   */
+  | { kind: "check.start"; call_id: string; tool: string }
+  /**
+   * The check ended. `outcome` is what happened next: `allow` (the call runs),
+   * `refused` (sent back to the model), `ask` (a person is asked, an
+   * `approval.request` follows), or the check failing (`timeout`,
+   * `unparseable`, `error`, which also ask), or `stopped`.
+   */
+  | { kind: "check.end"; call_id: string; outcome: CheckEndOutcome }
+  /**
    * The run needs something only the sender's device has: its location, for
    * `get_location`. `ask`: the device shows "Share your location?"; false:
    * the person chose "Always allow", and the device answers without asking.
@@ -1042,6 +1069,10 @@ export interface StreamSnapshot {
   todos?: Todo[];
   pending_approval?: { call_id: string; tool: string; args: Record<string, unknown> } & ApprovalContext &
     WaitDeadlineFields;
+  /** The call auto mode's permission check is judging right now, between its
+   * `check.start` and `check.end`. Absent from a finished run's snapshot, and
+   * from an older server. */
+  checking?: { call_id: string; tool: string };
   /** A `device.request` still waiting for the sender's device. Absent from a
    * finished run's snapshot, and from an older server. */
   pending_device_request?: { call_id: string; request: "location"; ask: boolean; user_id: string; reason?: string } &
@@ -1082,6 +1113,34 @@ export interface StreamSnapshot {
  * pressed.
  */
 export type RunActivity = "queued" | "running" | "awaiting_approval";
+
+/**
+ * Why somebody is being told about a conversation.
+ *
+ * Closed, and the same vocabulary the server's notifier uses
+ * (apps/server/src/notifications/types.ts): a new trigger is a change on both
+ * sides at once, not a string a client happens not to recognise yet.
+ *
+ * - `run_finished`: a chat or agent run finished answering.
+ * - `needs_you`: a run stopped and is waiting for this person — a tool
+ *   approval, a location question, or a plan/questions hand-over.
+ */
+export type NotificationTrigger = "run_finished" | "needs_you";
+
+export const NOTIFICATION_TRIGGERS: readonly NotificationTrigger[] = ["run_finished", "needs_you"];
+
+export function isNotificationTrigger(value: unknown): value is NotificationTrigger {
+  return typeof value === "string" && (NOTIFICATION_TRIGGERS as readonly string[]).includes(value);
+}
+
+/** Unread counts per surface — the sidebar's numbers. Per surface rather than
+ * one total because the badge sits on Chat, Agent and Routines separately, and
+ * a total would have to be undone by hand on the one list someone opens. */
+export interface NotificationCounts {
+  chat: number;
+  agent: number;
+  routine: number;
+}
 
 export type ServerMessage =
   /** A watched conversation's run started, changed what it is doing, or ended
@@ -1142,6 +1201,14 @@ export type ServerMessage =
     }
   | { type: "agent.mode_changed"; mode: PermissionMode }
   /**
+   * An approve or deny reached a run that no longer holds that call: it was
+   * answered elsewhere, withdrawn or timed out, or the run ended. Sent only to
+   * someone who may act on the conversation (a refusal stays silent), so the
+   * client can ask for a fresh snapshot rather than wait on an answer that
+   * did nothing.
+   */
+  | { type: "approval.stale"; conversation_id: string; call_id: string; stream_id?: string }
+  /**
    * Messages were removed from the end of a conversation: a rewind, or the
    * old reply a retry replaced. Sent to every socket watching it. The client
    * drops `removed_ids`, and every run whose `stream_id` is in
@@ -1187,6 +1254,37 @@ export type ServerMessage =
   | { type: "conversation.mode"; conversation_id: string; mode: PermissionMode }
   /** Its owner turned the progress review off or on, maybe on another device. */
   | { type: "conversation.limits"; conversation_id: string; progress_review_off: boolean }
+  /**
+   * Something happened in a conversation this device is not looking at: a run
+   * finished answering, or a run stopped and is waiting on a person.
+   *
+   * The in-app half of a notification. A device with no socket gets the same
+   * thing as a push instead (see apps/server/src/notifications/), which is why
+   * this is not folded into `conversation.run`: that message is per-watched-
+   * conversation and only reaches a socket that asked, while a notification is
+   * about a thread nobody has open.
+   *
+   * `notification_id` is stable per event so a client can drop a repeat: the
+   * same run finishing twice, or a client that reconnects and re-reads.
+   */
+  | {
+      type: "notification.item";
+      notification_id: string;
+      conversation_id: string;
+      conversation_title: string;
+      trigger: NotificationTrigger;
+      /** The sentence to show. Empty when the recipient has previews off, in
+       * which case the client shows the title alone. */
+      body: string;
+      /** Which list this belongs on, so the badge lands on the right surface. */
+      surface: "chat" | "agent" | "routine";
+    }
+  /**
+   * Unread counts per surface, sent when they change. The thread list reads its
+   * dots from the conversations list, which carries `unread` per row; this is
+   * the sidebar's number, and a device that has not loaded a list yet.
+   */
+  | { type: "notification.summary"; counts: NotificationCounts }
   | {
       type: "error";
       error: string;
@@ -1384,4 +1482,17 @@ export type ClientMessage =
    * (required: call ids repeat across runs). From anyone but the run's
    * sender, or for a request no longer waiting, it does nothing. */
   | ({ type: "device.answer"; stream_id: string; call_id: string } & DeviceAnswer)
-  | { type: "agent.deny"; call_id: string; stream_id?: string };
+  | { type: "agent.deny"; call_id: string; stream_id?: string }
+  /**
+   * This device is (or stopped) looking at a conversation.
+   *
+   * It is the only input to notification suppression: the server keeps it per
+   * device, and a push is withheld from a device whose focus is the very
+   * conversation the notification is about. Null means the app is open with no
+   * thread — the list, a settings panel — which suppresses nothing.
+   *
+   * A device that goes away takes its focus with it: a socket that closes clears
+   * it, because a phone that was shut while a run finished is exactly the device
+   * that must be woken.
+   */
+  | { type: "notifications.focus"; conversation_id: string | null };

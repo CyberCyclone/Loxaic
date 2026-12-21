@@ -3,6 +3,8 @@ import { KeyboardAvoidingView, Platform } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { MessagesSquare, Play } from 'lucide-react-native';
 import { getRoutineConversations, getRoutines, isUnreachableError, runRoutineNow, type Routine } from '@loxaic/api-client';
+import { setUnreadMarks } from '@/hooks/useUnread';
+import { marksFromList } from '@/lib/unreadStore';
 import { describeRequestError, disconnectedCopy, showsDisconnected, useConnection } from '@/lib/connection';
 import { Box } from '@/components/ui/box';
 import { HStack } from '@/components/ui/hstack';
@@ -16,12 +18,15 @@ import { MainHeader } from '@/components/shell/MainHeader';
 import { useShell } from '@/components/shell/AppShell';
 import { ThreadList } from '@/components/chat/ThreadList';
 import { MessageList } from '@/components/chat/MessageList';
-import { CHAT_APPROVAL_IDS, ToolApprovalSheet } from '@/components/agent/ToolApprovalSheet';
+import { CHAT_APPROVAL_IDS } from '@/components/agent/ToolApprovalSheet';
+import { PermissionBar } from '@/components/agent/PermissionBar';
+import { RunStatusLine } from '@/components/chat/RunStatusLine';
+import { ToolCardStatesContext } from '@/components/chat/ToolCardStates';
+import { threadRunView } from '@/lib/runPhase';
 import { ReviewStatus } from '@/components/chat/ReviewStatus';
 import { LocationPrompt } from '@/components/chat/LocationPrompt';
 import { deviceRequestKey } from '@/lib/deviceRequest';
 import { approvalKey } from '@/lib/pendingWaits';
-import { useOverlayGone } from '@/hooks/useOverlayGone';
 import { DeleteConversationModal } from '@/components/chat/DeleteConversationModal';
 import { NoRoomModal } from '@/components/chat/NoRoomModal';
 import { RewindModal } from '@/components/chat/RewindModal';
@@ -131,6 +136,8 @@ export default function RoutineChatScreen() {
     () => ({
       list: async () => {
         const rows = await getRoutineConversations(routineId);
+        // The list is where each row's dot comes from (lib/unreadStore.ts).
+        setUnreadMarks(marksFromList(rows));
         // Kept beside the list rather than folded into `Conversation`: the run
         // is a fact about this screen's rows, not about a conversation.
         setRunMeta(
@@ -167,6 +174,8 @@ export default function RoutineChatScreen() {
     queuePosition,
     responseStartedAt,
     pendingApproval,
+    checking,
+    restoring,
     pendingDevice,
     locationAction,
     answerLocation,
@@ -196,12 +205,11 @@ export default function RoutineChatScreen() {
   // The chat's progress reviews: their cards, the panel one opens, and those
   // of the sub-agent whose panel is open.
   const runReviews = useRunReviews(runReviewState, activeConv?.id ?? null, subAgents.panel.view?.conversation_id ?? null);
-  // The approval here is a sheet of its own, and this app never stacks one
-  // overlay on another (iOS will not present one while the other is up, or
-  // still leaving). So a sheet gives way to the run's own approval, and the
-  // approval waits until the sheet has gone.
+  // The approval is a bar in the page, under any sheet that is open, so a
+  // sheet gives way to the run's own approval. A sub-agent's waits while its
+  // panel is open: the question is in the panel's footer then.
   const sheetOpen = subAgents.listOpen || subAgents.panel.view !== null || runReviews.sheetOpen;
-  const sheetGone = useOverlayGone(sheetOpen);
+  const shownApproval = pendingApproval ?? (sheetOpen ? null : (childApproval?.approval ?? null));
   const closeSubAgentPanel = subAgents.panel.close;
   const closeSubAgentList = subAgents.closeList;
   const closeReviewPanel = runReviews.panel.close;
@@ -246,6 +254,33 @@ export default function RoutineChatScreen() {
     return human === routine.cron ? null : human;
   })();
 
+  // What the run is doing or waiting for, and each call's card — the same
+  // decision chat makes (lib/runPhase.ts).
+  const runView = useMemo(
+    () =>
+      threadRunView({
+        msgs: activeConv?.msgs ?? [],
+        live: streaming,
+        stopping,
+        reachable,
+        approval: shownApproval,
+        approvalFromSubAgent: !pendingApproval && shownApproval !== null,
+        location: pendingDevice
+          ? locationAction === 'prompt'
+            ? 'ask'
+            : locationAction === 'waitingForOther'
+              ? 'other'
+              : null
+          : null,
+        restoring,
+        checking,
+        queuePosition,
+        loadingModel,
+        reviewPaused: reviewing === 'paused',
+        subagentsRunning: subAgents.running,
+      }),
+    [activeConv?.msgs, streaming, stopping, reachable, shownApproval, pendingApproval, pendingDevice, locationAction, restoring, checking, queuePosition, loadingModel, reviewing, subAgents.running],
+  );
   const approvalReason = pendingApproval
     ? activeConv?.msgs.find((m) => m.tools?.some((t) => t.callId === pendingApproval.callId))?.text
     : undefined;
@@ -465,6 +500,7 @@ export default function RoutineChatScreen() {
           {activeConv ? (
             <SubAgentContext.Provider value={subAgents.ui}>
             <RunReviewContext.Provider value={runReviews.ui}>
+            <ToolCardStatesContext.Provider value={runView.cards}>
               <MessageList
                 conversation={activeConv}
                 responseStartedAt={responseStartedAt}
@@ -476,7 +512,9 @@ export default function RoutineChatScreen() {
                 history={history}
                 actions={rewind.actions}
                 reviews={runReviews.list}
+                statusText={runView.phase?.text}
               />
+            </ToolCardStatesContext.Provider>
             </RunReviewContext.Provider>
             </SubAgentContext.Provider>
           ) : !listLoaded ? (
@@ -510,6 +548,39 @@ export default function RoutineChatScreen() {
             </Box>
           )}
           <ReviewStatus mode={reviewLineMode(reviewing, runReviews.list)} />
+          {/* What the run is doing or waiting for, for as long as it goes. */}
+          <RunStatusLine view={runView.phase} />
+          {/* The run's own question, or a sub-agent's, saying which asks. */}
+          {shownApproval ? (
+            <PermissionBar
+              key={approvalKey(shownApproval)}
+              testIDBase="chat.approval"
+              ids={CHAT_APPROVAL_IDS}
+              denyLabel="Reject"
+              tool={shownApproval.tool}
+              args={shownApproval.args}
+              deadline={shownApproval.deadline}
+              source={pendingApproval ? undefined : childApproval?.description}
+              reason={pendingApproval ? approvalReason : childApproval ? `Sub-agent task: ${childApproval.description}` : undefined}
+              mode={shownApproval.mode}
+              granterUserId={shownApproval.granterUserId}
+              rules={shownApproval.rules}
+              check={shownApproval.check}
+              answering={shownApproval.answeringAt !== undefined}
+              onAllow={() => {
+                if (pendingApproval) handleApprove(pendingApproval.callId);
+                else if (childApproval) subAgents.answer(childApproval.conversation_id, true);
+              }}
+              onAllowAlways={() => {
+                if (pendingApproval) handleAllowAlways(pendingApproval.callId);
+                else if (childApproval) subAgents.answer(childApproval.conversation_id, true, true);
+              }}
+              onDeny={() => {
+                if (pendingApproval) handleDeny(pendingApproval.callId);
+                else if (childApproval) subAgents.answer(childApproval.conversation_id, false);
+              }}
+            />
+          ) : null}
           {/* A follow-up here is a chat run, which can ask for the location. */}
           {pendingDevice ? (
             <LocationPrompt key={deviceRequestKey(pendingDevice)} pending={pendingDevice} action={locationAction} onAnswer={answerLocation} />
@@ -576,51 +647,6 @@ export default function RoutineChatScreen() {
         onRetry={runReviews.panel.retry}
         onClose={runReviews.panel.close}
       />
-
-      {pendingApproval && sheetGone && (
-        <ToolApprovalSheet
-          key={approvalKey(pendingApproval)}
-          open
-          testIDBase="chat.approval"
-          ids={CHAT_APPROVAL_IDS}
-          denyLabel="Reject"
-          tool={pendingApproval.tool}
-          args={pendingApproval.args}
-          deadline={pendingApproval.deadline}
-          reason={approvalReason}
-          mode={pendingApproval.mode}
-          granterUserId={pendingApproval.granterUserId}
-          rules={pendingApproval.rules}
-          check={pendingApproval.check}
-          onAllow={() => { handleApprove(pendingApproval.callId); }}
-          onAllowAlways={() => { handleAllowAlways(pendingApproval.callId); }}
-          onDeny={() => { handleDeny(pendingApproval.callId); }}
-        />
-      )}
-      {/* A sub-agent's request, in the same sheet the run's own uses, saying
-          which sub-agent is asking. Not while its panel is open — the question
-          is in the panel's footer then — and not over the list. */}
-      {childApproval?.approval && sheetGone && !sheetOpen && (
-        <ToolApprovalSheet
-          key={approvalKey(childApproval.approval)}
-          open
-          testIDBase="chat.approval"
-          ids={CHAT_APPROVAL_IDS}
-          denyLabel="Reject"
-          tool={childApproval.approval.tool}
-          args={childApproval.approval.args}
-          deadline={childApproval.approval.deadline}
-          source={childApproval.description}
-          reason={`Sub-agent task: ${childApproval.description}`}
-          mode={childApproval.approval.mode}
-          granterUserId={childApproval.approval.granterUserId}
-          rules={childApproval.approval.rules}
-          check={childApproval.approval.check}
-          onAllow={() => { subAgents.answer(childApproval.conversation_id, true); }}
-          onAllowAlways={() => { subAgents.answer(childApproval.conversation_id, true, true); }}
-          onDeny={() => { subAgents.answer(childApproval.conversation_id, false); }}
-        />
-      )}
     </HStack>
   );
 }

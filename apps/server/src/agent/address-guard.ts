@@ -144,7 +144,7 @@ function testAllowed(host: string, port: string): boolean {
  * rebinding) has nothing to exploit. Every record must be public; one private
  * answer refuses the lot.
  */
-const guardedLookup: LookupFunction = (hostname, options, callback) => {
+export const guardedLookup: LookupFunction = (hostname, options, callback) => {
   let settled = false;
   const timer = setTimeout(() => {
     settled = true;
