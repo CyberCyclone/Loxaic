@@ -238,6 +238,18 @@ export function deviceModelSlots(node: NodeSlots | null, modelId: string | null)
   return own ?? node.slots;
 }
 
+/**
+ * The highest count a node has told its host, for any one model or the whole
+ * device; 1 when it told none (the host's floor). What the node holds its
+ * total in flight to (node/service.ts `nodeAdmits`): only one model's runs are
+ * on a device at a time, so an honest host never has more.
+ */
+export function highestSlots(node: NodeSlots): number {
+  let high = node.slots ?? 1;
+  for (const m of node.models) high = Math.max(high, m.slots ?? 1);
+  return high;
+}
+
 /** The parts of a device a model's listing entry is stamped with. */
 export interface DeviceStamp {
   id: string;

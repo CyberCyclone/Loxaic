@@ -5,6 +5,7 @@ import {
   canUseDevice,
   cleanLabel,
   deviceModelSlots,
+  highestSlots,
   MAX_DEVICE_MODELS,
   MAX_NODE_SLOTS,
   sanitizeNodeModels,
@@ -155,6 +156,18 @@ describe("deviceModelSlots", () => {
     expect(deviceModelSlots(null, "a")).toBeNull();
     expect(deviceModelSlots(node, "b")).toBeNull();
     expect(deviceModelSlots(node, null)).toBeNull();
+  });
+});
+
+describe("highestSlots", () => {
+  it("is the highest count told, for one model or the whole device", () => {
+    expect(highestSlots({ models: [{ id: "a", slots: 2 }, { id: "b", slots: 4 }], slots: null })).toBe(4);
+    expect(highestSlots({ models: [{ id: "a", slots: 2 }], slots: 3 })).toBe(3);
+  });
+
+  it("is the host's floor of one when nothing was told", () => {
+    expect(highestSlots({ models: [{ id: "a" }, { id: "b" }], slots: null })).toBe(1);
+    expect(highestSlots({ models: [], slots: null })).toBe(1);
   });
 });
 

@@ -29,7 +29,7 @@ import { nodeCallerAuthorizer } from "../auth/middleware";
 import { runMigrations } from "../db/migrate";
 import { defaultProvider, modelSupportsImages } from "../inference/providers.ts";
 import { startDownloadQueue, stopDownloads } from "../llama/downloads.ts";
-import { deviceModelSlots, type NodeSlots } from "../devices/policy.ts";
+import { deviceModelSlots, highestSlots, type NodeSlots } from "../devices/policy.ts";
 import { builtinSlots, listLocalModelsWithSlots } from "../llama/listing.ts";
 import { bootLocalRuntime, stopLocalRuntime } from "../llama/router.ts";
 import { adminLocalModelRoutes } from "../routes/admin-local-models.ts";
@@ -130,7 +130,12 @@ async function offer(): Promise<NodeOffer> {
   return { models, slots };
 }
 
-const service = createNodeService({ admin, secret, slots: (model) => deviceModelSlots(offered, model) });
+const service = createNodeService({
+  admin,
+  secret,
+  slots: (model) => deviceModelSlots(offered, model),
+  ceiling: () => highestSlots(offered),
+});
 
 let shuttingDown = false;
 async function shutdown(code: number): Promise<void> {

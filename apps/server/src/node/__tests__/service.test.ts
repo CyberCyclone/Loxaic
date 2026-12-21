@@ -60,7 +60,7 @@ describe("a device whose llama.cpp is not running", () => {
 });
 
 describe("createNodeService", () => {
-  const service = () => createNodeService({ admin, secret, slots: () => 1 });
+  const service = () => createNodeService({ admin, secret, slots: () => 1, ceiling: () => 1 });
 
   it("forwards an allowed admin request and answers with its status and body", async () => {
     const res = await service().handle("admin", { method: "GET", path: "/runtime/options" }, new AbortController().signal, () => undefined);
@@ -88,7 +88,7 @@ describe("createNodeService", () => {
   });
 
   it("says busy past its slots plus one", async () => {
-    const s = createNodeService({ admin, secret, slots: () => 1 });
+    const s = createNodeService({ admin, secret, slots: () => 1, ceiling: () => 1 });
     const slow = { model: "m:Q4", messages: [{ role: "user", content: "take your time please" }] };
     const controller = new AbortController();
     const first = s.handle("complete", slow, controller.signal, () => undefined).catch((e: unknown) => e);
@@ -99,26 +99,49 @@ describe("createNodeService", () => {
     expect(await second).toMatchObject({ code: "aborted" });
   });
 
-  it("counts each model on its own, against that model's slots", async () => {
-    // "a" said two slots; "b" could not say (the host's floor of one).
-    const s = createNodeService({ admin, secret, slots: (model) => (model === "a:Q4" ? 2 : null) });
+  it("holds each model to its own slots plus one, and the device to the highest count plus one", async () => {
+    // "a" said two slots, "b" could not say (the host's floor of one).
+    const s = createNodeService({ admin, secret, slots: (model) => (model === "a:Q4" ? 2 : null), ceiling: () => 2 });
     const controller = new AbortController();
     const call = (model: string) =>
       s.handle("complete", { model, messages: [{ role: "user", content: "take your time please" }] }, controller.signal, () => undefined);
-    const inFlight = [call("a:Q4"), call("a:Q4"), call("a:Q4"), call("b:Q4"), call("b:Q4")].map((p) => p.catch((e: unknown) => e));
-    // "a" is full at its slots plus one, and "b" at one plus one; neither
-    // model's runs were refused for the other's.
+    const inFlight = [call("a:Q4"), call("a:Q4")].map((p) => p.catch((e: unknown) => e));
+    // One on "b" beside them: the cancelled run an honest host can leave behind.
+    inFlight.push(call("b:Q4").catch((e: unknown) => e));
+    // "a" has room for its third, but the device is at two plus one.
     await expect(call("a:Q4")).rejects.toMatchObject({ code: "busy" });
     await expect(call("b:Q4")).rejects.toMatchObject({ code: "busy" });
     controller.abort();
     for (const p of inFlight) expect(await p).toMatchObject({ code: "aborted" });
   });
 
-  it("takes a model's slots plus one, and one plus one when it could not say", () => {
-    expect(nodeAdmits(0, null)).toBe(true);
-    expect(nodeAdmits(1, null)).toBe(true);
-    expect(nodeAdmits(2, null)).toBe(false);
-    expect(nodeAdmits(2, 2)).toBe(true);
-    expect(nodeAdmits(3, 2)).toBe(false);
+  it("never runs a third model beside two", async () => {
+    const s = createNodeService({ admin, secret, slots: () => 4, ceiling: () => 4 });
+    const controller = new AbortController();
+    const call = (model: string) =>
+      s.handle("complete", { model, messages: [{ role: "user", content: "take your time please" }] }, controller.signal, () => undefined);
+    const inFlight = [call("a:Q4"), call("b:Q4")].map((p) => p.catch((e: unknown) => e));
+    await expect(call("c:Q4")).rejects.toMatchObject({ code: "busy" });
+    // The two it has still take more.
+    inFlight.push(call("a:Q4").catch((e: unknown) => e));
+    controller.abort();
+    for (const p of inFlight) expect(await p).toMatchObject({ code: "aborted" });
+  });
+
+  it("decides from the counts alone", () => {
+    const counts = (o: Record<string, number>) => new Map(Object.entries(o));
+    const said = (o: Record<string, number | null>) => (model: string) => o[model] ?? null;
+    // A model's slots plus one; one plus one when it could not say.
+    expect(nodeAdmits(counts({}), "a", said({}), 1)).toBe(true);
+    expect(nodeAdmits(counts({ a: 1 }), "a", said({}), 1)).toBe(true);
+    expect(nodeAdmits(counts({ a: 2 }), "a", said({}), 1)).toBe(false);
+    expect(nodeAdmits(counts({ a: 2 }), "a", said({ a: 2 }), 2)).toBe(true);
+    expect(nodeAdmits(counts({ a: 3 }), "a", said({ a: 2 }), 2)).toBe(false);
+    // The device: the highest count plus one, across its models.
+    expect(nodeAdmits(counts({ a: 2 }), "b", said({ a: 2, b: 2 }), 2)).toBe(true);
+    expect(nodeAdmits(counts({ a: 2, b: 1 }), "b", said({ a: 2, b: 2 }), 2)).toBe(false);
+    // Two models at most, whatever the counts.
+    expect(nodeAdmits(counts({ a: 1, b: 1 }), "c", said({}), 8)).toBe(false);
+    expect(nodeAdmits(counts({ a: 1, b: 1 }), "a", said({ a: 4 }), 8)).toBe(true);
   });
 });
