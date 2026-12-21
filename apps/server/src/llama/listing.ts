@@ -75,6 +75,41 @@ function toModelInfo(
 }
 
 export async function listLocalModelInfos(provider: ProviderStamp): Promise<ModelInfo[]> {
+  return (await listLocalModelsWithSlots(provider)).map((m) => m.info);
+}
+
+/** A model's count from the last time it was loaded, and the `parallel` it
+ * was loaded with then. */
+export interface RememberedSlots {
+  count: number;
+  parallel: unknown;
+}
+
+/**
+ * How many requests one model serves at once, or null for "cannot say": the
+ * count llama.cpp reports for it while loaded, else the count it had the last
+ * time it was loaded (`remembered`) while its `parallel` is unchanged, else
+ * the `parallel` it loads with. Pure; `totalSlots` is null when it is not
+ * loaded or did not answer.
+ *
+ * The remembered count keeps a device's figure steady through an unload or a
+ * missed `/props`: its host never takes back runs it admitted, so a figure
+ * that dropped to the floor would have the node refuse their next requests
+ * (node/service.ts), and every flap is a `models` message and a write.
+ */
+export function modelSlotCount(totalSlots: number | null, settings: LoadSettings, remembered?: RememberedSlots): number | null {
+  if (totalSlots !== null && totalSlots > 0) return totalSlots;
+  if (remembered && remembered.parallel === settings.parallel) return remembered.count;
+  return typeof settings.parallel === "number" ? settings.parallel : null;
+}
+
+/** By model id: each model's count while it was last loaded, for
+ * `listLocalModelsWithSlots`. Process-local, as the node is one process. */
+const lastLoaded = new Map<string, RememberedSlots>();
+
+/** The built-in provider's models with each one's own slot count
+ * (`modelSlotCount`): what a device node offers its host (node/main.ts). */
+export async function listLocalModelsWithSlots(provider: ProviderStamp): Promise<{ info: ModelInfo; slots: number | null }[]> {
   const rows = await listServableModels();
   if (rows.length === 0) return [];
   const statuses = routerEndpoint() ? await routerModelStatuses() : new Map<string, RouterModelStatus>();
@@ -83,7 +118,13 @@ export async function listLocalModelInfos(provider: ProviderStamp): Promise<Mode
       const status = statuses.get(row.id)?.value;
       const loaded = status === "loaded";
       const props = loaded ? await routerModelProps(row.id) : null;
-      return toModelInfo(provider, row, { loaded, loading: status === "loading", nCtx: props?.nCtx ?? null });
+      const settings = effectiveSettings(row);
+      const total = props?.totalSlots ?? null;
+      if (total !== null) lastLoaded.set(row.id, { count: total, parallel: settings.parallel });
+      return {
+        info: toModelInfo(provider, row, { loaded, loading: status === "loading", nCtx: props?.nCtx ?? null }),
+        slots: modelSlotCount(total, settings, lastLoaded.get(row.id)),
+      };
     }),
   );
 }
@@ -99,13 +140,14 @@ export async function listLocalModelInfos(provider: ProviderStamp): Promise<Mode
  * it may unload the first between that run's tool calls (room.ts) — which is
  * the invisible over-estimate the scheduler's floor exists to prevent. An admin
  * who knows better pins the concurrency in Settings.
+ *
+ * A device node still sends this as its device-wide count, for hosts that
+ * predate the per-model one (`listLocalModelsWithSlots`).
  */
 export async function builtinSlots(): Promise<number | null> {
   const rows = await listServableModels();
   if (rows.length !== 1 || !routerEndpoint()) return null;
   const only = rows[0];
   const props = await routerModelProps(only.id);
-  if (props?.totalSlots) return props.totalSlots;
-  const parallel = (only.loadSettings as LoadSettings | null)?.parallel;
-  return typeof parallel === "number" ? parallel : null;
+  return modelSlotCount(props?.totalSlots ?? null, effectiveSettings(only));
 }

@@ -890,6 +890,8 @@ export async function runToolLoop(ctx: {
       // one backend's, and a run on a hosted provider with sixteen slots
       // should not wait behind a local run's tool work.
       providerId,
+      // A device limits each of its models by that model's own slots.
+      model,
     });
     if (!slot) {
       // Stopped while waiting in line. Nothing ran, so there is nothing to

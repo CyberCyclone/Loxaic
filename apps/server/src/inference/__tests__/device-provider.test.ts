@@ -34,7 +34,8 @@ const { assertModelUsable, assertModelResolvable, isOnOthersDevice, modelSupport
 const { runPermissionCheck } = await import("../../permissions/check.ts");
 type ModelRefError = import("../providers.ts").ModelRefError;
 const { listBackendModels, getModelInfo, modelRunInfo } = await import("../models.ts");
-const { resolveMaxConcurrent } = await import("../scheduler.ts");
+const { __resetSchedulerForTest, acquireRunSlot, resolveMaxConcurrent, schedulerState, tryAcquireReviewLane, tryAcquireRunSlot } =
+  await import("../scheduler.ts");
 const { ContextOverflowError } = await import("../context-overflow.ts");
 
 const MODEL = "e2e/device-qwen:Q4_K_M";
@@ -320,5 +321,150 @@ describe("a device's model through the host", () => {
     expect(await modelRunInfo(ref)).toMatchObject({ windowTokens: 16384, loaded: true, nativeRuntime: true, hostModel: true });
     expect(await modelSupportsImages(ref)).toBe(true);
     expect(calls.length).toBe(before);
+  });
+});
+
+describe("a device's queue, model by model", () => {
+  const OTHER_MODEL = "e2e/device-other:Q4_K_M";
+  const noop = () => undefined;
+  const provider = () => `device:${deviceId}`;
+  const otherRef = () => `${slug}::${OTHER_MODEL}`;
+  const live = () => new AbortController().signal;
+  const acquire = (model: string) => acquireRunSlot({ signal: live(), onQueued: noop, providerId: provider(), model });
+
+  /** Sends a `models` message, as a node does when its list changes, and
+   * waits for the host to take it in. */
+  async function offer(models: Record<string, unknown>[], slots: number | null): Promise<void> {
+    ws.send(JSON.stringify({ type: "models", slots, models }));
+    const want = JSON.stringify(models.map((m) => [m.id, m.slots]));
+    for (let i = 0; i < 200; i++) {
+      const node = registry.liveNode(deviceId);
+      if (node?.slots === slots && JSON.stringify(node.models.map((m) => [m.id, m.slots])) === want) return;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    throw new Error("the host never took in the model list");
+  }
+
+  async function waiting(count: number): Promise<void> {
+    for (let i = 0; i < 200; i++) {
+      if (schedulerState(provider()).waiting === count) return;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    throw new Error(`the queue never had ${String(count)} waiting`);
+  }
+
+  /** Lets queued admissions (an async pump) land. */
+  const settle = () => new Promise((r) => setTimeout(r, 30));
+
+  beforeEach(() => {
+    __resetSchedulerForTest();
+  });
+
+  afterEach(() => {
+    __resetSchedulerForTest();
+  });
+
+  it("admits as many runs on a model as that model has slots, though the device says none for itself", async () => {
+    // Pheonix's shape: three models, so no device-wide count; one with two slots.
+    await offer([{ ...nodeModel, slots: 2 }, { ...nodeModel, id: OTHER_MODEL }], null);
+    const first = await acquire(ref);
+    const second = await acquire(ref);
+    expect(schedulerState(provider())).toMatchObject({ running: 2, waiting: 0 });
+    let third = false;
+    const queued = acquire(ref).then((s) => { third = true; return s; });
+    await waiting(1);
+    await settle();
+    expect(third).toBe(false);
+    first?.release();
+    (await queued)?.release();
+    second?.release();
+    expect(schedulerState(provider())).toMatchObject({ running: 0, waiting: 0 });
+  });
+
+  it("keeps a run on another model off the device until its runs are done, and the line in order", async () => {
+    await offer([{ ...nodeModel, slots: 2 }, { ...nodeModel, id: OTHER_MODEL }], null);
+    const order: string[] = [];
+    const first = await acquire(ref);
+    const other = acquire(otherRef()).then((s) => { order.push("other"); return s; });
+    await waiting(1);
+    // A free slot on the first model, but the run at the front of the line is
+    // on the other one: nobody passes it.
+    const behind = acquire(ref).then((s) => { order.push("behind"); return s; });
+    await waiting(2);
+    await settle();
+    expect(order).toEqual([]);
+    first?.release();
+    const otherSlot = await other;
+    await settle();
+    expect(order).toEqual(["other"]);
+    otherSlot?.release();
+    (await behind)?.release();
+    expect(order).toEqual(["other", "behind"]);
+  });
+
+  it("takes a run back after an approval at once when its model has a free slot, though another model's run waits", async () => {
+    await offer([{ ...nodeModel, slots: 2 }, { ...nodeModel, id: OTHER_MODEL }], null);
+    const first = await acquire(ref);
+    const second = await acquire(ref);
+    let otherIn = false;
+    const other = acquire(otherRef()).then((s) => { otherIn = true; return s; });
+    await waiting(1);
+    // The first run waits on a person and comes back while the second still
+    // holds its slot: the model's other slot is free, so it is in at once,
+    // not at the second run's next release.
+    let back = false;
+    const resumed = first?.yieldWhile(() => Promise.resolve()).then(() => { back = true; });
+    await settle();
+    expect(back).toBe(true);
+    expect(schedulerState(provider())).toMatchObject({ running: 2, waiting: 1 });
+    expect(otherIn).toBe(false);
+    await resumed;
+    first?.release();
+    second?.release();
+    (await other)?.release();
+    expect(schedulerState(provider())).toMatchObject({ running: 0, waiting: 0 });
+  });
+
+  it("lets a waiting run in as soon as the device says its model has more slots", async () => {
+    await offer([{ ...nodeModel, slots: 1 }], null);
+    const first = await acquire(ref);
+    let admitted = false;
+    const queued = acquire(ref).then((s) => { admitted = true; return s; });
+    await waiting(1);
+    // The model was reloaded with `parallel = 2`; nothing is released.
+    await offer([{ ...nodeModel, slots: 2 }], null);
+    await waiting(0);
+    await settle();
+    expect(admitted).toBe(true);
+    (await queued)?.release();
+    first?.release();
+  });
+
+  it("reads an older node's device-wide count for a model with none of its own, and the floor without either", async () => {
+    await offer([nodeModel], 2);
+    const a = await acquire(ref);
+    const b = await acquire(ref);
+    expect(schedulerState(provider()).running).toBe(2);
+    a?.release();
+    b?.release();
+    await offer([nodeModel], null);
+    const only = await acquire(ref);
+    const queued = acquire(ref);
+    await waiting(1);
+    only?.release();
+    (await queued)?.release();
+  });
+
+  it("gives a progress review a spare slot on the run's model only, and no lane beside it", async () => {
+    await offer([{ ...nodeModel, slots: 2 }, { ...nodeModel, id: OTHER_MODEL }], null);
+    const run = await acquire(ref);
+    expect(await tryAcquireRunSlot(provider(), otherRef())).toBeNull();
+    const spare = await tryAcquireRunSlot(provider(), ref);
+    expect(spare).not.toBeNull();
+    expect(schedulerState(provider()).running).toBe(2);
+    // The model's slots are all the device has for it: no lane past them.
+    expect(await tryAcquireReviewLane(provider(), ref)).toBeNull();
+    spare?.release();
+    run?.release();
   });
 });

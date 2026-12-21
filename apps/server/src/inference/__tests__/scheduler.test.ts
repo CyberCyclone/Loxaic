@@ -7,7 +7,9 @@ import {
   __resetSchedulerForTest,
   acquireExclusiveSlot,
   acquireRunSlot,
+  admissible,
   kickScheduler,
+  type Limits,
   RunSlotAbortedError,
   resolveMaxConcurrent,
   resetSlotProbe,
@@ -76,6 +78,46 @@ async function waitForWaiters(providerId?: string, count = 1): Promise<void> {
 function live(): AbortSignal {
   return new AbortController().signal;
 }
+
+describe("admissible (who gets in, given the counts)", () => {
+  const counts = (byModel: Record<string, number>, exclusive = false) => {
+    const map = new Map(Object.entries(byModel));
+    return { running: [...map.values()].reduce((a, b) => a + b, 0), byModel: map, exclusive };
+  };
+  const provider = (max: number): Limits => ({ perModel: false, of: () => max });
+  // A device whose model "a" has two slots and "b" none it could name (the floor).
+  const device: Limits = { perModel: true, of: (m) => (m === "a" ? 2 : 1) };
+  const run = (model: string | null) => ({ exclusive: false, model });
+
+  it("a provider: fewer than its limit, whatever the models", () => {
+    expect(admissible(counts({ a: 1 }), run("b"), provider(2))).toBe(true);
+    expect(admissible(counts({ a: 1, b: 1 }), run("a"), provider(2))).toBe(false);
+  });
+
+  it("a device: up to the model's own slots, not the device's floor", () => {
+    expect(admissible(counts({}), run("a"), device)).toBe(true);
+    expect(admissible(counts({ a: 1 }), run("a"), device)).toBe(true);
+    expect(admissible(counts({ a: 2 }), run("a"), device)).toBe(false);
+    expect(admissible(counts({ b: 1 }), run("b"), device)).toBe(false);
+  });
+
+  it("a device: never a run on one model beside a run on another", () => {
+    expect(admissible(counts({ a: 1 }), run("b"), device)).toBe(false);
+    expect(admissible(counts({ b: 1 }), run("a"), device)).toBe(false);
+    // A run that named no model counts as a model of its own.
+    expect(admissible(counts({ "": 1 }), run("a"), device)).toBe(false);
+    expect(admissible(counts({ a: 1 }), run(null), device)).toBe(false);
+    // A model whose runs all finished holds nothing.
+    expect(admissible(counts({ a: 0 }), run("b"), device)).toBe(true);
+  });
+
+  it("nothing past an exclusive holder; an exclusive entrant only into an idle backend", () => {
+    expect(admissible(counts({}, true), run("a"), device)).toBe(false);
+    expect(admissible(counts({}, true), run(null), provider(4))).toBe(false);
+    expect(admissible(counts({}), { exclusive: true, model: null }, provider(4))).toBe(true);
+    expect(admissible(counts({ a: 1 }), { exclusive: true, model: null }, provider(4))).toBe(false);
+  });
+});
 
 describe("one slot", () => {
   it("admits the first run and makes the second wait", async () => {

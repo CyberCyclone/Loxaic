@@ -758,7 +758,7 @@ export function reviewCard(streamId: string | undefined, review: ReviewStart | R
  * to give, and the lane is one review wide.
  */
 async function slotBesideRun(providerId: string, model: string): Promise<{ release(): void } | null> {
-  return (await tryAcquireRunSlot(providerId)) ?? (await tryAcquireReviewLane(providerId, model));
+  return (await tryAcquireRunSlot(providerId, model)) ?? (await tryAcquireReviewLane(providerId, model));
 }
 
 /** What a request being written looks like to a review taken mid-reply. */
