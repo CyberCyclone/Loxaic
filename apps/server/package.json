@@ -27,7 +27,7 @@
     "@modelcontextprotocol/sdk": "1.32.2",
     "@types/web-push": "^3.6.4",
     "ajv": "^8.20.0",
-    "better-auth": "1.7.12",
+    "better-auth": "1.7.16",
     "dockerode": "^5.0.1",
     "drizzle-orm": "^0.45.4",
     "fastify": "^5.12.7",
