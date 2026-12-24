@@ -8,7 +8,7 @@
 import { browser } from '@wdio/globals';
 import { apiToken, provisionAdmin, provisionUser, uniqueCreds } from '../helpers/auth.ts';
 import { shot } from '../helpers/screenshot.ts';
-import { expectNeverPresent, scrollTo, tap, waitForFreshText, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
+import { expectNeverPresent, platform, scrollTo, tap, waitForFreshText, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
 import {
   REVIEW_STUCK_PROMPT,
   closeThreadKeyboard,
@@ -45,9 +45,12 @@ describe('choosing the model and effort of a review', () => {
     await patchSandboxSettings({ allowNetwork: true });
     await provisionUser(creds);
     await signIn(creds);
+    // A run's counters tick, and UiAutomator2 otherwise waits for each to stop.
+    if (platform() === 'android') await browser.updateSettings({ waitForIdleTimeout: 0 });
   });
 
   after(async () => {
+    if (platform() === 'android') await browser.updateSettings({ waitForIdleTimeout: 10_000 });
     await resetSandboxSettings();
   });
 
@@ -99,10 +102,11 @@ describe('choosing the model and effort of a review', () => {
     await tap(`models.row.${OTHER_MODEL}`);
     await saved('permissionCheckModel', OTHER_MODEL);
     await waitForFreshText('settings.permissionCheck.model', OTHER_MODEL);
-    // The effort chips are now this model's own: on or off, no levels.
+    // The effort chips are now this model's own: on or off, no levels. (A
+    // chip is a pressable, which has no text of its own on Android.)
     await scrollTo('settings.permissionCheck.effort.Medium');
-    await waitForFreshText('settings.permissionCheck.effort.Medium', 'On');
     await expectNeverPresent(['settings.permissionCheck.effort.High']);
+    await waitForTextIn('settings.permissionCheck.effort.Medium', 'On');
     await tap('settings.permissionCheck.effort.Medium');
     await saved('permissionCheckEffort', 'Medium');
     await shot('reviewer-choice-permission-check');
@@ -130,8 +134,7 @@ describe('choosing the model and effort of a review', () => {
     await waitForRunDone(creds, conversationId);
   });
 
-  it('saves a model for the progress review, which then makes it', async function () {
-    this.timeout(4 * 60_000);
+  it('saves a model for the progress review, and leaves the sub-agents\' alone', async () => {
     await openPage();
     await scrollTo('settings.progressReviewer.pick');
     await tap('settings.progressReviewer.pick');
@@ -141,7 +144,9 @@ describe('choosing the model and effort of a review', () => {
     await scrollTo('settings.progressReviewer.effortHelp');
     await shot('reviewer-choice-progress-review');
     expect(await pref('subagentModel')).toBeNull();
+  });
 
+  it('makes the next progress review on that model, and says so on its card', async () => {
     await patchPrefs(creds, { progressCheckSteps: 3 });
     await goToSurface('chat');
     await startNewThread('chat');
