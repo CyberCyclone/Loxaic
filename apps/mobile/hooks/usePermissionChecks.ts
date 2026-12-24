@@ -92,9 +92,10 @@ export function usePermissionChecks(input: {
       onDeny: () => { if (childId) answer(childId, false); else deny(wait.callId); },
       ...(canAct && target.kind === 'approval' && again ? { onRetry: () => { recheckCall(wait.callId, childId); } } : {}),
       ...(canAct && again && canChangeReviewer(wait, viewer) ? { onChange: change } : {}),
-      ...(checkId ? { onStop: () => { stop(checkId); } } : {}),
-      // Not from the check's own panel.
-      ...(checkId && checkId !== panel.view?.conversation_id ? { onOpen: () => { open(checkId); } } : {}),
+      // Neither in the check's own panel: it is open, and its header has Stop.
+      ...(checkId && checkId !== panel.view?.conversation_id
+        ? { onStop: () => { stop(checkId); }, onOpen: () => { open(checkId); } }
+        : {}),
       stopping: checkId !== undefined && isStopping(checkId),
     };
     return { shown: target, actions };

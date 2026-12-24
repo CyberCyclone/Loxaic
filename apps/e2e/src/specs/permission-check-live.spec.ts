@@ -23,6 +23,7 @@ import {
   tap,
   waitForAbsent,
   waitForFreshText,
+  waitForFreshTextCaseless,
   waitForTextIn,
   waitForVisible,
 } from '../helpers/selectors.ts';
@@ -117,10 +118,10 @@ describe('a permission check a person can watch, answer, stop and move', () => {
 
     await tap('permissionCheck.open');
     await waitForVisible('subagent.panel');
-    await waitForTextIn('subagent.panel', 'Permission check');
+    await waitForFreshTextCaseless('subagent.eyebrow', 'Permission check');
     await waitForVisible('subagent.check.bar');
     // The same question once: the bar under the thread is behind the panel.
-    await expectNeverPresent(['permissionCheck.bar']);
+    await expectNeverPresent(['permissionCheck.bar', 'subagent.check.stop']);
     await shot('permission-check-panel');
     await tap('subagent.check.allow');
 
@@ -137,8 +138,7 @@ describe('a permission check a person can watch, answer, stop and move', () => {
     const conversationId = await checking(SLOW);
     const [check] = await checksOf(conversationId);
     await openList();
-    await waitForVisible(`subagent.list.${check.conversation_id}`);
-    await waitForTextIn(`subagent.list.${check.conversation_id}`, 'touch classifier-slow-note.txt');
+    await waitForFreshText(`subagent.list.${check.conversation_id}.title`, 'touch classifier-slow-note.txt');
     await shot('permission-check-list');
     await tap(`subagent.list.${check.conversation_id}`);
     await waitForVisible('subagent.check.bar', 20_000);
@@ -152,7 +152,8 @@ describe('a permission check a person can watch, answer, stop and move', () => {
     expect(result).toMatchObject({ ok: false, output: 'User denied this tool call.', permission: { answer: 'denied' } });
     await openList();
     // Over now, so in the checks' own section and not among the sub-agents.
-    await waitForTextIn('subagent.list.checks', 'touch classifier-slow-note.txt');
+    await waitForFreshTextCaseless('subagent.list.checks.title', 'Permission checks · 1');
+    await waitForFreshText(`subagent.list.${check.conversation_id}.status`, 'Stopped');
     await expectNeverPresent(['subagent.list.finished']);
     await tap('subagent.list.close');
   });
@@ -169,7 +170,7 @@ describe('a permission check a person can watch, answer, stop and move', () => {
 
     await tap('agent.permission.change');
     await waitForVisible('permissionCheck.change.pick', 20_000);
-    await waitForTextIn('permissionCheck.change.defaultModel', "The run's own model");
+    await waitForFreshText('permissionCheck.change.defaultModel', "My saved setting (the run's own model)");
     await tap('permissionCheck.change.pick');
     await waitForVisible('models.search');
     await tap(`models.row.${OTHER_MODEL}`);

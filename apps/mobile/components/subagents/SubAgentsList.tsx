@@ -115,7 +115,7 @@ function Section({
 }) {
   return (
     <VStack testID={testID} space="sm">
-      <Text size="2xs" className="uppercase text-muted-foreground">
+      <Text testID={`${testID}.title`} size="2xs" className="uppercase text-muted-foreground">
         {`${title} · ${String(items.length)}`}
       </Text>
       {items.length === 0 && empty ? (
@@ -134,7 +134,13 @@ function Section({
           <HStack space="sm" className="min-w-0 items-center">
             <Icon as={isPermissionCheck(view) ? ShieldCheck : Bot} size="sm" className={view.status === 'running' ? 'text-primary' : 'text-muted-foreground'} />
             <VStack space="xs" className="min-w-0 flex-1">
-              <Text size="sm" className="font-medium text-foreground" numberOfLines={1} style={TRUNCATE_TEXT}>
+              <Text
+                testID={`subagent.list.${view.conversation_id}.title`}
+                size="sm"
+                className="font-medium text-foreground"
+                numberOfLines={1}
+                style={TRUNCATE_TEXT}
+              >
                 {view.description}
               </Text>
               <SubAgentStats view={view} stopping={isStopping(view.conversation_id)} testIDBase={`subagent.list.${view.conversation_id}`} />
