@@ -1,0 +1,1 @@
+ALTER TABLE "conversations" ADD COLUMN "permission_check_choice" jsonb;

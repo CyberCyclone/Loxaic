@@ -29,7 +29,6 @@ import {
   getToolCalls,
   goToSurface,
   listConversations,
-  patchInferenceSettings,
   patchSandboxSettings,
   resetInferenceSettings,
   resetSandboxSettings,
@@ -42,12 +41,10 @@ import {
 } from '../helpers/app.ts';
 
 /** fixtures/scenarios.json: a bash call the mock's permission check never
- * answers, so the check runs until its timeout. */
+ * answers, so the check runs until someone ends it. */
 const SLOW_CHECK = 'make a classifier-slow note';
 /** fixtures/scenarios.json: one message with two file writes, each asked for. */
 const TWO_CALLS = 'write two notes in one go';
-/** Long enough to look at the check, short enough for a case. */
-const CHECK_WINDOW_MS = 15_000;
 const MODEL = 'llama-3.1-8b-instruct';
 
 /** The chat sent just now: the one absent from `before`. */
@@ -188,7 +185,6 @@ describe('a run says what it is doing or waiting for', () => {
     this.timeout(3 * 60_000);
     // Auto mode checks a command only where the sandbox has the network.
     await patchSandboxSettings({ allowNetwork: true });
-    await patchInferenceSettings({ permissionCheckTimeoutMs: CHECK_WINDOW_MS });
     try {
       await goToSurface('agent');
       await startNewAgentRun();
@@ -199,15 +195,15 @@ describe('a run says what it is doing or waiting for', () => {
       await waitForFreshText(`chat.toolCall.checking.${callId}`, 'Checking…');
       await shot('run-status-checking');
 
-      // The check gives no answer in time, so the person is asked.
-      await waitForVisible('agent.permission.bar', CHECK_WINDOW_MS + 30_000);
+      // A person who stops the check is asked instead.
+      await tap('permissionCheck.stop');
+      await waitForVisible('agent.permission.bar', 30_000);
       await waitForTextIn('run.status.awaitingApproval', 'Waiting for your permission to run');
       await waitForFreshText(`chat.toolCall.awaiting.${callId}`, 'Waiting for approval');
       await tap('agent.permission.deny');
       await waitForRunDone(creds, conversationId);
       await waitForAbsent('run.status', 30_000);
     } finally {
-      await patchInferenceSettings({ permissionCheckTimeoutMs: 90_000 });
       await resetSandboxSettings();
     }
   });

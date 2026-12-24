@@ -1,4 +1,4 @@
-import type { ApprovalContext, WaitDeadlineFields } from "./stream-protocol";
+import type { ApprovalContext, PermissionChecking, WaitDeadlineFields } from "./stream-protocol";
 
 /**
  * Sub-agents: a run handing a self-contained task to a child agent, which has
@@ -38,8 +38,17 @@ export function isSubAgentModelMode(value: unknown): value is SubAgentModelMode 
   return typeof value === "string" && (SUBAGENT_MODEL_MODES as readonly string[]).includes(value);
 }
 
+/** A child that is not a sub-agent: auto mode's permission check of one call
+ * (apps/server/src/streams/runs/checkRun.ts), kept as a conversation of its
+ * own so it can be opened, watched and stopped like one. */
+export type SubAgentRole = "check";
+
 /** What `conversations.subagent` stores for a child. */
 export interface SubAgentInfo {
+  /** Absent on a sub-agent. */
+  role?: SubAgentRole;
+  /** For a check: the thinking level it was asked for, in the model's word. */
+  effort?: string;
   description: string;
   model: string;
   /** The parent's permission mode, which the child inherits. */
@@ -69,6 +78,10 @@ export type SubAgentApproval = {
 } & ApprovalContext &
   WaitDeadlineFields;
 
+/** A child's call under the permission check. `stream_id` is the child's, as
+ * for its approval. */
+export type SubAgentChecking = { stream_id: string } & PermissionChecking;
+
 /**
  * One sub-agent as a parent's thread knows it: who it is, how it is going, and
  * what it last measured. The same shape on the stream snapshot, from
@@ -85,6 +98,9 @@ export interface SubAgentLive {
   call_id: string;
   description: string;
   model: string;
+  /** As in `SubAgentInfo`. A check's `call_id` is the call it judges. */
+  role?: SubAgentRole;
+  effort?: string;
   /** Server epoch ms: when the child was created — which is when it joins
    * the run queue, not when it starts work. */
   started_at: number;
@@ -114,10 +130,12 @@ export interface SubAgentLive {
   tokens_out?: number;
   /** Present while the child is waiting for someone to allow a tool call. */
   pending_approval?: SubAgentApproval;
+  /** Present while auto mode's permission check is judging one of its calls. */
+  checking?: SubAgentChecking;
 }
 
 /** The fields of a `subagent.progress` event: whatever changed, and nothing
- * else. `pending_approval: null` clears one. */
+ * else. `pending_approval: null` clears one, as `checking: null` does. */
 export interface SubAgentProgress {
   conversation_id: string;
   state?: SubAgentState;
@@ -131,6 +149,7 @@ export interface SubAgentProgress {
   last_prompt_tps?: number | null;
   tokens_out?: number;
   pending_approval?: SubAgentApproval | null;
+  checking?: SubAgentChecking | null;
 }
 
 export type SubAgentEvent =
@@ -144,6 +163,8 @@ export type SubAgentEvent =
       stream_id: string;
       description: string;
       model: string;
+      role?: SubAgentRole;
+      effort?: string;
       started_at: number;
     }
   /** Something about a running child changed. Emitted when it does — there is
@@ -174,6 +195,8 @@ export function foldSubAgentEvent(list: readonly SubAgentLive[], event: SubAgent
       call_id: event.call_id,
       description: event.description,
       model: event.model,
+      ...(event.role ? { role: event.role } : {}),
+      ...(event.effort ? { effort: event.effort } : {}),
       started_at: event.started_at,
       status: "running",
       state: "queued",
@@ -187,7 +210,7 @@ export function foldSubAgentEvent(list: readonly SubAgentLive[], event: SubAgent
   if (event.kind === "subagent.ended") {
     // An ended child keeps what it measured and loses what only a running one
     // has: a state, a place in line, a question waiting on someone.
-    const { state: _state, queue_position: _queue, pending_approval: _approval, ...rest } = current;
+    const { state: _state, queue_position: _queue, pending_approval: _approval, checking: _checking, ...rest } = current;
     updated = {
       ...rest,
       status: event.status,
@@ -198,10 +221,12 @@ export function foldSubAgentEvent(list: readonly SubAgentLive[], event: SubAgent
     // A report that arrives after the end (it cannot, but a replayed log is
     // not trusted to be in order) must not bring a finished child back.
     if (current.status !== "running") return list as SubAgentLive[];
-    const { kind: _kind, conversation_id: _id, pending_approval, ...fields } = event;
+    const { kind: _kind, conversation_id: _id, pending_approval, checking, ...fields } = event;
     updated = { ...current, ...fields };
     if (pending_approval === null) delete updated.pending_approval;
     else if (pending_approval !== undefined) updated.pending_approval = pending_approval;
+    if (checking === null) delete updated.checking;
+    else if (checking !== undefined) updated.checking = checking;
     if (updated.state !== "queued") delete updated.queue_position;
   }
   const out = [...list];
@@ -222,7 +247,7 @@ export function endStaleSubAgents(list: readonly SubAgentLive[], endedAt: number
           conversation_id: s.conversation_id,
           status: "error",
           ended_at: endedAt,
-          error: SUBAGENT_LOST_ERROR,
+          error: lostChildError(s.role),
         })[0]
       : s,
   );
@@ -231,6 +256,13 @@ export function endStaleSubAgents(list: readonly SubAgentLive[], endedAt: number
 /** Said of a child whose run did not survive: the server restarted, or its
  * end was never recorded. */
 export const SUBAGENT_LOST_ERROR = "The sub-agent did not finish: the server stopped while it was running.";
+
+/** The same of a permission check. */
+export const CHECK_LOST_ERROR = "The check did not finish: the server stopped while it was running.";
+
+export function lostChildError(role: SubAgentRole | undefined): string {
+  return role === "check" ? CHECK_LOST_ERROR : SUBAGENT_LOST_ERROR;
+}
 
 /** Running first (newest first), then finished (newest first) — the order of
  * the Sub-agents list. */

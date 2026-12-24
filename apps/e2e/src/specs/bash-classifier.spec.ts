@@ -22,7 +22,6 @@ import { isVisible, tap, waitForFreshText, waitForTextIn, waitForVisible } from 
 import {
   getToolResults,
   goToSurface,
-  patchInferenceSettings,
   patchSandboxSettings,
   resetSandboxSettings,
   sendInNewRun,
@@ -34,7 +33,7 @@ import {
 
 const ALLOWED = 'make a checked note';
 const ASKED = 'make a classifier-ask note';
-const SLOW = 'make a classifier-slow note';
+const FAILS = 'make a classifier-fail note';
 const HIGH = 'make a classifier-high note';
 const FETCH_ASKED = 'fetch a classifier-ask page';
 const SCRIPT = 'run a classifier-ask script';
@@ -56,7 +55,6 @@ describe('the auto-mode permission check', () => {
 
   after(async () => {
     await resetSandboxSettings();
-    await patchInferenceSettings({ permissionCheckTimeoutMs: 90_000 });
   });
 
   async function autoRun(prompt: string): Promise<string> {
@@ -168,15 +166,13 @@ describe('the auto-mode permission check', () => {
     await waitForRunDone(creds, conversationId);
   });
 
-  it('asks the person when the check takes too long', async function () {
+  it('asks the person when the check\'s model fails, saying why', async function () {
     this.timeout(3 * 60_000);
-    await patchInferenceSettings({ permissionCheckTimeoutMs: 5_000 });
-    const conversationId = await autoRun(SLOW);
+    const conversationId = await autoRun(FAILS);
     await waitForVisible('agent.permission.bar', 60_000);
-    await waitForTextIn('agent.permission.checkNote', 'took too long, so it is asking you, with no recommendation. It gave no answer within 5.0 s.');
+    await waitForTextIn('agent.permission.checkNote', 'could not run, so it is asking you, with no recommendation. The mock could not answer the check.');
     await tap('agent.permission.deny');
     await waitForRunDone(creds, conversationId);
-    await patchInferenceSettings({ permissionCheckTimeoutMs: 90_000 });
   });
 
   it('runs without a check where the sandbox has no network', async function () {

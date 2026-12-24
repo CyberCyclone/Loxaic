@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { SubAgentsUi } from '@/components/subagents/SubAgentContext';
 import {
   firstChildApproval,
+  firstChildChecking,
   listedSubAgents,
   runningCount,
   subAgentForCall,
@@ -19,7 +20,7 @@ import { SHEET_EXIT_MS } from '@/lib/sheetExit';
  * thread's; this narrows it to the thread on screen.
  */
 export function useSubAgents(controller: SubAgentController, parentConvId: string | null, canAct: boolean) {
-  const { byParent, transcripts, openId, stopping, listFailed, loadFor, open, close, stop, answer } = controller;
+  const { byParent, transcripts, openId, stopping, listFailed, loadFor, open, close, stop, answer, recheck } = controller;
   const list = parentConvId ? byParent[parentConvId] : undefined;
   const [listOpen, setListOpen] = useState(false);
   // True between the list closing and the panel it handed over to opening.
@@ -87,7 +88,17 @@ export function useSubAgents(controller: SubAgentController, parentConvId: strin
     return child && child.conversation_id !== openId ? child : null;
   }, [canAct, list, openId]);
 
+  // The same for a child's call under the permission check, once no child is
+  // asking: a question the check has already sent here comes first.
+  const checkingChild = useMemo(() => {
+    if (!canAct) return null;
+    const child = firstChildChecking(list);
+    return child && child.conversation_id !== openId ? child : null;
+  }, [canAct, list, openId]);
+
   return {
+    /** This thread's children, its permission checks among them. */
+    all: list,
     /** Provided to the transcript through `SubAgentContext`. */
     ui,
     /** Running first, then finished. */
@@ -113,13 +124,15 @@ export function useSubAgents(controller: SubAgentController, parentConvId: strin
       transcript: panelView ? (transcripts[panelView.conversation_id] ?? null) : null,
       stopping: panelView ? stopping.has(panelView.conversation_id) : false,
       stop: useCallback(() => { if (openId) stop(openId); }, [openId, stop]),
-      allow: useCallback(() => { if (openId) answer(openId, true); }, [answer, openId]),
-      allowAlways: useCallback(() => { if (openId) answer(openId, true, true); }, [answer, openId]),
-      deny: useCallback(() => { if (openId) answer(openId, false); }, [answer, openId]),
       close,
     },
     /** A sub-agent waiting on this person, for the thread's own approval UI. */
     approvalChild,
+    /** A sub-agent whose call is being checked, for the thread's own bar. */
+    checkingChild,
     answer,
+    recheck,
+    open,
+    stop,
   };
 }

@@ -326,8 +326,7 @@ async function adminFetch<T>(path: string, init?: RequestInit): Promise<T> {
 export interface InferenceSettings {
   /** null = follow the backend's own slot count. */
   maxConcurrentRuns: number | null;
-  /** `permissionCheckTimeoutMs` is absent from a server that predates its pin. */
-  envOverrides: { maxConcurrentRuns: boolean; permissionCheckTimeoutMs?: boolean };
+  envOverrides: { maxConcurrentRuns: boolean };
   /** What `maxConcurrentRuns` actually resolves to right now — the number null
    * stands for. Shown alongside the setting because the two routinely differ
    * and the resolved one is what an admin needs to see. */
@@ -338,8 +337,6 @@ export interface InferenceSettings {
   /** The effort it is asked for; null = the least the model allows. Absent
    * from a server that predates it. */
   permissionCheckEffort?: import("@loxaic/types").ThinkingLevel | null;
-  /** How long a permission check may take before the command asks instead. */
-  permissionCheckTimeoutMs?: number;
 }
 
 export async function getInferenceSettings(): Promise<InferenceSettings> {
@@ -347,7 +344,7 @@ export async function getInferenceSettings(): Promise<InferenceSettings> {
 }
 
 export async function updateInferenceSettings(
-  patch: Partial<Pick<InferenceSettings, "maxConcurrentRuns" | "permissionCheckModel" | "permissionCheckEffort" | "permissionCheckTimeoutMs">>,
+  patch: Partial<Pick<InferenceSettings, "maxConcurrentRuns" | "permissionCheckModel" | "permissionCheckEffort">>,
 ): Promise<InferenceSettings> {
   return adminFetch("/v1/admin/settings/inference", {
     method: "PATCH",
@@ -2028,6 +2025,33 @@ export async function getSubAgents(conversationId: string): Promise<{ subagents:
   return { subagents: body.subagents, ...(typeof body.server_now === "number" ? { serverNow: body.server_now } : {}) };
 }
 
+/** A model and effort for the permission check; null for either leaves it to
+ * the next setting down. */
+export interface PermissionCheckChoice {
+  model: string | null;
+  effort: import("@loxaic/types").ThinkingLevel | null;
+}
+
+/**
+ * What this chat's permission checks run on for the person asking: their own
+ * choice for it, or null, and the setting it stands in front of.
+ */
+export async function getPermissionCheckChoice(
+  conversationId: string,
+): Promise<{ choice: PermissionCheckChoice | null; saved: PermissionCheckChoice }> {
+  const res = await authedFetch(`/v1/conversations/${conversationId}/permission-check`);
+  return res.json() as Promise<{ choice: PermissionCheckChoice | null; saved: PermissionCheckChoice }>;
+}
+
+/** Null goes back to the person's saved setting. */
+export async function setPermissionCheckChoice(conversationId: string, choice: PermissionCheckChoice | null): Promise<void> {
+  await authedFetch(`/v1/conversations/${conversationId}/permission-check`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ choice }),
+  });
+}
+
 /**
  * A thread's progress reviews, in thread order: what its review cards are
  * drawn from after a reload. A sub-agent's are read under its own
@@ -3277,6 +3301,7 @@ export type {
   SubAgentModelMode,
   FileRestoreReport,
   PermissionCheckNote,
+  PermissionChecking,
   PermissionCheckScript,
   PermissionCheckRecommendation,
   ToolPermission,
@@ -3736,6 +3761,15 @@ export function approveTool(ws: WebSocket, callId: string, streamId?: string, al
     ...(streamId ? { stream_id: streamId } : {}),
     ...(always ? { always: true } : {}),
   });
+}
+
+/**
+ * Has a call checked again: the permission check under way is dropped, or the
+ * question left by one that gave no verdict is withdrawn. Always names the
+ * run, as an answer for a sub-agent does. An older server ignores it.
+ */
+export function retryCheck(ws: WebSocket, streamId: string, callId: string): boolean {
+  return trySend(ws, { type: "check.retry", stream_id: streamId, call_id: callId });
 }
 
 export function denyTool(ws: WebSocket, callId: string, streamId?: string): boolean {

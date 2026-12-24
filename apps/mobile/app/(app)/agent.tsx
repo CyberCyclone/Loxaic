@@ -25,6 +25,8 @@ import { WorkspacePill } from '@/components/agent/WorkspacePill';
 import { TerminalPanel } from '@/components/agent/TerminalPanel';
 import { Composer } from '@/components/composer/Composer';
 import { ModelModal } from '@/components/settings/ModelModal';
+import { ChangeCheckSheet } from '@/components/agent/ChangeCheckSheet';
+import { usePermissionChecks } from '@/hooks/usePermissionChecks';
 import { useSkills } from '@/hooks/useSkills';
 import { compactRequest } from '@/lib/skillPalette';
 import { useAgentSession } from '@/hooks/useAgentSession';
@@ -130,6 +132,7 @@ export default function AgentScreen() {
     handleApprove,
     handleAllowAlways,
     handleDeny,
+    handleRetryCheck,
     handleFork,
     handleDelete,
     handleRename,
@@ -155,10 +158,22 @@ export default function AgentScreen() {
   // This run's progress reviews: their cards in the thread, the panel one
   // opens, and those of the sub-agent whose panel is open.
   const runReviews = useRunReviews(runReviewState, activeId, subAgents.panel.view?.conversation_id ?? null);
-  // One approval at a time, the run's own first: it is the one the composer's
-  // Stop and the header are already about. A sub-agent's follows, named.
-  const childApproval = pendingApproval ? null : subAgents.approvalChild;
-  const shownApproval = pendingApproval ?? childApproval?.approval ?? null;
+  // One question at a time, the run's own first, then a sub-agent's, named;
+  // and a call auto mode is still checking, which can be answered too.
+  const checks = usePermissionChecks({
+    conversationId: activeId,
+    subAgents,
+    approval: pendingApproval,
+    checking,
+    canAct: Boolean(activeRun && canEdit(activeRun)),
+    approve: handleApprove,
+    allowAlways: handleAllowAlways,
+    deny: handleDeny,
+    retry: handleRetryCheck,
+  });
+  const shownWait = checks.bar?.shown ?? null;
+  const shownApproval = shownWait?.kind === 'approval' ? shownWait.wait : null;
+  const approvalFromSubAgent = shownWait?.kind === 'approval' && shownWait.child !== null;
   // What the run is doing or waiting for, and each call's card — the same
   // decision chat makes (lib/runPhase.ts).
   const reachable = useServerReachable();
@@ -170,7 +185,7 @@ export default function AgentScreen() {
         stopping,
         reachable,
         approval: shownApproval,
-        approvalFromSubAgent: childApproval !== null,
+        approvalFromSubAgent,
         restoring,
         checking,
         queuePosition,
@@ -178,7 +193,7 @@ export default function AgentScreen() {
         reviewPaused: reviewing === 'paused',
         subagentsRunning: subAgents.running,
       }),
-    [activeRun?.msgs, busy, stopping, reachable, shownApproval, childApproval, restoring, checking, queuePosition, loadingModel, reviewing, subAgents.running],
+    [activeRun?.msgs, busy, stopping, reachable, shownApproval, approvalFromSubAgent, restoring, checking, queuePosition, loadingModel, reviewing, subAgents.running],
   );
   const { models, loading: modelsLoading, error: modelsError, refresh: refreshModels, defaultModel, getName, getChipLabel, getWindow, isKnown } =
     useModels(token);
@@ -642,27 +657,13 @@ export default function AgentScreen() {
                     promptStats={promptStats}
                     queuePosition={queuePosition}
                     responseStartedAt={responseStartedAt}
-                    pendingApproval={shownApproval}
-                    // Who is asking, when it is a sub-agent rather than the run.
-                    approvalSource={childApproval?.description}
+                    wait={checks.bar}
                     reviewing={reviewing}
                     reviews={runReviews.list}
                     history={history}
                     stageCard={stageCard}
                     promptCache={promptCache}
                     actions={rewind.actions}
-                    onAllow={() => {
-                      if (pendingApproval) handleApprove(pendingApproval.callId);
-                      else if (childApproval) subAgents.answer(childApproval.conversation_id, true);
-                    }}
-                    onAllowAlways={() => {
-                      if (pendingApproval) handleAllowAlways(pendingApproval.callId);
-                      else if (childApproval) subAgents.answer(childApproval.conversation_id, true, true);
-                    }}
-                    onDeny={() => {
-                      if (pendingApproval) handleDeny(pendingApproval.callId);
-                      else if (childApproval) subAgents.answer(childApproval.conversation_id, false);
-                    }}
                     phase={runView.phase}
                     cardStates={runView.cards}
                   />
@@ -871,12 +872,18 @@ export default function AgentScreen() {
         stopping={subAgents.panel.stopping}
         canAct={subAgents.ui.canAct}
         onStop={subAgents.panel.stop}
-        onAllow={subAgents.panel.allow}
-        onAllowAlways={subAgents.panel.allowAlways}
-        onDeny={subAgents.panel.deny}
+        wait={checks.panel}
         onClose={subAgents.panel.close}
         selectorMode={mode}
         reviews={runReviews.childList}
+      />
+      <ChangeCheckSheet
+        {...checks.change}
+        models={models}
+        modelsLoading={modelsLoading}
+        modelsError={modelsError}
+        onRefreshModels={() => { void refreshModels(); }}
+        recentModels={recentModels}
       />
       <RunReviewPanel
         review={runReviews.panel.review}

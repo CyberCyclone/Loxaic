@@ -9,7 +9,7 @@ import { createDelivery } from "./delivery.ts";
 import { assertConversationAccess } from "../streams/authz.ts";
 import { canShareLocation, capsFromQuery } from "../streams/device-presence.ts";
 import { deviceIdFromQuery } from "../notifications/deviceId.ts";
-import { answerApproval, answerDeviceRequest, mayActOnRun } from "./run-actions.ts";
+import { answerApproval, answerDeviceRequest, mayActOnRun, retryCheck } from "./run-actions.ts";
 import { getRun } from "../streams/registry.ts";
 import { clientRefOf } from "./client-ref.ts";
 import { beginSendFor, sendErrorFor, sendOutcomeFor } from "./send-outcomes.ts";
@@ -267,16 +267,19 @@ export function chatWsHandler(app: FastifyInstance) {
           // identical to a stop for a stream that never existed.
           const run = getRun(msg.stream_id);
           if (run && (await mayActOnRun(userId, run.conversationId))) run.abort.abort();
-        } else if (msg.type === "agent.approve" || msg.type === "agent.deny") {
+        } else if (msg.type === "agent.approve" || msg.type === "agent.deny" || msg.type === "check.retry") {
           // See answerApproval: run-scoped, and a named stream is the only run
           // answered.
-          const answered = await answerApproval(
-            userId,
-            msg.call_id,
-            msg.type === "agent.approve",
-            msg.stream_id,
-            msg.type === "agent.approve" && msg.always === true,
-          );
+          const answered =
+            msg.type === "check.retry"
+              ? await retryCheck(userId, msg)
+              : await answerApproval(
+                  userId,
+                  msg.call_id,
+                  msg.type === "agent.approve",
+                  msg.stream_id,
+                  msg.type === "agent.approve" && msg.always === true,
+                );
           // The answer reached nothing: the device fetches the run afresh
           // rather than keep waiting on it.
           if (answered) {

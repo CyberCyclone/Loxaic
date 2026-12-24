@@ -60,3 +60,22 @@ describe("foldSnapshot's check and approval", () => {
     expect(snapshot.pending_approval).toMatchObject({ call_id: "c1" });
   });
 });
+
+describe("foldSnapshot's check a person can act on", () => {
+  const broker = new StreamBroker(new MemoryStreamLogDriver(86400), 0);
+  const rec = (seq: number, event: StreamRecord["event"]): StreamRecord => ({ seq, ts: Date.now(), event });
+  const facts = { call_id: "c1", tool: "bash", args: { command: "curl x" }, mode: "auto" as const, granter_user_id: "u1" };
+
+  it("carries what an answer needs, and where to watch it once that is said", () => {
+    const first = rec(1, { kind: "check.start", ...facts });
+    expect(broker.foldSnapshot([first]).checking).toEqual(facts);
+    const opened = rec(2, { kind: "check.start", ...facts, conversation_id: "k", model: "m", effort: "Low" });
+    expect(broker.foldSnapshot([first, opened]).checking).toEqual({ ...facts, conversation_id: "k", model: "m", effort: "Low" });
+  });
+
+  it("withdraws the question for a call that is checked again, and no other", () => {
+    const asked = rec(1, { kind: "approval.request", call_id: "c1", tool: "bash", args: {} });
+    expect(broker.foldSnapshot([asked, rec(2, { kind: "check.start", ...facts })])).not.toHaveProperty("pending_approval");
+    expect(broker.foldSnapshot([asked, rec(2, { kind: "check.start", ...facts, call_id: "c2" })]).pending_approval).toMatchObject({ call_id: "c1" });
+  });
+});

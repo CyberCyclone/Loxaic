@@ -40,9 +40,18 @@ export function reviewerModelName(ref: string, models: readonly ModelInfo[]): st
   return models.find((m) => m.id === ref)?.display_name ?? displayModelRef(ref);
 }
 
+/** What leaving a choice at its default falls back to: the server's setting,
+ * or, for one chat's own choice, the person's saved one. */
+export type DefaultSource = 'Server default' | 'My saved setting';
+
 /** What null means for the model: whatever the server falls back to. */
-export function defaultModelLabel(serverModel: string | null | undefined, models: readonly ModelInfo[]): string {
-  return serverModel ? `Server default (${reviewerModelName(serverModel, models)})` : "The run's own model";
+export function defaultModelLabel(
+  fallback: string | null | undefined,
+  models: readonly ModelInfo[],
+  source: DefaultSource = 'Server default',
+): string {
+  if (fallback) return `${source} (${reviewerModelName(fallback, models)})`;
+  return source === 'Server default' ? "The run's own model" : `${source} (the run's own model)`;
 }
 
 /**
@@ -58,8 +67,9 @@ export function effortView(input: {
   effort: ThinkingLevel | null;
   thinking: ModelThinking | null | undefined;
   serverEffort?: ThinkingLevel | null;
+  source?: DefaultSource;
 }): EffortView {
-  const { effort, thinking, serverEffort } = input;
+  const { effort, thinking, serverEffort, source = 'Server default' } = input;
   if (thinking === null || thinking?.levels.length === 0) return { chips: [], value: null, help: NO_THINKING_REASON };
   const known = thinking ?? null;
   const options = known ? thinkingOptions(known) : THINKING_LEVELS.map((level) => ({ level, label: level === 'None' ? 'Off' : level }));
@@ -67,7 +77,7 @@ export function effortView(input: {
   const name = (level: ThinkingLevel): string => options.find((o) => o.level === effective(level))?.label ?? level;
   const lowest = effective('None');
   const fallback: EffortChip = serverEffort
-    ? { value: null, label: `Server default (${name(serverEffort)})`, key: 'default' }
+    ? { value: null, label: `${source} (${name(serverEffort)})`, key: 'default' }
     : { value: null, label: known ? `Lowest (${name('None')})` : 'Lowest', key: 'default' };
   // With no server default the lowest is what null already means: one chip.
   const rest = options.filter((o) => (serverEffort ? true : o.level !== lowest)).map((o) => ({ value: o.level, label: o.label, key: o.level }));

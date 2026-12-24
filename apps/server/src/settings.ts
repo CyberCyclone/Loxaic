@@ -144,16 +144,11 @@ export interface InferenceSettings {
   permissionCheckModel: string | null;
   /** That default's thinking level; null means the least the model allows. */
   permissionCheckEffort: ThinkingLevel | null;
-  /** How long a permission check may take before the command asks instead. */
-  permissionCheckTimeoutMs: number;
 }
 
 export interface InferenceSettingsView extends InferenceSettings {
-  envOverrides: { maxConcurrentRuns: boolean; permissionCheckTimeoutMs: boolean };
+  envOverrides: { maxConcurrentRuns: boolean };
 }
-
-export const DEFAULT_PERMISSION_CHECK_TIMEOUT_MS = 90_000;
-const PERMISSION_CHECK_TIMEOUT_RANGE = { min: 5_000, max: 600_000 };
 
 /**
  * What happens to a conversation its owner deletes.
@@ -568,16 +563,11 @@ export function getSandboxSettings(): SandboxSettingsView {
  */
 export function getInferenceSettings(): InferenceSettingsView {
   const pinned = envPositiveInt("INFERENCE_MAX_CONCURRENT_RUNS");
-  const pinnedTimeout = envPositiveInt("PERMISSION_CHECK_TIMEOUT_MS");
   return {
     maxConcurrentRuns: pinned ?? persistedInference.maxConcurrentRuns ?? null,
     permissionCheckModel: persistedInference.permissionCheckModel ?? null,
     permissionCheckEffort: persistedInference.permissionCheckEffort ?? null,
-    // An env pin, read at call time, outranks the stored value: it is also
-    // how a test asks for a short window without writing deployment-wide
-    // settings into a database other suites share.
-    permissionCheckTimeoutMs: pinnedTimeout ?? persistedInference.permissionCheckTimeoutMs ?? DEFAULT_PERMISSION_CHECK_TIMEOUT_MS,
-    envOverrides: { maxConcurrentRuns: pinned !== null, permissionCheckTimeoutMs: pinnedTimeout !== null },
+    envOverrides: { maxConcurrentRuns: pinned !== null },
   };
 }
 
@@ -592,15 +582,6 @@ function coerceInference(raw: unknown): Partial<InferenceSettings> {
     out.permissionCheckModel = row.permissionCheckModel;
   }
   if (isThinkingLevel(row.permissionCheckEffort)) out.permissionCheckEffort = row.permissionCheckEffort;
-  const timeout = row.permissionCheckTimeoutMs;
-  if (
-    typeof timeout === "number" &&
-    Number.isInteger(timeout) &&
-    timeout >= PERMISSION_CHECK_TIMEOUT_RANGE.min &&
-    timeout <= PERMISSION_CHECK_TIMEOUT_RANGE.max
-  ) {
-    out.permissionCheckTimeoutMs = timeout;
-  }
   return out;
 }
 
@@ -617,8 +598,7 @@ export async function updateInferenceSettings(input: unknown): Promise<Inference
   const raw = body.maxConcurrentRuns;
   const checkModel = body.permissionCheckModel;
   const checkEffort = body.permissionCheckEffort;
-  const checkTimeout = body.permissionCheckTimeoutMs;
-  if (raw === undefined && checkModel === undefined && checkEffort === undefined && checkTimeout === undefined) {
+  if (raw === undefined && checkModel === undefined && checkEffort === undefined) {
     throw new SettingsError("nothing to update", "invalid");
   }
   if (raw !== undefined && getInferenceSettings().envOverrides.maxConcurrentRuns) {
@@ -627,29 +607,11 @@ export async function updateInferenceSettings(input: unknown): Promise<Inference
       "envOverride",
     );
   }
-  if (checkTimeout !== undefined && getInferenceSettings().envOverrides.permissionCheckTimeoutMs) {
-    throw new SettingsError(
-      "permissionCheckTimeoutMs is pinned by the PERMISSION_CHECK_TIMEOUT_MS environment variable",
-      "envOverride",
-    );
-  }
   if (checkModel !== undefined && checkModel !== null && (typeof checkModel !== "string" || checkModel.trim() === "")) {
     throw new SettingsError("permissionCheckModel must be a model reference or null", "invalid");
   }
   if (checkEffort !== undefined && checkEffort !== null && !isThinkingLevel(checkEffort)) {
     throw new SettingsError(`permissionCheckEffort must be one of ${THINKING_LEVELS.join(", ")}, or null`, "invalid");
-  }
-  if (
-    checkTimeout !== undefined &&
-    (typeof checkTimeout !== "number" ||
-      !Number.isInteger(checkTimeout) ||
-      checkTimeout < PERMISSION_CHECK_TIMEOUT_RANGE.min ||
-      checkTimeout > PERMISSION_CHECK_TIMEOUT_RANGE.max)
-  ) {
-    throw new SettingsError(
-      `permissionCheckTimeoutMs must be an integer between ${String(PERMISSION_CHECK_TIMEOUT_RANGE.min)} and ${String(PERMISSION_CHECK_TIMEOUT_RANGE.max)}`,
-      "invalid",
-    );
   }
   // null is a real value here, not an absent one: it is how an admin says
   // "go back to following the backend".
@@ -674,7 +636,6 @@ export async function updateInferenceSettings(input: unknown): Promise<Inference
     ...(raw !== undefined ? { maxConcurrentRuns: raw } : {}),
     ...(checkModel !== undefined ? { permissionCheckModel: checkModel === null ? null : checkModel.trim() } : {}),
     ...(checkEffort !== undefined ? { permissionCheckEffort: checkEffort } : {}),
-    ...(checkTimeout !== undefined ? { permissionCheckTimeoutMs: checkTimeout } : {}),
   };
   const [row] = await db
     .insert(serverSettings)

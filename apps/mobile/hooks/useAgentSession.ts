@@ -12,6 +12,7 @@ import {
   setAgentMode,
   approveTool,
   denyTool,
+  retryCheck,
   createConversation,
   deleteConversation,
   getConversation,
@@ -53,6 +54,7 @@ import {
 } from '@/lib/pendingWaits';
 import {
   answeringKeyOf,
+  withRunWaits,
   runLevelAfterEnd,
   runLevelAfterEvent,
   runLevelAfterRewind,
@@ -611,7 +613,11 @@ export function useAgentSession(
       // stays "answering" (lib/pendingWaits.ts).
       setRunLevels((prev) => ({
         ...prev,
-        [convId]: { ...fresh, pendingApproval: pendingAfterSnapshot(runLevelOf(prev, convId).pendingApproval, fresh.pendingApproval) },
+        [convId]: {
+          ...fresh,
+          pendingApproval: pendingAfterSnapshot(runLevelOf(prev, convId).pendingApproval, fresh.pendingApproval),
+          checking: pendingAfterSnapshot(runLevelOf(prev, convId).checking, fresh.checking),
+        },
       }));
     };
 
@@ -838,12 +844,10 @@ export function useAgentSession(
       } else if (event.type === 'approval.stale') {
         // An answer that reached nothing — see useChatSession.
         for (const [convId, level] of Object.entries(runLevelsRef.current)) {
-          if (!staleFor(level?.pendingApproval, event.call_id, event.stream_id)) continue;
-          updateRunLevel(convId, (prev) => {
-            const next = withoutAnswering(prev.pendingApproval);
-            return next === prev.pendingApproval ? prev : { ...prev, pendingApproval: next };
-          });
-          resyncRun(convId, event.stream_id ?? level?.pendingApproval?.streamId);
+          const wait = [level?.pendingApproval, level?.checking].find((w) => staleFor(w, event.call_id, event.stream_id));
+          if (!wait) continue;
+          updateRunLevel(convId, (prev) => withRunWaits(prev, withoutAnswering));
+          resyncRun(convId, event.stream_id ?? wait.streamId);
         }
         // Or a sub-agent's question answered here.
         onSubAgentStale(event.call_id, event.stream_id);
@@ -1247,7 +1251,10 @@ export function useAgentSession(
   // gives the answer to whichever of this person's runs holds that call id.
   const approvalStream = useCallback((callId: string): string | undefined => {
     const id = activeIdRef.current;
-    return approvalStreamId(runLevelOf(runLevelsRef.current, id).pendingApproval, callId, id ? streamingByConvRef.current[id]?.streamId : undefined);
+    const level = runLevelOf(runLevelsRef.current, id);
+    // The question on screen, else the call still being checked.
+    const wait = level.pendingApproval ?? level.checking;
+    return approvalStreamId(wait, callId, id ? streamingByConvRef.current[id]?.streamId : undefined);
   }, []);
 
   // The answered prompt stays on the thread it was on, buttons held, until the
@@ -1256,10 +1263,7 @@ export function useAgentSession(
     const id = activeIdRef.current;
     if (!id) return;
     const now = Date.now();
-    updateRunLevel(id, (prev) => {
-      const next = withAnswering(prev.pendingApproval, callId, now);
-      return next === prev.pendingApproval ? prev : { ...prev, pendingApproval: next };
-    });
+    updateRunLevel(id, (prev) => withRunWaits(prev, (wait) => withAnswering(wait, callId, now)));
   }, [updateRunLevel]);
 
   // An answer unconfirmed in time brings the prompt back and asks for the run
@@ -1269,18 +1273,20 @@ export function useAgentSession(
   useEffect(() => {
     const timers: ReturnType<typeof setTimeout>[] = [];
     for (const [convId, level] of Object.entries(runLevelsRef.current)) {
-      const pending = level?.pendingApproval;
-      const sentAt = pending?.answeringAt;
-      if (!pending || sentAt === undefined) continue;
-      timers.push(
-        setTimeout(() => {
-          updateRunLevel(convId, (prev) => {
-            if (prev.pendingApproval?.callId !== pending.callId || prev.pendingApproval.answeringAt !== sentAt) return prev;
-            return { ...prev, pendingApproval: withoutAnswering(prev.pendingApproval) };
-          });
-          resyncRun(convId, pending.streamId);
-        }, Math.max(0, sentAt + ANSWER_CONFIRM_MS - Date.now())),
-      );
+      for (const pending of [level?.pendingApproval, level?.checking]) {
+        const sentAt = pending?.answeringAt;
+        if (!pending || sentAt === undefined) continue;
+        timers.push(
+          setTimeout(() => {
+            updateRunLevel(convId, (prev) =>
+              withRunWaits(prev, (wait) =>
+                wait.callId === pending.callId && wait.answeringAt === sentAt ? withoutAnswering(wait) : wait,
+              ),
+            );
+            resyncRun(convId, pending.streamId);
+          }, Math.max(0, sentAt + ANSWER_CONFIRM_MS - Date.now())),
+        );
+      }
     }
     return () => { timers.forEach(clearTimeout); };
   }, [answeringKey, updateRunLevel, resyncRun]);
@@ -1296,6 +1302,17 @@ export function useAgentSession(
 
   const handleDeny = useCallback((callId: string) => {
     if (isOffline() || !wsRef.current || !denyTool(wsRef.current, callId, approvalStream(callId))) {
+      showToast(NOT_SENT_RECONNECTING, 4000);
+      return;
+    }
+    markAnswering(callId);
+  }, [approvalStream, markAnswering, showToast]);
+
+  /** Has a call checked again: the check under way is dropped, or the question
+   * a failed one left is withdrawn. Confirmed as an answer is. */
+  const handleRetryCheck = useCallback((callId: string) => {
+    const stream = approvalStream(callId);
+    if (isOffline() || !wsRef.current || !stream || !retryCheck(wsRef.current, stream, callId)) {
       showToast(NOT_SENT_RECONNECTING, 4000);
       return;
     }
@@ -1517,6 +1534,7 @@ export function useAgentSession(
     handleApprove,
     handleAllowAlways,
     handleDeny,
+    handleRetryCheck,
     handleFork,
     handleDelete,
     handleRename,

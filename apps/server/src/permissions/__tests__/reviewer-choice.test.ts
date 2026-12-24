@@ -21,6 +21,16 @@ describe("chooseReviewer", () => {
     expect(chooseReviewer({ runModel, mine: { model: "mine", effort: "Medium" }, server })).toEqual({ model: "mine", effort: "Medium" });
   });
 
+  it("puts what was chosen for this chat before everything, each layer's effort with its own model", () => {
+    const mine = { model: "mine", effort: "High" as const };
+    expect(chooseReviewer({ runModel, chat: { model: "chat", effort: null }, mine, server })).toEqual({ model: "chat", effort: "None" });
+    expect(chooseReviewer({ runModel, chat: { model: "chat", effort: "Low" }, mine, server })).toEqual({ model: "chat", effort: "Low" });
+    // An effort alone says how hard whatever model is used should think.
+    expect(chooseReviewer({ runModel, chat: { model: null, effort: "Low" }, mine, server })).toEqual({ model: "mine", effort: "Low" });
+    expect(chooseReviewer({ runModel, chat: { model: null, effort: "Low" }, mine: NO_PICK, server })).toEqual({ model: "server-model", effort: "Low" });
+    expect(chooseReviewer({ runModel, chat: NO_PICK, mine, server })).toEqual(mine);
+  });
+
   it("applies an effort chosen without a model to whichever model is used", () => {
     expect(chooseReviewer({ runModel, mine: { model: null, effort: "Max" } })).toEqual({ model: runModel, effort: "Max" });
     expect(chooseReviewer({ runModel, mine: { model: null, effort: "Max" }, server })).toEqual({ model: "server-model", effort: "Max" });

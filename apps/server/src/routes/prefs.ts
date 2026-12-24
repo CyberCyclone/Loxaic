@@ -22,7 +22,8 @@ import {
   THINKING_LEVELS,
   type ThinkingLevel,
 } from "@loxaic/types";
-import { assertModelResolvable, isOnOthersDevice } from "../inference/providers.ts";
+import { assertModelResolvable } from "../inference/providers.ts";
+import { reviewerModelRefusal } from "../permissions/reviewer-target.ts";
 import { getInferenceSettings } from "../settings.ts";
 import { authenticate } from "../auth/middleware";
 import {
@@ -411,24 +412,13 @@ export function prefsRoutes(app: FastifyInstance) {
       const model = body[field];
       if (model === undefined) continue;
       if (model !== null) {
-        if (typeof model !== "string" || !model || model === "default") {
+        const refused = await reviewerModelRefusal(model, userId, field);
+        if (refused) {
           reply.code(400);
-          return { error: `${field} must be a model reference, or null` };
-        }
-        try {
-          await assertModelResolvable(model, { userId });
-        } catch (err) {
-          reply.code(400);
-          return { error: (err as Error).message };
-        }
-        // A device someone shares may run this person's chats, but not judge
-        // them: its owner's model would be deciding what runs here.
-        if (await isOnOthersDevice(model, userId)) {
-          reply.code(400);
-          return { error: "A review can't run on someone else's device. Pick a model on this server, a provider or your own device." };
+          return { error: refused };
         }
       }
-      patch[field] = model;
+      patch[field] = model as string | null;
     }
     if (body.subagentModel !== undefined) {
       if (body.subagentModel !== null) {

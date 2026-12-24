@@ -140,7 +140,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  Reflect.deleteProperty(process.env, "PERMISSION_CHECK_TIMEOUT_MS");
   // Each case opens conversations of its own, and a user may run only so
   // many sandboxes at once.
   for (const id of convIds) await destroyConversationSandboxes(id).catch(() => undefined);
@@ -153,6 +152,8 @@ afterAll(async () => {
   Reflect.deleteProperty(process.env, "SANDBOX_MODE");
   Reflect.deleteProperty(process.env, "SANDBOX_HOST_ROOT");
   __resetMockScenariosForTest();
+  // Each check left a conversation of its own.
+  convIds.push(...(await checksOf(convIds)).map((c) => c.id));
   for (const id of convIds) {
     await db.delete(messages).where(eq(messages.conversationId, id));
     await db.delete(usageRecords).where(eq(usageRecords.conversationId, id));
@@ -188,6 +189,11 @@ async function waitFor<T>(label: string, fn: () => T | null | Promise<T | null>,
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
     await new Promise((r) => setTimeout(r, 25));
   }
+}
+
+/** The conversations these threads' permission checks were kept in. */
+async function checksOf(threads: string[]) {
+  return threads.length === 0 ? [] : db.query.conversations.findMany({ where: inArray(conversations.parentConversationId, threads) });
 }
 
 interface Turn {
@@ -308,8 +314,9 @@ describe("the permission check (auto mode outside isolation)", () => {
       permission: { by: "classifier", reason: "The mock allows it.", effect: "The mock predicts a harmless change.", risk: "low" },
     });
 
+    const [check] = await checksOf([convId]);
     const usage = await db.query.usageRecords.findMany({
-      where: and(eq(usageRecords.conversationId, convId), eq(usageRecords.purpose, "permission_check")),
+      where: and(eq(usageRecords.conversationId, check.id), eq(usageRecords.purpose, "permission_check")),
     });
     expect(usage).toHaveLength(1);
     expect(usage[0].messageId).toBeNull();
@@ -530,9 +537,8 @@ describe("the permission check (auto mode outside isolation)", () => {
     }
   }, 30_000);
 
-  it("counts the wait for a busy model within the time limit, and only the check itself as the run's work", async () => {
+  it("counts a check on another model as the run's work, and not its wait for a turn there", async () => {
     process.env.INFERENCE_MAX_CONCURRENT_RUNS = "1";
-    process.env.PERMISSION_CHECK_TIMEOUT_MS = "2000";
     resetSlotProbe();
     try {
       await db
@@ -547,20 +553,16 @@ describe("the permission check (auto mode outside isolation)", () => {
       const slotOfRun = () => (schedulerState().running === 1 ? true : null);
       await waitFor("the run to have the slot", slotOfRun);
       // Next in line: it gets the slot the moment the run lends it, ahead of
-      // the check, and keeps it for part of the check's time.
+      // the check, which waits.
       const other = await acquireRunSlot({ signal: new AbortController().signal, onQueued: () => undefined });
-      setTimeout(() => other?.release(), 1_200);
-      const answer = await waitFor("the question", () => getRun(streamId)?.approvals.entries().next().value ?? null);
-      answer[1](false, { userId: ownerId, always: false });
+      const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+      await pause(1_200);
+      expect(checkRequests()).toEqual([]);
+      other?.release();
+      await waitFor("the check to be sent", () => (checkRequests().length === 1 ? true : null));
+      await pause(800);
+      getRun(streamId)?.checks?.values().next().value?.answer?.(false, { userId: ownerId });
       await waitFor("the run to end", () => (getRunByConversation(convId) ? null : true));
-
-      const log = await getStreamBroker().readFrom(streamId, 0);
-      const at = (kind: string) => log.find((r) => r.event.kind === kind)?.ts ?? 0;
-      const took = at("check.end") - at("check.start");
-      expect(took).toBeGreaterThanOrEqual(1_900);
-      // A fresh limit of its own after the wait would be past three seconds.
-      expect(took).toBeLessThan(2_800);
-      expect(log.find((r) => r.event.kind === "check.end")?.event).toMatchObject({ outcome: "timeout" });
 
       const [review] = await db.query.runReviews.findMany({ where: eq(runReviews.conversationId, convId), orderBy: (r, { asc }) => [asc(r.startedAt)] });
       // The 0.8 s its model spent on it, without the 1.2 s in the queue.
@@ -669,10 +671,9 @@ describe("the permission check (auto mode outside isolation)", () => {
     expect(t.request).toMatchObject({ check: { by: "classifier", outcome: "unparseable", reason: "Its reply had no clear verdict." } });
   }, 30_000);
 
-  it("asks when the check takes too long", async () => {
-    process.env.PERMISSION_CHECK_TIMEOUT_MS = "300";
-    const t = await turn(await newConversation(), "auto", bash("touch classifier-slow.txt"));
-    expect(t.request).toMatchObject({ check: { by: "classifier", outcome: "timeout", reason: "It gave no answer within 0.3 s." } });
+  it("asks when the check's model fails, saying so", async () => {
+    const t = await turn(await newConversation(), "auto", bash("touch classifier-fail.txt"));
+    expect(t.request).toMatchObject({ check: { by: "classifier", outcome: "error", reason: "The mock could not answer the check." } });
   }, 30_000);
 
   it("checks a file write outside the workspace, and leaves one inside alone", async () => {
@@ -759,14 +760,18 @@ describe("what a run says while it checks, and once a person answers", () => {
 
   it("brackets a check the call passes, before the call runs", async () => {
     const t = await turn(await newConversation(), "auto", bash("touch said-checking.txt"), null);
-    expect(about(t)).toEqual(["tool.call", "check.start", "check.end:allow", "tool.result"]);
-    expect(t.events.find((e) => e.kind === "check.start")).toMatchObject({ tool: "bash" });
+    expect(about(t)).toEqual(["tool.call", "check.start", "subagent.started", "check.start", "check.end:allow", "tool.result"]);
+    // At once with what an answer needs, then with where to watch it.
+    const [first, second] = t.events.filter((e) => e.kind === "check.start");
+    expect(first).toMatchObject({ tool: "bash", args: { command: "touch said-checking.txt" }, mode: "auto", granter_user_id: ownerId });
+    expect(first).not.toHaveProperty("conversation_id");
+    expect(second).toMatchObject({ ...first, conversation_id: expect.any(String) as unknown, model: MODEL, effort: "Off" });
   }, 30_000);
 
   it("says it is checking before it reads what the check is sent", async () => {
     sandboxOpens.watch = true;
     const t = await turn(await newConversation(), "auto", bash("bash ./said-before-reads.sh"), null);
-    expect(about(t)).toEqual(["tool.call", "check.start", "check.end:allow", "tool.result"]);
+    expect(about(t)).toEqual(["tool.call", "check.start", "subagent.started", "check.start", "check.end:allow", "tool.result"]);
     // Every time the workspace was opened once the call was made (the check
     // reading the script, then the call itself), the check had been said.
     const afterCall = sandboxOpens.seen.filter((kinds) => kinds.includes("tool.call"));
@@ -789,13 +794,15 @@ describe("what a run says while it checks, and once a person answers", () => {
 
   it("says a check sent the call back to the agent", async () => {
     const t = await turn(await newConversation(), "auto", bash("touch classifier-doubt-said.txt"), null);
-    expect(about(t)).toEqual(["tool.call", "check.start", "check.end:refused", "tool.result"]);
+    expect(about(t)).toEqual(["tool.call", "check.start", "subagent.started", "check.start", "check.end:refused", "tool.result"]);
   }, 30_000);
 
   it("ends the check before the person is asked, and says when they allow it", async () => {
     const t = await turn(await newConversation(), "auto", bash("touch classifier-ask-said.txt"), { approve: true });
     expect(about(t)).toEqual([
       "tool.call",
+      "check.start",
+      "subagent.started",
       "check.start",
       "check.end:ask",
       "approval.request",
@@ -805,9 +812,8 @@ describe("what a run says while it checks, and once a person answers", () => {
   }, 30_000);
 
   it("ends a check that failed with how it failed", async () => {
-    process.env.PERMISSION_CHECK_TIMEOUT_MS = "300";
-    const slow = await turn(await newConversation(), "auto", bash("touch classifier-slow-said.txt"));
-    expect(about(slow)).toContain("check.end:timeout");
+    const failed = await turn(await newConversation(), "auto", bash("touch classifier-fail-said.txt"));
+    expect(about(failed)).toContain("check.end:error");
     const garbage = await turn(await newConversation(), "auto", bash("touch classifier-garbage-said.txt"));
     expect(about(garbage)).toContain("check.end:unparseable");
   }, 30_000);

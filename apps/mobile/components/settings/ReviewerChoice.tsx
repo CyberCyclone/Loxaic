@@ -4,7 +4,7 @@ import { HStack } from '@/components/ui/hstack';
 import { Pressable } from '@/components/ui/pressable';
 import { Text } from '@/components/ui/text';
 import { VStack } from '@/components/ui/vstack';
-import { defaultModelLabel, effortView, reviewerModelName } from '@/lib/reviewerChoice';
+import { defaultModelLabel, effortView, reviewerModelName, type DefaultSource } from '@/lib/reviewerChoice';
 import { TRUNCATE_TEXT } from '@/lib/truncate';
 import { PresetChips } from './PresetChips';
 
@@ -19,6 +19,7 @@ export function ReviewerChoice({
   models,
   serverModel,
   serverEffort,
+  source,
   onUseDefault,
   onPickModel,
   onEffort,
@@ -32,6 +33,8 @@ export function ReviewerChoice({
   /** What null falls back to, when the server set something. */
   serverModel?: string | null;
   serverEffort?: ThinkingLevel | null;
+  /** Whose setting that fallback is; the server's unless said. */
+  source?: DefaultSource;
   onUseDefault: () => void;
   onPickModel: () => void;
   onEffort: (effort: ThinkingLevel | null) => void;
@@ -43,7 +46,7 @@ export function ReviewerChoice({
   const view =
     effort === undefined
       ? null
-      : effortView({ effort, thinking: listed?.thinking, serverEffort: model === null ? serverEffort : null });
+      : effortView({ effort, thinking: listed?.thinking, serverEffort: model === null ? serverEffort : null, source });
   const chip = (selected: boolean) =>
     `min-w-0 max-w-full rounded-full px-3 py-1.5 ${selected ? 'bg-primary/15' : 'bg-muted'} ${disabled ? 'opacity-40' : ''}`;
   const text = (selected: boolean) => (selected ? 'text-primary' : 'text-muted-foreground');
@@ -56,7 +59,7 @@ export function ReviewerChoice({
         <HStack space="xs" className="flex-wrap items-center">
           <Pressable testID={`${testIDPrefix}.runModel`} disabled={disabled} onPress={onUseDefault} className={chip(model === null)}>
             <Text testID={`${testIDPrefix}.defaultModel`} size="sm" className={text(model === null)} numberOfLines={1} style={TRUNCATE_TEXT}>
-              {defaultModelLabel(serverModel, models)}
+              {defaultModelLabel(serverModel, models, source)}
             </Text>
           </Pressable>
           <Pressable testID={`${testIDPrefix}.pick`} disabled={disabled} onPress={onPickModel} className={chip(model !== null)}>

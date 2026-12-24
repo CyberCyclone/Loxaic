@@ -300,7 +300,9 @@ export class StreamBroker {
           if (pendingApproval?.call_id === event.call_id) pendingApproval = undefined;
           break;
         case "check.start":
-          checking = { call_id: event.call_id, tool: event.tool };
+          checking = (({ kind: _kind, ...call }) => call)(event);
+          // Checked again: the question the last check left is withdrawn.
+          if (pendingApproval?.call_id === event.call_id) pendingApproval = undefined;
           break;
         case "check.end":
           if (checking?.call_id === event.call_id) checking = undefined;

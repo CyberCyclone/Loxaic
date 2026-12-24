@@ -5,6 +5,7 @@ import {
   denyTool,
   getMessages,
   getSubAgents,
+  retryCheck,
   stopStream,
   subscribeStreams,
   type ServerMessage,
@@ -288,7 +289,8 @@ export function useSubAgentState(opts: {
    */
   const answer = useCallback((childId: string, approved: boolean, always = false): boolean => {
     const view = findSubAgent(byParentRef.current, childId);
-    const approval = view?.approval;
+    // The call it asks about, or one still being checked: both take an answer.
+    const approval = view?.approval ?? view?.checkingCall;
     const ws = wsRef.current;
     if (!approval) return false;
     const sent =
@@ -303,6 +305,22 @@ export function useSubAgentState(opts: {
     }
     const now = Date.now();
     setByParent((prev) => withChildAnswering(prev, childId, approval.callId, now));
+    return true;
+  }, [setByParent, wsRef]);
+
+  /** Asks for a child's call to be checked again: the check under way is
+   * dropped, or the question it left withdrawn. Confirmed as an answer is. */
+  const recheck = useCallback((childId: string): boolean => {
+    const view = findSubAgent(byParentRef.current, childId);
+    const wait = view?.approval ?? view?.checkingCall;
+    const ws = wsRef.current;
+    if (!wait) return false;
+    if (isOffline() || !ws || !retryCheck(ws, wait.streamId, wait.callId)) {
+      showToastRef.current(NOT_SENT_RECONNECTING, 4000);
+      return false;
+    }
+    const now = Date.now();
+    setByParent((prev) => withChildAnswering(prev, childId, wait.callId, now));
     return true;
   }, [setByParent, wsRef]);
 
@@ -362,10 +380,11 @@ export function useSubAgentState(opts: {
       close,
       stop,
       answer,
+      recheck,
       onStale,
       forgetSpawnedBy,
     }),
-    [answer, onStale, byParent, forgetSpawnedBy, close, isChild, listFailed, loadFor, onChildEnd, onChildEvent, onChildSync, onParentEvent, onParentSync, open, openId, resubscribe, stop, stopping, transcripts],
+    [answer, recheck, onStale, byParent, forgetSpawnedBy, close, isChild, listFailed, loadFor, onChildEnd, onChildEvent, onChildSync, onParentEvent, onParentSync, open, openId, resubscribe, stop, stopping, transcripts],
   );
 }
 

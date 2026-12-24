@@ -417,6 +417,21 @@ export async function waitForVisible(id: string, timeout = 20_000): Promise<void
   await byTestId(id).waitForDisplayed({ timeout });
 }
 
+/**
+ * Closes a sheet by its close button and waits until it has gone. Pressed
+ * again while it is still there: Android drops a tap made while a sheet slides
+ * in, and one made while it slides out lands on the sheet, not on what is
+ * already drawn under it.
+ */
+export async function closeSheet(closeId: string): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    // Tolerant: a sheet on its way out can go between the look and the tap.
+    if (await isVisible(closeId).catch(() => false)) await byTestId(closeId).click().catch(() => undefined);
+    if (await waitForAbsent(closeId, 5_000).then(() => true, () => false)) return;
+  }
+  await waitForAbsent(closeId);
+}
+
 export async function waitForGone(id: string, timeout = 60_000): Promise<void> {
   await byTestId(id).waitForDisplayed({ timeout, reverse: true });
 }

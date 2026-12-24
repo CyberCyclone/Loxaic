@@ -1,5 +1,5 @@
 import type { PermissionMode, ReviewMode, StreamEventKind, StreamSnapshot } from '@loxaic/api-client';
-import { toPendingApproval, type PendingApproval } from './pendingWaits';
+import { toCheckingCall, toPendingApproval, type CheckingCall, type PendingApproval } from './pendingWaits';
 
 /**
  * `queued` means the run exists and is waiting for an inference slot —
@@ -52,13 +52,6 @@ export interface AgentRunLevel {
   checking: CheckingCall | null;
 }
 
-/** A call under auto mode's permission check, and the run that made it. */
-export interface CheckingCall {
-  callId: string;
-  tool: string;
-  streamId: string;
-}
-
 /** The check a snapshot says is under way — only an active run's. */
 export function checkingFromSnapshot(
   snapshot: StreamSnapshot,
@@ -66,12 +59,19 @@ export function checkingFromSnapshot(
   streamId: string,
 ): CheckingCall | null {
   if (status !== 'active' || !snapshot.checking) return null;
-  return { callId: snapshot.checking.call_id, tool: snapshot.checking.tool, streamId };
+  return toCheckingCall(snapshot.checking, streamId);
 }
 
 /** One live event's effect on the check under way. Returns `prev` when unchanged. */
 export function checkingAfterEvent(prev: CheckingCall | null, event: StreamEventKind, streamId: string): CheckingCall | null {
-  if (event.kind === 'check.start') return { callId: event.call_id, tool: event.tool, streamId };
+  if (event.kind === 'check.start') {
+    const next = toCheckingCall(event, streamId);
+    // Said again for the same check once it can be opened: an answer already
+    // on its way is still on its way.
+    return prev?.callId === next.callId && prev.streamId === streamId && prev.answeringAt !== undefined
+      ? { ...next, answeringAt: prev.answeringAt }
+      : next;
+  }
   if ((event.kind === 'check.end' || event.kind === 'tool.result') && prev?.callId === event.call_id) return null;
   return prev;
 }
@@ -96,9 +96,10 @@ export type RunLevels = Partial<Record<string, AgentRunLevel>>;
 export function answeringKeyOf(levels: RunLevels): string {
   const out: string[] = [];
   for (const [convId, level] of Object.entries(levels)) {
-    const pending = level?.pendingApproval;
-    if (pending?.answeringAt === undefined) continue;
-    out.push(`${convId}:${pending.streamId ?? ''}:${pending.callId}:${String(pending.answeringAt)}`);
+    for (const wait of [level?.pendingApproval, level?.checking]) {
+      if (wait?.answeringAt === undefined) continue;
+      out.push(`${convId}:${wait.streamId ?? ''}:${wait.callId}:${String(wait.answeringAt)}`);
+    }
   }
   return out.sort().join('|');
 }
@@ -117,6 +118,20 @@ export function withRunLevel(
   const prev = runLevelOf(levels, convId);
   const next = update(prev);
   return next === prev ? levels : { ...levels, [convId]: next };
+}
+
+/**
+ * `prev` with everything a person could answer passed through `update`: the
+ * approval, and the call under the permission check. `prev` itself when
+ * neither changes.
+ */
+export function withRunWaits(
+  prev: AgentRunLevel,
+  update: <T extends PendingApproval | CheckingCall>(wait: T) => T | null,
+): AgentRunLevel {
+  const pendingApproval = prev.pendingApproval && update(prev.pendingApproval);
+  const checking = prev.checking && update(prev.checking);
+  return pendingApproval === prev.pendingApproval && checking === prev.checking ? prev : { ...prev, pendingApproval, checking };
 }
 
 /** `levels` without one conversation (deleted, say). */
@@ -202,6 +217,11 @@ export function runLevelAfterEvent(
       return { ...next, runState: 'running', iteration: { n: event.n } };
     case 'approval.request':
       return { ...next, runState: 'awaiting_approval', pendingApproval: toPendingApproval(event, now, undefined, streamId) };
+    case 'check.start':
+      // Checked again: someone asked for a retry, so the question is
+      // withdrawn until the new check has its say.
+      if (next.pendingApproval?.callId !== event.call_id) return next;
+      return { ...next, runState: 'running', pendingApproval: null };
     case 'approval.resolved':
       // Answered, here or on another device: the buttons go now, though the
       // command it allowed may take minutes to give its result.

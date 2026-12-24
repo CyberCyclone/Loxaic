@@ -108,12 +108,46 @@ export interface PermissionCheckJudgement {
 }
 
 /** How a permission check ended, as `check.end` reports it. */
-export type CheckEndOutcome = "allow" | "refused" | "ask" | "timeout" | "unparseable" | "error" | "stopped";
+export type CheckEndOutcome =
+  | "allow"
+  | "refused"
+  | "ask"
+  | "timeout"
+  | "unparseable"
+  | "error"
+  | "stopped"
+  /** A person allowed or denied the call while it was being checked. */
+  | "answered"
+  /** A person stopped the check, or asked for the call to be checked again. */
+  | "cancelled";
+
+/**
+ * A call auto mode's permission check is judging. A person may answer it while
+ * the check works (`agent.approve`, `agent.deny`), have it checked again
+ * (`check.retry`) or stop the check, so it carries what an approval would.
+ * Everything but the call and its tool is absent from an older server, which
+ * takes no answer until the check has ended.
+ */
+export interface PermissionChecking {
+  call_id: string;
+  tool: string;
+  args?: Record<string, unknown>;
+  /** As `ApprovalContext`. */
+  mode?: PermissionMode;
+  granter_user_id?: string;
+  /** The check's own conversation (`SubAgentInfo.role: "check"`), and what it
+   * runs on. Absent until it can be opened. */
+  conversation_id?: string;
+  model?: string;
+  effort?: string;
+}
 
 /** What the auto-mode permission check made of a command it sent to a person. */
 export interface PermissionCheckNote extends PermissionCheckJudgement {
   by: "classifier";
-  outcome: "ask" | "timeout" | "unparseable" | "error";
+  /** `cancelled`: a person stopped the check. `timeout` only on calls checked
+   * before checks lost their time limit. */
+  outcome: "ask" | "timeout" | "unparseable" | "error" | "cancelled";
   /** The scripts the action runs, as the check was shown them. */
   scripts?: PermissionCheckScript[];
   /** How many of the agent's calls in a row the check had already sent back
@@ -151,8 +185,9 @@ export interface ToolPermission extends PermissionCheckJudgement {
   /** For `asked`: what the person did. `unanswered`: a routine's approval
    * window ran out. */
   answer?: "allowed" | "denied" | "unanswered";
-  /** For `asked`: why the check sent it to the person. */
-  outcome?: PermissionCheckNote["outcome"];
+  /** For `asked`: why the check sent it to the person; `answered` when they
+   * answered before it had decided. */
+  outcome?: PermissionCheckNote["outcome"] | "answered";
 }
 
 export interface Todo { id?: string; text: string; status: "pending" | "in_progress" | "completed" }
@@ -810,15 +845,20 @@ export type StreamEventKind =
   | { kind: "approval.resolved"; call_id: string; answer: "allowed" | "denied" }
   /**
    * Auto mode's permission check started judging this call
-   * (permissions/check.ts). It can take a minute, and nothing else is said
-   * while it runs. Always followed by `check.end` for the same call.
+   * (permissions/check.ts). It has no time limit. Said twice for one check:
+   * at once, then again with its conversation and model when it can be opened.
+   * Withdraws an approval pending for the same call: someone asked for it to
+   * be checked again. Always followed by one `check.end` for the same call.
    */
-  | { kind: "check.start"; call_id: string; tool: string }
+  | ({ kind: "check.start" } & PermissionChecking)
   /**
    * The check ended. `outcome` is what happened next: `allow` (the call runs),
    * `refused` (sent back to the model), `ask` (a person is asked, an
-   * `approval.request` follows), or the check failing (`timeout`,
-   * `unparseable`, `error`, which also ask), or `stopped`.
+   * `approval.request` follows), the check failing (`unparseable`, `error`,
+   * which also ask), `answered` (a person decided the call meanwhile),
+   * `cancelled` (a person stopped the check, and is asked, or a new check
+   * follows), `timeout` (a routine's wait ran out, and the call does not run)
+   * or `stopped` (the run was).
    */
   | { kind: "check.end"; call_id: string; outcome: CheckEndOutcome }
   /**
@@ -1077,7 +1117,7 @@ export interface StreamSnapshot {
   /** The call auto mode's permission check is judging right now, between its
    * `check.start` and `check.end`. Absent from a finished run's snapshot, and
    * from an older server. */
-  checking?: { call_id: string; tool: string };
+  checking?: PermissionChecking;
   /** A `device.request` still waiting for the sender's device. Absent from a
    * finished run's snapshot, and from an older server. */
   pending_device_request?: { call_id: string; request: "location"; ask: boolean; user_id: string; reason?: string } &
@@ -1488,6 +1528,11 @@ export type ClientMessage =
    * sender, or for a request no longer waiting, it does nothing. */
   | ({ type: "device.answer"; stream_id: string; call_id: string } & DeviceAnswer)
   | { type: "agent.deny"; call_id: string; stream_id?: string }
+  /** Judge a call again: the permission check under way is dropped, or the
+   * question left by one that gave no verdict is withdrawn, and a new check
+   * starts on whatever model is chosen now. From anyone who may answer the
+   * call; answered with `approval.stale` when neither is waiting. */
+  | { type: "check.retry"; stream_id: string; call_id: string }
   /**
    * This device is (or stopped) looking at a conversation.
    *
