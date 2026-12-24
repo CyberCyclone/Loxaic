@@ -1,5 +1,6 @@
+import { v4 as uuid } from "uuid";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_PROVIDER_ID, type ReviewAction, type ReviewVerdict, type RunReview } from "@loxaic/types";
+import { DEFAULT_PROVIDER_ID, deviceIdOfProvider, type ReviewAction, type ReviewVerdict, type RunReview } from "@loxaic/types";
 import type { CompletionResult } from "../../../inference/provider.ts";
 import { __resetSchedulerForTest, resetSlotProbe, schedulerState, tryAcquireReviewLane, tryAcquireRunSlot } from "../../../inference/scheduler.ts";
 import { reportBackendSlots } from "../../../inference/__tests__/fake-backend-slots.ts";
@@ -45,6 +46,7 @@ async function make(over: {
   limitMs?: number | null;
   task?: string;
   onStart?: () => void;
+  ownProviderId?: string;
   /** The model chosen for reviews, as the engine would look it up. */
   pick?: () => Promise<ReviewModel | null>;
   /** What writing a review's record does; the default returns at once. */
@@ -73,7 +75,7 @@ async function make(over: {
     unattended: over.unattended ?? false,
     limitMs: over.limitMs ?? null,
     task: over.task ?? "review-stuck: go round again",
-    own: { model: MODEL, providerId: DEFAULT_PROVIDER_ID, thinking: {} },
+    own: { model: MODEL, providerId: over.ownProviderId ?? DEFAULT_PROVIDER_ID, thinking: {} },
     ...(over.pick ? { pick: over.pick } : {}),
     runSignal: new AbortController().signal,
     workedMs: () => (state.realTime === null ? state.worked : Date.now() - state.realTime),
@@ -600,6 +602,25 @@ describe("ProgressReviewer", () => {
       while (await tryAcquireReviewLane(elsewhere.providerId, OTHER)) continue;
       m.step();
       expect(await m.reviewer.atStepEnd()).toMatchObject({ verdict: "stuck" });
+      expect(m.records[0]).toMatchObject({ mode: "paused", model: MODEL });
+    });
+
+    it("pauses the run and uses its slot when both are on one backend with none to spare", async () => {
+      const m = await track(make({ slots: 1, pick: () => Promise.resolve({ ...elsewhere, providerId: DEFAULT_PROVIDER_ID }) }));
+      m.step();
+      expect(await m.reviewer.atStepEnd()).toMatchObject({ verdict: "stuck" });
+      expect(m.records[0]).toMatchObject({ mode: "paused", model: OTHER });
+      expect(schedulerState().running).toBe(1);
+    });
+
+    it("never puts a second model on a device the run is using", async () => {
+      const device = `device:${uuid()}`;
+      expect(deviceIdOfProvider(device)).not.toBeNull();
+      const m = await track(make({ slots: 1, ownProviderId: device, pick: () => Promise.resolve({ ...elsewhere, providerId: device }) }));
+      // The run's own slot there.
+      expect(await tryAcquireRunSlot(device, MODEL)).not.toBeNull();
+      m.step();
+      await m.reviewer.atStepEnd();
       expect(m.records[0]).toMatchObject({ mode: "paused", model: MODEL });
     });
 

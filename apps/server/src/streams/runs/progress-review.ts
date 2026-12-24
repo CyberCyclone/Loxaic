@@ -32,6 +32,7 @@ import {
   MIN_PROGRESS_CHECK_MS,
   MIN_PROGRESS_CHECK_STEPS,
   PLAN_ACCEPTED_MESSAGE,
+  deviceIdOfProvider,
   isNudgeText,
   type ReviewAction,
   type ReviewMode,
@@ -987,17 +988,26 @@ export class ProgressReviewer {
 
   /**
    * Which model the next review goes to, and a slot for it beside the run if
-   * there is one. The chosen model when it has a slot spare, else the run's
-   * own: a review is never skipped or queued for the sake of who gives it. A
-   * choice that is the run's own model at another effort has no queue of its
-   * own to be short of, so it stands whether or not a slot is spare.
+   * there is one. The chosen model when it has a slot spare, or when the run
+   * is between two steps (`canPause`) and its own slot will do; else the
+   * run's own: a review is never skipped or queued for the sake of who gives
+   * it.
+   *
+   * The run's slot serves another model only on one backend with one limit
+   * for all its models, where the run holding it is what leaves none spare. A
+   * device serves one model at a time (inference/scheduler.ts), and another
+   * backend's queue is not this run's to use.
+   *
+   * A choice that is the run's own model at another effort stands whether or
+   * not a slot is spare: it is the same queue either way.
    */
-  private async reviewerFor(): Promise<{ to: ReviewModel; spare: { release(): void } | null }> {
+  private async reviewerFor(canPause: boolean): Promise<{ to: ReviewModel; spare: { release(): void } | null }> {
     const { own } = this.opts;
     const pick = (await this.opts.pick?.().catch(() => null)) ?? null;
     if (pick && pick.model !== own.model && pick.model !== this.failedPick) {
       const spare = await slotBesideRun(pick.providerId, pick.model);
-      if (spare) return { to: pick, spare };
+      const lent = canPause && pick.providerId === own.providerId && deviceIdOfProvider(own.providerId) === null;
+      if (spare || lent) return { to: pick, spare };
     }
     const to = pick?.model === own.model ? pick : own;
     return { to, spare: await slotBesideRun(own.providerId, own.model) };
@@ -1051,7 +1061,7 @@ export class ProgressReviewer {
     });
     if (!trigger) return null;
     const messages = this.messagesFor(workedMs, null);
-    const { to, spare } = await this.reviewerFor();
+    const { to, spare } = await this.reviewerFor(true);
     // Through calls: the checks above narrowed the fields, and the await is
     // exactly when the run can end or a look mid-reply can start a review.
     if (this.isDisposed() || this.reviewing()) {
@@ -1150,7 +1160,7 @@ export class ProgressReviewer {
       return;
     }
     const messages = this.messagesFor(workedMs, now);
-    const { to, spare } = await this.reviewerFor();
+    const { to, spare } = await this.reviewerFor(false);
     if (!spare) {
       this.retryAt = Date.now() + RECHECK_MS;
       return;

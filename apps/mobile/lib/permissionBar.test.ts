@@ -250,7 +250,8 @@ describe("what the check says to the person", () => {
 describe('checkedBy', () => {
   it('names the model, without its internal prefix, and the effort it was asked for', () => {
     expect(checkedBy({ model: 'casey-pc::qwen4', effort: 'Low' })).toBe('Checked by qwen4 · Low effort');
-    expect(checkedBy({ model: 'qwen4', effort: 'None' })).toBe('Checked by qwen4 · thinking off');
+    expect(checkedBy({ model: 'qwen4', effort: 'Off' })).toBe('Checked by qwen4 · thinking off');
+    expect(checkedBy({ model: 'qwen4', effort: 'On' })).toBe('Checked by qwen4 · thinking on');
     // A model that takes no level: no effort is claimed for it.
     expect(checkedBy({ model: 'qwen4' })).toBe('Checked by qwen4');
   });
@@ -262,7 +263,7 @@ describe('checkedBy', () => {
   });
 
   it('is on the approval a check sent', () => {
-    const check = { by: 'classifier' as const, outcome: 'ask' as const, model: 'qwen4', effort: 'Low' as const };
+    const check = { by: 'classifier' as const, outcome: 'ask' as const, model: 'qwen4', effort: 'Low' };
     expect(permissionBarView({ tool: 'bash', check }, 'u').checkedBy).toBe('Checked by qwen4 · Low effort');
     expect(permissionBarView({ tool: 'bash' }, 'u').checkedBy).toBeNull();
   });

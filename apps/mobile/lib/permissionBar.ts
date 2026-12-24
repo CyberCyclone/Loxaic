@@ -1,7 +1,7 @@
 import type { PermissionCheckNote, PermissionCheckScript, PermissionMode, ToolPermission } from '@loxaic/api-client';
 
 type CheckRisk = NonNullable<PermissionCheckNote['risk']>;
-import { displayModelRef, type ThinkingLevel } from '@loxaic/types';
+import { displayModelRef } from '@loxaic/types';
 import { MODE_LABELS } from './modeSelector';
 
 /** MCP tools arrive namespaced as `server__tool`; builtins never contain `__`. */
@@ -350,9 +350,10 @@ export function permissionBadge(permission: ToolPermission | undefined): string 
  * Qwen4 35B · Low effort". Null when no model was asked, or the server did
  * not say.
  */
-export function checkedBy(check: { model?: string; effort?: ThinkingLevel } | undefined): string | null {
+export function checkedBy(check: { model?: string; effort?: string } | undefined): string | null {
   if (!check?.model) return null;
-  const effort = check.effort === undefined ? '' : check.effort === 'None' ? ' · thinking off' : ` · ${check.effort} effort`;
+  const word = check.effort?.toLowerCase();
+  const effort = !word ? '' : word === 'off' || word === 'on' ? ` · thinking ${word}` : ` · ${check.effort ?? ''} effort`;
   return `Checked by ${displayModelRef(check.model)}${effort}`;
 }
 

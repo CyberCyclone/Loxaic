@@ -466,7 +466,7 @@ describe("the permission check (auto mode outside isolation)", () => {
 
   it("asks the run's model to think as little as it can, however hard the run thinks", async () => {
     const t = await turn(await newConversation(), "auto", bash("touch least.txt"), null, "High");
-    expect(t.results.at(-1)).toMatchObject({ ok: true, permission: { by: "classifier", model: MODEL, effort: "None" } });
+    expect(t.results.at(-1)).toMatchObject({ ok: true, permission: { by: "classifier", model: MODEL, effort: "Off" } });
     const [check] = checkRequests();
     expect(check.model).toBe(MODEL);
     expect(check.options.thinking).toEqual({ reasoning_effort: "none", chat_template_kwargs: { enable_thinking: false } });
@@ -477,7 +477,7 @@ describe("the permission check (auto mode outside isolation)", () => {
   it("sends the check to the admin's model, with its own thinking fields and room to answer", async () => {
     checkModel.ref = OTHER_MODEL;
     const t = await turn(await newConversation(), "auto", bash("touch judged-elsewhere.txt"), null, "High");
-    expect(t.results.at(-1)).toMatchObject({ ok: true, permission: { by: "classifier", model: OTHER_MODEL, effort: "None" } });
+    expect(t.results.at(-1)).toMatchObject({ ok: true, permission: { by: "classifier", model: OTHER_MODEL, effort: "Off" } });
     const checks = checkRequests();
     expect(checks).toHaveLength(1);
     expect(checks[0].model).toBe(OTHER_MODEL);
@@ -493,8 +493,8 @@ describe("the permission check (auto mode outside isolation)", () => {
     checkModel.effort = "High";
     await db.insert(userPrefs).values({ userId: ownerId, permissionCheckModel: OTHER_MODEL, permissionCheckEffort: "Medium" });
     const t = await turn(await newConversation(), "auto", bash("touch classifier-ask-chosen.txt"));
-    expect(t.request).toMatchObject({ check: { outcome: "ask", model: OTHER_MODEL, effort: "Medium" } });
-    expect(t.results.at(-1)).toMatchObject({ permission: { by: "asked", model: OTHER_MODEL, effort: "Medium" } });
+    expect(t.request).toMatchObject({ check: { outcome: "ask", model: OTHER_MODEL, effort: "On" } });
+    expect(t.results.at(-1)).toMatchObject({ permission: { by: "asked", model: OTHER_MODEL, effort: "On" } });
     const [check] = checkRequests();
     expect(check.model).toBe(OTHER_MODEL);
     expect(check.options.thinking).toEqual({ chat_template_kwargs: { enable_thinking: true } });

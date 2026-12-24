@@ -113,7 +113,7 @@ describe('choosing the model and effort of a review', () => {
   it('makes the next check on that model at that effort, and says so on the card', async function () {
     this.timeout(3 * 60_000);
     const result = await checkedRun('make a checked note');
-    await waitForFreshText(`chat.toolCall.checkedBy.${result.call_id}`, `Checked by ${OTHER_MODEL} · Medium effort`);
+    await waitForFreshText(`chat.toolCall.checkedBy.${result.call_id}`, `Checked by ${OTHER_MODEL} · thinking on`);
     await shot('reviewer-choice-card');
   });
 
@@ -124,7 +124,7 @@ describe('choosing the model and effort of a review', () => {
     await tap('agent.mode.auto');
     const conversationId = await sendInNewRun(creds, 'make a classifier-ask note');
     await waitForVisible('agent.permission.bar');
-    await waitForTextIn('agent.permission.checkedBy', `Checked by ${OTHER_MODEL} · Medium effort`);
+    await waitForTextIn('agent.permission.checkedBy', `Checked by ${OTHER_MODEL} · thinking on`);
     await shot('reviewer-choice-asked');
     await tap('agent.permission.deny');
     await waitForRunDone(creds, conversationId);

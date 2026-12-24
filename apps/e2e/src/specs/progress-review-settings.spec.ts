@@ -145,9 +145,9 @@ describe('the progress review settings', () => {
 
     const p = platform();
     if (p === 'web' || p === 'electron') {
-      // A reload comes back on this screen, which has no composer.
+      // Settings is a panel over the thread, so a reload closes it.
       await browser.refresh();
-      await waitForVisible('checkins.progressReview', 30_000);
+      await openScreen();
       await scrollTo('settings.reviewPrompt.input');
       if ((await fieldValue('settings.reviewPrompt.input')) !== CUSTOM) throw new Error('the saved instructions did not come back');
     }

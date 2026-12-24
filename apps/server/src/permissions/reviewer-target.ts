@@ -6,7 +6,7 @@
  */
 import { db, eq } from "@loxaic/db";
 import { userPrefs } from "@loxaic/db/schema";
-import { effectiveThinkingLevel, type ThinkingLevel } from "@loxaic/types";
+import { effectiveThinkingLevel, type ModelThinking, type ThinkingLevel } from "@loxaic/types";
 import { modelRunInfo } from "../inference/models.ts";
 import { resolveModelRef } from "../inference/providers.ts";
 import { thinkingFields } from "../inference/thinking.ts";
@@ -16,9 +16,15 @@ export interface ReviewerTarget {
   model: string;
   providerId: string;
   thinking: Record<string, unknown>;
-  /** The level really asked for, clamped to the model; null when it takes
-   * none, so nothing claims an effort that was never sent. */
-  effort: ThinkingLevel | null;
+  /** The level really asked for, clamped to the model, in the model's own
+   * word as Settings offers it ("On", "xhigh"); null when it takes none, so
+   * nothing claims an effort that was never sent. */
+  effort: string | null;
+}
+
+/** As `thinkingOptions` in the app words it (apps/mobile/lib/thinking.ts). */
+function effortWord(capability: ModelThinking, level: ThinkingLevel): string {
+  return capability.labels?.[level] ?? (level === "None" ? "Off" : capability.toggle ? "On" : level);
 }
 
 /** What this person picked for each review. A read that fails is no pick:
@@ -47,6 +53,6 @@ export async function reviewerTarget(choice: ReviewerChoice, userId: string): Pr
     model: choice.model,
     providerId: provider.id,
     thinking: thinkingFields(capability, choice.effort),
-    effort: capability && capability.levels.length > 0 ? effectiveThinkingLevel(capability, choice.effort) : null,
+    effort: capability && capability.levels.length > 0 ? effortWord(capability, effectiveThinkingLevel(capability, choice.effort)) : null,
   };
 }
