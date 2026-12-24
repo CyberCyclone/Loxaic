@@ -645,6 +645,49 @@
     "finalText": "[Mock] Made the slow note."
   },
   {
+    "match": "make a classifier-fail note",
+    "steps": [
+      {
+        "tool": "bash",
+        "args": {
+          "command": "touch classifier-fail-note.txt"
+        }
+      }
+    ],
+    "finalText": "[Mock] Made the unchecked note."
+  },
+  {
+    "match": "make two classifier-main-slow notes",
+    "steps": [
+      {
+        "tool": "bash",
+        "args": {
+          "command": "touch classifier-main-slow-1.txt"
+        }
+      },
+      {
+        "tool": "bash",
+        "args": {
+          "command": "touch classifier-main-slow-2.txt"
+        }
+      }
+    ],
+    "finalText": "[Mock] Made both notes."
+  },
+  {
+    "match": "delegate a classifier-slow job",
+    "steps": [
+      {
+        "tool": "subagent",
+        "args": {
+          "description": "Slowly checked job",
+          "prompt": "make a classifier-slow note"
+        }
+      }
+    ],
+    "finalText": "[Mock] The sub-agent has reported back.\n"
+  },
+  {
     "match": "make a classifier-high note",
     "steps": [
       {
