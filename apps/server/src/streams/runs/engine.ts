@@ -23,6 +23,7 @@ import {
   parseTodoList,
   type ThinkingLevel,
   type CheckEndOutcome,
+  type PermissionChecking,
   type PermissionCheckNote,
   type PermissionCheckScript,
   type ToolNotice,
@@ -93,9 +94,10 @@ import { buildToolset, type Toolset } from "../../mcp/registry.ts";
 import { decideBash } from "../../permissions/bash/policy.ts";
 import type { CommandRule } from "../../permissions/bash/rules.ts";
 import { isolationFor, isSensitiveWrite, WHERE_FETCH, WHERE_HOST, type Isolation } from "../../permissions/isolation.ts";
-import { checkMaxTokens, permissionCheckPrompt, runPermissionCheck, type CheckJudgement, type CheckOutcome } from "../../permissions/check.ts";
+import { permissionCheckPrompt, type CheckJudgement, type CheckOutcome } from "../../permissions/check.ts";
 import { chooseReviewer, LEAST_EFFORT } from "../../permissions/reviewer-choice.ts";
-import { loadReviewerPicks, reviewerTarget, type ReviewerTarget } from "../../permissions/reviewer-target.ts";
+import { chatCheckPick, loadReviewerPicks, reviewerTarget, type ReviewerTarget } from "../../permissions/reviewer-target.ts";
+import { runCheck, watchCheck, type CheckEnding, type CheckWatch } from "./checkRun.ts";
 import {
   historyText,
   cutToBytes,
@@ -118,7 +120,7 @@ import { describeGithubPermissionFailure } from "../../github/permissions.ts";
 import { AUTO_COMPACT_MIN_MESSAGES, fillDecision, type FillDecision } from "./auto-compact.ts";
 import type { StreamProducer } from "../broker.ts";
 import { answerLocationCall, type LocationMemo } from "./location.ts";
-import { clearRunApproval, clearRunQueuePosition, getRun, onRunModeChange, seedRunLimits, setRunApproval, setRunQueuePosition, unregisterRun } from "../registry.ts";
+import { clearRunApproval, clearRunCheck, clearRunQueuePosition, getRun, onRunModeChange, seedRunLimits, setRunApproval, setRunCheck, setRunQueuePosition, unregisterRun } from "../registry.ts";
 import { loadRunLimits } from "../../conversations/run-limits.ts";
 import { notifyApproval, notifyHandover, rememberHandover } from "../../notifications/runEvents.ts";
 import { acquireRunSlot, RunSlotAbortedError, type RunSlot } from "../../inference/scheduler.ts";
@@ -2350,11 +2352,25 @@ async function runOneToolCall(
   // person who switches to Auto at the prompt means this call too, so it goes
   // to the permission check (or runs, where the sandbox contains it), and a
   // switch back to Manual asks without the check's note.
-  let gate = await permissionGate(ctx, resolved, args, call.id);
+  //
+  // Or whenever a person asks for it to be checked again: while the check is
+  // still working (`again`), or on the question one left without a verdict.
+  const wait = callWait(ctx.approvalDeadline);
+  const decide = () => permissionGate(ctx, resolved, args, call.id, wait);
+  let gate = await decide();
   let always = false;
   let answeredBy: string | null = null;
-  while (gate.kind === "ask") {
-    const deadline = ctx.approvalDeadline();
+  for (;;) {
+    if (gate.kind === "again") {
+      wait.restart();
+      gate = await decide();
+      continue;
+    }
+    if (gate.kind !== "ask") break;
+    const deadline = wait.deadline();
+    const { check: checked } = gate;
+    // Nothing to gain from a second opinion on one that asked on purpose.
+    const canRecheck = checked !== undefined && checked.outcome !== "ask";
     const askedIn = ctx.mode();
     producer.emit({
       kind: "approval.request",
@@ -2376,15 +2392,16 @@ async function runOneToolCall(
     });
     // The run is parked on a person: tell the devices that are not looking at
     // it. Fire-and-forget, and keyed on the call id so the re-offer a mode
-    // switch produces says nothing twice.
-    notifyApproval({ conversationId: ctx.convId, tool: toolName, args, callId: call.id });
+    // switch produces says nothing twice. One asked again after a new check is
+    // news: whoever asked for that may have left it to work.
+    notifyApproval({ conversationId: ctx.convId, tool: toolName, args, callId: wait.rechecks > 0 ? `${call.id}#${String(wait.rechecks)}` : call.id });
     // The slot goes back while the question is on screen. A manual-mode
     // approval routinely sits for minutes, and holding an inference slot
     // through it would stall every other conversation on the deployment for
     // exactly as long as the user takes to click. Re-taken at the front of the
     // queue afterwards, so approving does not cost the user their place.
     const answer = await ctx.slot.yieldWhile(async () => {
-      const answered = await waitForApproval(ctx.streamId, call.id, ctx.signal, deadline?.ms ?? null, askedIn);
+      const answered = await waitForApproval(ctx.streamId, call.id, ctx.signal, deadline?.ms ?? null, askedIn, canRecheck);
       // Said the moment a person answers, inside the yield: re-taking the slot
       // can queue behind other runs, and a device that sent an answer must not
       // wait that long to learn it landed (it keeps its request until told).
@@ -2395,11 +2412,21 @@ async function runOneToolCall(
           answer: answered.outcome === "approved" ? "allowed" : "denied",
         });
       }
+      // The new check begins here for the same reason: whoever asked for it
+      // sees it at once, and can still answer while the slot is queued for.
+      if (answered.outcome === "recheck") {
+        wait.restart();
+        wait.rechecks++;
+        wait.armed = openCheck(ctx, { tool: toolName, callId: call.id, args }, wait);
+      }
       return answered;
     });
-    if (answer.outcome === "regate") {
+    if (answer.outcome === "recheck" || answer.outcome === "regate") {
+      // As it stood before the check that gave no verdict.
+      if (answer.outcome === "recheck") ctx.check.refusals.consecutive = checked?.refusals ?? 0;
+      else wait.restart();
       // Back on the slot, which the permission check runs under.
-      gate = await permissionGate(ctx, resolved, args, call.id);
+      gate = await decide();
       continue;
     }
     always = answer.always;
@@ -2653,7 +2680,102 @@ const READ_ONLY_BASH_ENV: Record<string, string> = {
 type Gate =
   | { kind: "run"; permission?: ToolPermission }
   | { kind: "ask"; rules: string[]; check?: PermissionCheckNote }
-  | { kind: "refused"; output: string; permission?: ToolPermission };
+  | { kind: "refused"; output: string; permission?: ToolPermission }
+  /** The check was dropped for the call to be decided again. */
+  | { kind: "again" };
+
+/** What one call's checks and questions share, however often it is decided. */
+interface CallWait {
+  /**
+   * How long is left for a person, or null when nothing ends the wait but one
+   * (`ctx.approvalDeadline`). One deadline for the check and the question after
+   * it: a routine waits so long for a call, not so long for each.
+   */
+  deadline: () => WaitDeadline | null;
+  /** A person did something about the call: the wait begins afresh. */
+  restart: () => void;
+  /** A check already begun for a retry, for `checkOrAsk` to carry on. */
+  armed: OpenCheck | null;
+  /** How many retries have been asked for on the question. */
+  rechecks: number;
+}
+
+function callWait(approvalDeadline: () => WaitDeadline | null): CallWait {
+  let shared: { value: WaitDeadline | null } | null = null;
+  return {
+    deadline: () => {
+      shared ??= { value: approvalDeadline() };
+      return shared.value && { ...shared.value, ms: Math.max(0, shared.value.expiresAt - Date.now()) };
+    },
+    restart: () => { shared = null; },
+    armed: null,
+    rechecks: 0,
+  };
+}
+
+/** One check under way, as the run's log and a person's devices follow it. */
+interface OpenCheck {
+  watch: CheckWatch;
+  /** Says it can be opened, and what it runs on. */
+  opened: (fields: Pick<PermissionChecking, "conversation_id" | "model" | "effort">) => void;
+  /** Says how it ended, once: whatever comes after the first is ignored. */
+  end: (outcome: CheckEndOutcome) => void;
+}
+
+/**
+ * Begins a check: said from the first moment, since it can take minutes and
+ * without it the run looks idle, or its call looks to be running before
+ * anything has allowed it. From here a person can answer the call, retry it or
+ * stop the run (`watchCheck`), and every way out says `check.end`.
+ */
+function openCheck(
+  ctx: Pick<Parameters<typeof runOneToolCall>[0], "streamId" | "userId" | "signal" | "mode" | "producer">,
+  call: { tool: string; callId: string; args: Record<string, unknown> },
+  wait: Pick<CallWait, "deadline">,
+): OpenCheck {
+  const mode = ctx.mode();
+  const facts: PermissionChecking = { call_id: call.callId, tool: call.tool, args: call.args, mode, granter_user_id: ctx.userId };
+  const state = { over: false };
+  ctx.producer.emit({ kind: "check.start", ...facts });
+  const end = (outcome: CheckEndOutcome) => {
+    if (state.over) return;
+    state.over = true;
+    ctx.producer.emit({ kind: "check.end", call_id: call.callId, outcome });
+  };
+  return {
+    watch: watchCheck({
+      streamId: ctx.streamId,
+      callId: call.callId,
+      signal: ctx.signal,
+      mode,
+      expiresAt: wait.deadline()?.expiresAt ?? null,
+      onEnding: end,
+    }),
+    opened: (fields) => {
+      if (!state.over) ctx.producer.emit({ kind: "check.start", ...facts, ...fields });
+    },
+    end,
+  };
+}
+
+/** What follows from a check that something ended before its verdict. No
+ * model is named: none had judged the call. */
+function gateAfterEnding(ctx: Parameters<typeof runOneToolCall>[0], ending: CheckEnding): Gate {
+  switch (ending.kind) {
+    case "again":
+      return { kind: "again" };
+    case "stopped":
+      return { kind: "refused", output: STOPPED_BEFORE_RUN };
+    case "expired":
+      return { kind: "refused", output: approvalRefusalText("timeout"), permission: { by: "asked", answer: "unanswered", outcome: "timeout" } };
+    case "answered":
+      // The person has decided, so the count of calls sent back starts again.
+      ctx.check.refusals.consecutive = 0;
+      return ending.approved
+        ? { kind: "run", permission: { by: "asked", answer: "allowed", outcome: "answered" } }
+        : { kind: "refused", output: approvalRefusalText("denied"), permission: { by: "asked", answer: "denied", outcome: "answered" } };
+  }
+}
 
 const STOPPED_BEFORE_RUN = "Stopped by the user before this tool call ran.";
 const STOPPED_WHILE_RUNNING = "Stopped by the user while this tool call was running, so it may have done part of its work.";
@@ -2665,6 +2787,25 @@ async function permissionGate(
   /** The call being judged: the check's history of the agent's calls leaves
    * it out, since it is the action. */
   callId: string,
+  wait: CallWait,
+): Promise<Gate> {
+  const gate = await gateFor(ctx, resolved, args, callId, wait);
+  // A check begun for a retry that turned out not to be needed: the mode or
+  // the rules changed meanwhile. An answer it was given still stands.
+  const unused = wait.armed;
+  if (!unused) return gate;
+  wait.armed = null;
+  const ending = unused.watch.close();
+  unused.end("cancelled");
+  return ending && ending.kind !== "again" ? gateAfterEnding(ctx, ending) : gate;
+}
+
+async function gateFor(
+  ctx: Parameters<typeof runOneToolCall>[0],
+  resolved: ResolvedTool,
+  args: Record<string, unknown>,
+  callId: string,
+  wait: CallWait,
 ): Promise<Gate> {
   if (resolved.source.kind === "builtin" && resolved.name === "bash") {
     const command = typeof args.command === "string" ? args.command : "";
@@ -2682,7 +2823,7 @@ async function permissionGate(
         return { kind: "ask", rules: decision.rules };
       case "classify":
         // Asked once per run (memoised): already read above.
-        return checkOrAsk(ctx, { tool: "bash", action: `run the shell command: ${command}`, command, callId }, decision.rules, await ctx.isolation());
+        return checkOrAsk(ctx, { tool: "bash", action: `run the shell command: ${command}`, command, callId, args, label: command }, decision.rules, await ctx.isolation(), wait);
     }
   }
   if (ctx.mode() === "auto" && resolved.source.kind === "builtin") {
@@ -2690,7 +2831,7 @@ async function permissionGate(
       const path = typeof args.path === "string" ? args.path : "";
       const isolation = await ctx.isolation();
       if (!isolation.isolated && isSensitiveWrite(path, isolation.roots)) {
-        return checkOrAsk(ctx, { tool: resolved.name, action: writeAction(resolved.name, path, args), callId }, [], isolation);
+        return checkOrAsk(ctx, { tool: resolved.name, action: writeAction(resolved.name, path, args), callId, args, label: path }, [], isolation, wait);
       }
     }
     // A fetch runs on the server whatever the sandbox, and its URL can carry
@@ -2699,7 +2840,7 @@ async function permissionGate(
     // the sandbox's own network, which says nothing about a fetch.
     if (resolved.name === "web_fetch" && !ctx.toolset.trusted(resolved)) {
       const url = typeof args.url === "string" ? args.url : "";
-      return checkOrAsk(ctx, { tool: "web_fetch", action: `fetch the URL: ${url}`, callId }, [], { isolated: false, roots: [], where: WHERE_FETCH });
+      return checkOrAsk(ctx, { tool: "web_fetch", action: `fetch the URL: ${url}`, callId, args, label: url }, [], { isolated: false, roots: [], where: WHERE_FETCH }, wait);
     }
   }
   return ctx.toolset.requiresApproval(resolved, ctx.mode()) ? { kind: "ask", rules: [] } : { kind: "run" };
@@ -2829,6 +2970,7 @@ async function scriptsForCheck(
   ctx: Parameters<typeof runOneToolCall>[0],
   command: string,
   calls: readonly PriorCall[],
+  signal: AbortSignal,
 ): Promise<ScriptFile[]> {
   const refs = scriptsRun(command);
   if (refs.length === 0) return [];
@@ -2847,7 +2989,7 @@ async function scriptsForCheck(
       continue;
     }
     const read = handle
-      ? await readForCheck(handle, ref.path, ref.packageScript ? PACKAGE_JSON_MAX_BYTES : SCRIPT_MAX_BYTES, ctx.signal)
+      ? await readForCheck(handle, ref.path, ref.packageScript ? PACKAGE_JSON_MAX_BYTES : SCRIPT_MAX_BYTES, signal)
       : unread;
     // A project script is its line, not the whole package.json. One too large
     // to read whole is said to be, not passed off as unreadable.
@@ -2893,61 +3035,10 @@ async function requestsForCheck(convId: string): Promise<string> {
 }
 
 /**
- * Sends the check, in a slot of the model it goes to.
- *
- * On the run's own model that is the slot the run already holds. On another it
- * hands that one back first and queues like any request: holding one slot
- * while waiting for a second, two runs each checking on the other's model
- * would wait for each other forever. The time limit covers the queue too.
- *
- * Throws only when the run was stopped.
- */
-async function checkInSlot(
-  ctx: Parameters<typeof runOneToolCall>[0],
-  target: ReviewerTarget,
-  prompt: ChatMessage[],
-  timeoutMs: number,
-): Promise<CheckOutcome> {
-  const deadline = Date.now() + timeoutMs;
-  const promptChars = prompt.reduce((n, m) => n + (typeof m.content === "string" ? m.content.length : 0), 0);
-  const send = () =>
-    runPermissionCheck({
-      model: target.model,
-      userId: ctx.userId,
-      messages: prompt,
-      thinking: target.thinking,
-      maxTokens: checkMaxTokens(target.limits, promptChars),
-      signal: ctx.signal,
-      timeoutMs,
-      deadline,
-    });
-  if (target.model === ctx.check.model) return send();
-  return ctx.slot.yieldWhile(async (working): Promise<CheckOutcome> => {
-    const slot = await acquireRunSlot({
-      signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(timeoutMs)]),
-      onQueued: () => undefined,
-      providerId: target.providerId,
-      model: target.model,
-    });
-    if (!slot) {
-      if (ctx.signal.aborted) throw new RunSlotAbortedError();
-      const reason = `Its model was busy, and it was still waiting for a turn after ${String(Math.round(timeoutMs / 1000))} s.`;
-      return { allow: false, outcome: "timeout", reason, result: null };
-    }
-    try {
-      // A model at work for this run, wherever it is: only the queue is a wait.
-      return await working(send);
-    } finally {
-      slot.release();
-    }
-  });
-}
-
-/**
  * The auto-mode permission check (permissions/check.ts), and what follows
- * from it. One request, on the model its person chose for checks, else the
- * admin's default, else the run's own. On the run's own model it is held under
- * the run's slot; on another it lends that slot back and queues for its own.
+ * from it. One request, on the model its person chose for this chat's checks
+ * or for all of them, else the admin's default, else the run's own; as a child
+ * conversation of its own, which a person can open and stop (checkRun.ts).
  * It is sent the action, where it runs, the person's own messages, the
  * agent's earlier tool calls and the scripts the action runs (context.ts),
  * never the agent's prose or a tool's output.
@@ -2956,31 +3047,39 @@ async function checkInSlot(
  * - ASK at low or medium risk: it goes back to the agent with the reason, so
  *   it can find a safer way, as Claude Code and Codex do; the third in a row
  *   asks the person.
- * - HIGH risk, or no answer (a timeout, an unreadable reply, an error): the
- *   person is asked at once.
+ * - HIGH risk, or no answer (an unreadable reply, an error, a check a person
+ *   stopped): the person is asked at once.
+ * - Something else ended it first (`CheckEnding`): that stands, whatever the
+ *   check would have said (`gateAfterEnding`).
  */
 async function checkOrAsk(
   ctx: Parameters<typeof runOneToolCall>[0],
-  what: { tool: string; action: string; callId: string; command?: string },
+  what: { tool: string; action: string; callId: string; args: Record<string, unknown>; label: string; command?: string },
   rules: string[],
   isolation: Isolation,
+  wait: CallWait,
 ): Promise<Gate> {
   const settings = getInferenceSettings();
-  // Said from the first await: a check can take a minute, and without this
-  // the run looks idle to everyone watching, or its call looks to be running
-  // before anything has allowed it. Every exit below says how it ended.
-  ctx.producer.emit({ kind: "check.start", call_id: what.callId, tool: what.tool });
-  const ended = (outcome: CheckEndOutcome) => {
-    ctx.producer.emit({ kind: "check.end", call_id: what.callId, outcome });
+  const check = wait.armed ?? openCheck(ctx, what, wait);
+  wait.armed = null;
+  const { watch } = check;
+  /** Ends the check with `outcome`, unless something ended it before this. */
+  const settle = (outcome: CheckEndOutcome, then: () => Gate): Gate => {
+    const ending = watch.close();
+    if (ending) return gateAfterEnding(ctx, ending);
+    check.end(outcome);
+    return then();
   };
   const calls = priorCalls(ctx.messages, what.callId);
   let scripts: ScriptFile[];
   let requests: string;
   try {
-    scripts = what.command ? await scriptsForCheck(ctx, what.command, calls) : [];
+    scripts = what.command ? await scriptsForCheck(ctx, what.command, calls, watch.signal) : [];
     requests = await requestsForCheck(ctx.workspaceConvId);
   } catch (err) {
-    ended("error");
+    const ending = watch.close();
+    if (ending) return gateAfterEnding(ctx, ending);
+    check.end("error");
     throw err;
   }
   const history = historyText(calls, scripts.map((s) => s.path));
@@ -2995,97 +3094,101 @@ async function checkOrAsk(
     scripts,
   });
   const shown = scripts.length > 0 ? { scripts: scriptsForWire(scripts) } : {};
+  const refusals = ctx.check.refusals;
+  /** The check could not be asked at all: the person is. */
+  const unasked = (reason: string, model?: string): Gate => {
+    const sentBack = refusals.consecutive;
+    refusals.consecutive = 0;
+    return {
+      kind: "ask",
+      rules,
+      check: { by: "classifier", outcome: "error", reason, ...(model ? { model } : {}), ...shown, ...(sentBack > 0 ? { refusals: sentBack } : {}) },
+    };
+  };
+  const [chat, mine] = await Promise.all([chatCheckPick(ctx.workspaceConvId, ctx.userId), loadReviewerPicks(ctx.userId)]);
   const choice = chooseReviewer({
     runModel: ctx.check.model,
-    mine: (await loadReviewerPicks(ctx.userId)).check,
+    chat,
+    mine: mine.check,
     server: { model: settings.permissionCheckModel, effort: settings.permissionCheckEffort },
   });
-  if (await isOnOthersDevice(choice.model, ctx.userId)) {
-    ended("error");
-    return {
-      kind: "ask",
-      rules,
-      check: { by: "classifier", outcome: "error", reason: "The safety check is not sent to someone else's device.", ...shown },
-    };
-  }
-  let target: ReviewerTarget;
+  let chosen: ReviewerTarget;
   try {
-    // Said now rather than after the time limit, for a device that is offline.
-    // Never the run's own model instead: this person chose who checks, and is
-    // told that it could not.
+    if (await isOnOthersDevice(choice.model, ctx.userId)) {
+      return settle("error", () => unasked("The safety check is not sent to someone else's device.", choice.model));
+    }
+    // Said now, for a device that is offline. Never the run's own model
+    // instead: this person chose who checks, and is told that it could not.
     if (choice.model !== ctx.check.model) await assertModelUsable(choice.model, { userId: ctx.userId });
-    target = await reviewerTarget(choice, ctx.userId);
+    chosen = await reviewerTarget(choice, ctx.userId);
   } catch (err) {
     // The chosen model is gone, switched off or no longer this person's.
-    ended("error");
-    return {
-      kind: "ask",
-      rules,
-      check: { by: "classifier", outcome: "error", reason: (err as Error).message.slice(0, 200), model: choice.model, ...shown },
-    };
+    return settle("error", () => unasked((err as Error).message.slice(0, 200), choice.model));
   }
-  let outcome: CheckOutcome;
+
+  // Answered, retried or stopped while all of that was read: there is nothing
+  // left to ask a model.
+  const early = watch.ending();
+  if (early) {
+    watch.close();
+    return gateAfterEnding(ctx, early);
+  }
+
+  /** What follows from the check's own answer. */
+  const judged = (outcome: CheckOutcome): Gate => {
+    const judgement = { ...judgementFields(outcome), ...judgedBy(chosen) };
+    if (outcome.allow) return settle("allow", () => ({ kind: "run", permission: { by: "classifier", ...judgement } }));
+    const { outcome: why } = outcome;
+    if (why === "ask" && outcome.risk !== "high" && refusals.consecutive < CHECK_REFUSALS_BEFORE_ASKING) {
+      return settle("refused", () => {
+        refusals.consecutive++;
+        return { kind: "refused", output: checkRefusalText(outcome), permission: { by: "checked-refused", ...judgement } };
+      });
+    }
+    return settle(why, () => {
+      // The person decides this one, so the count starts again: the next doubt
+      // goes back to the agent first, as the first one did.
+      const sentBack = refusals.consecutive;
+      refusals.consecutive = 0;
+      // Someone is there: they just stopped it. Their time to answer is not
+      // what the check had left.
+      if (why === "cancelled") wait.restart();
+      return {
+        kind: "ask",
+        rules,
+        check: { by: "classifier", outcome: why, ...judgement, ...shown, ...(sentBack > 0 ? { refusals: sentBack } : {}) },
+      };
+    });
+  };
   try {
-    outcome = await checkInSlot(ctx, target, prompt, settings.permissionCheckTimeoutMs);
+    const run = await runCheck({
+      subject: {
+        threadConvId: ctx.workspaceConvId,
+        convId: ctx.convId,
+        streamId: ctx.streamId,
+        assistantMsgId: ctx.assistantMsgId,
+        callId: what.callId,
+        label: what.label || what.tool,
+        userId: ctx.userId,
+      },
+      target: chosen,
+      runModel: ctx.check.model,
+      prompt,
+      signal: watch.signal,
+      slot: ctx.slot,
+      producer: ctx.producer,
+      onOpen: (conversationId) => { check.opened({ conversation_id: conversationId, ...judgedBy(chosen) }); },
+      decide: judged,
+    });
+    // Its own end is on this run's log before anything that follows.
+    await run.recorded;
+    return run.decided;
   } catch {
     // Only a stop gets here: every other failure is an outcome.
-    ended("stopped");
+    watch.close();
+    check.end("stopped");
     return { kind: "refused", output: STOPPED_BEFORE_RUN };
   }
-  // The check is over when it has answered, not once its usage is written:
-  // each exit says so first, then records it.
-  const result = outcome.result;
-  const recordUsage = async () => {
-    if (!result) return;
-    // Real tokens, so recorded; never mistaken for the turn (`purpose`).
-    await db
-      .insert(usageRecords)
-      .values(
-        usageRecordValues({
-          userId: ctx.userId,
-          conversationId: ctx.convId,
-          messageId: null,
-          runId: ctx.streamId,
-          model: target.model,
-          result,
-          purpose: "permission_check",
-        }),
-      )
-      .catch((err: unknown) => {
-        console.warn(`could not record a permission check's usage: ${(err as Error).message}`);
-      });
-  };
-  if (outcome.allow) {
-    ended("allow");
-    await recordUsage();
-    return { kind: "run", permission: { by: "classifier", ...judgementFields(outcome), ...judgedBy(target) } };
-  }
-  const judgement = judgementFields(outcome);
-  const refusals = ctx.check.refusals;
-  if (outcome.outcome === "ask" && outcome.risk !== "high" && refusals.consecutive < CHECK_REFUSALS_BEFORE_ASKING) {
-    refusals.consecutive++;
-    ended("refused");
-    await recordUsage();
-    return { kind: "refused", output: checkRefusalText(judgement), permission: { by: "checked-refused", ...judgement, ...judgedBy(target) } };
-  }
-  ended(outcome.outcome);
-  await recordUsage();
-  // The person decides this one, so the count starts again: the next doubt
-  // goes back to the agent first, as the first one did.
-  const sentBack = refusals.consecutive;
-  refusals.consecutive = 0;
-  return {
-    kind: "ask",
-    rules,
-    check: {
-      by: "classifier",
-      outcome: outcome.outcome,
-      ...judgement,
-      ...judgedBy(target),
-      ...shown,
-      ...(sentBack > 0 ? { refusals: sentBack } : {}),
-    },
-  };
 }
 
 /**
@@ -3100,7 +3203,7 @@ async function checkOrAsk(
  * conclude the user had denied the same call twice, five minutes apart, when
  * they had never been shown a prompt at all.
  */
-type ApprovalOutcome = "approved" | "denied" | "timeout" | "aborted" | "gone" | "regate";
+type ApprovalOutcome = "approved" | "denied" | "timeout" | "aborted" | "gone" | "regate" | "recheck";
 
 /** How an approval wait ended, and — for an approval — whether the person
  * also asked for the tool to stop asking, and who they were. */
@@ -3129,7 +3232,7 @@ interface ApprovalAnswer {
  * prompt. The branch with the weakest evidence must not carry the strongest
  * recommendation.
  */
-function approvalRefusalText(outcome: Exclude<ApprovalOutcome, "approved" | "regate">): string {
+function approvalRefusalText(outcome: Exclude<ApprovalOutcome, "approved" | "regate" | "recheck">): string {
   switch (outcome) {
     case "denied":
       return "User denied this tool call.";
@@ -3186,7 +3289,9 @@ export const HANDOVER_ALREADY_SUBMITTED =
  * `regate` is nobody's answer: the run's mode changed while it waited (#311),
  * and the caller decides the call again. `askedIn` is the mode the question
  * went out in, compared once the listener is on, so a switch landing between
- * the question and this wait is not missed either.
+ * the question and this wait is not missed either. `recheck` is not one
+ * either: a person asked for the call to be checked again, which is on offer
+ * (`canRecheck`) only after a check that gave no verdict.
  */
 function waitForApproval(
   streamId: string,
@@ -3195,6 +3300,7 @@ function waitForApproval(
   /** Null: no timer, only an answer, a stop or a mode change ends it. */
   timeoutMs: number | null,
   askedIn: PermissionMode,
+  canRecheck: boolean,
 ): Promise<ApprovalAnswer> {
   return new Promise<ApprovalAnswer>((resolve) => {
     if (signal.aborted) {
@@ -3217,6 +3323,7 @@ function waitForApproval(
       signal.removeEventListener("abort", onAbort);
       stopWatchingMode();
       clearRunApproval(run, callId);
+      clearRunCheck(run, callId);
       resolve({ outcome, always: outcome === "approved" && by?.always === true, answeredBy: by?.userId ?? null });
     };
     const onAbort = () => { settle("aborted"); };
@@ -3228,6 +3335,7 @@ function waitForApproval(
     // Through the registry: an approval is a state a thread list reports
     // (#282), so nothing may park a run on a person without saying so.
     setRunApproval(run, callId, (approved, by) => { settle(approved ? "approved" : "denied", by); });
+    if (canRecheck) setRunCheck(run, callId, { retry: () => { settle("recheck"); } });
     signal.addEventListener("abort", onAbort, { once: true });
     if ((run.mode ?? askedIn) !== askedIn) settle("regate");
   });

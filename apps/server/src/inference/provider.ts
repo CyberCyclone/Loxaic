@@ -266,7 +266,7 @@ export async function* streamCompletion(
   // settings it loaded the model with) would be exercised by no test at all.
   // Without a router the mock answers, as it always has.
   if (provider.isDefault && MOCK_MODE() && !(await servedByLocalRouter(upstreamModel))) {
-    yield* mockStream(messages, options);
+    yield* mockStream(messages, { ...options, model: upstreamModel });
     return;
   }
   // No router right now (not installed yet, still starting, turned off): say
@@ -629,9 +629,12 @@ const MOCK_TOOL_TRIGGERS: {
   { match: /\bread\b|\bcat\b/i, name: "fs_read", args: { path: "notes.txt" } },
 ];
 
+/** The model the mock's runs are on unless they name the other. */
+const MOCK_MAIN_MODEL = "llama-3.1-8b-instruct";
+
 async function* mockStream(
   messages: ChatMessage[],
-  options: StreamOptions,
+  options: StreamOptions & { model: string },
 ): AsyncGenerator<StreamEvent, void, unknown> {
   // Chat templates from Qwen3.5 on raise on a system message anywhere but
   // first, and llama.cpp answers HTTP 500 before anything streams. A real
@@ -699,14 +702,20 @@ async function* mockStream(
   // auto run behaves as it always has; `classifier-doubt` a MEDIUM-risk ASK,
   // which goes back to the agent; `classifier-ask` a HIGH-risk ASK, which
   // asks the person; `classifier-high` a HIGH risk that says ALLOW (which
-  // must still ask); `classifier-garbage` a reply with no verdict; or
-  // `classifier-slow`, slower than any check's timeout. Its UNSURE line counts
-  // the scripts it was shown, so a test can see they reached it. Never a tool
-  // call: it is sent with tool_choice none.
+  // must still ask); `classifier-garbage` a reply with no verdict;
+  // `classifier-fail` an error, as from a backend that cannot answer;
+  // `classifier-slow` a check that works until it is stopped; and
+  // `classifier-main-slow` one that is slow only on the mock's own model, so a
+  // check can be moved to one that answers. Its UNSURE line counts the scripts
+  // it was shown, so a test can see they reached it. Never a tool call: it is
+  // sent with tool_choice none.
   if (prompt.startsWith(PERMISSION_CHECK_MARKER)) {
     const action = /<action-([0-9a-f]+)>\n([\s\S]*?)\n<\/action-\1>/.exec(prompt)?.[2] ?? "";
     const scripts = (prompt.match(/^<script-[0-9a-f]+>$/gm) ?? []).length;
-    if (/\bclassifier-slow\b/.test(action)) {
+    if (/\bclassifier-fail\b/.test(action)) throw new Error("The mock could not answer the check.");
+    const slow = /\bclassifier-slow\b/.test(action) || (/\bclassifier-main-slow\b/.test(action) && options.model === MOCK_MAIN_MODEL);
+    if (slow) {
+      yield { type: "thinking", content: "The mock is thinking the action over." };
       await sleepUnlessAborted(10 * 60_000, options.signal);
       throwIfAborted(options.signal);
     }

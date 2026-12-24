@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 import { eq, ne, and, isNull, desc, inArray, or, getTableColumns } from "@loxaic/db";
 import { db } from "@loxaic/db";
 import { conversationShares, conversations, usageRecords } from "@loxaic/db/schema";
-import { checkConversationTitle, normalizeMcpOverrides, normalizeRunLimits, type ContextBreakdown, type Workspace, type WorkspaceImage } from "@loxaic/types";
+import { checkConversationTitle, isThinkingLevel, normalizeMcpOverrides, normalizeRunLimits, THINKING_LEVELS, type ContextBreakdown, type Workspace, type WorkspaceImage } from "@loxaic/types";
 import { authenticate, authenticateWithSession } from "../auth/middleware";
 import { detectForks } from "@loxaic/sync";
 import { deleteConversation } from "../conversations/delete.ts";
@@ -36,10 +36,14 @@ function imageSwitchTimeoutMs(): number {
   return Number.isInteger(raw) && raw > 0 ? raw : 10 * 60 * 1000;
 }
 
-function publicConversation<T extends { instructions: unknown }>(row: T): Omit<T, "instructions"> & {
+function publicConversation<T extends { instructions: unknown; permissionCheckChoice: unknown }>(
+  row: T,
+): Omit<T, "instructions" | "permissionCheckChoice"> & {
   instructions: ReturnType<typeof summarizeInstructions>;
 } {
-  const { instructions, ...rest } = row;
+  // Everyone's choices for this thread, by user id: each person reads their
+  // own (`GET …/permission-check`).
+  const { instructions, permissionCheckChoice: _choices, ...rest } = row;
   return { ...rest, instructions: summarizeInstructions(instructions) };
 }
 import { applyRunLimits, runLimitColumns } from "../conversations/run-limits.ts";
@@ -47,7 +51,9 @@ import { getRun, getRunByConversation } from "../streams/registry.ts";
 import { listSubagents } from "../streams/runs/subagentRun.ts";
 import { getRunReview, listRunReviews } from "../streams/runs/run-reviews.ts";
 import { latestTodos } from "../conversations/latest-todos.ts";
-import { hasRole, resolveAccess } from "../streams/authz";
+import { atLeast, hasRole, resolveAccess } from "../streams/authz";
+import { getInferenceSettings } from "../settings.ts";
+import { loadReviewerPicks, reviewerModelRefusal, saveChatPick, storedChatPick } from "../permissions/reviewer-target.ts";
 import { unreadMarks } from "../notifications/unread.ts";
 
 /**
@@ -571,6 +577,60 @@ export function conversationRoutes(app: FastifyInstance) {
       server_now: Date.now(),
     };
   });
+
+  /**
+   * What this chat's permission checks run on for the person asking: their
+   * own choice for it (null for none), and the setting it stands in front of,
+   * whose null model is the run's own. Editors only, like acting on a check.
+   */
+  app.get<{ Params: { id: string } }>("/v1/conversations/:id/permission-check", async (request, reply) => {
+    const userId = await authenticate(request, reply);
+    const grant = await resolveAccess(userId, request.params.id);
+    if (!grant || grant.kind === "subagent" || !atLeast(grant.role, "editor")) {
+      reply.code(404);
+      return { error: "Not found" };
+    }
+    const [choice, picks] = await Promise.all([storedChatPick(request.params.id, userId), loadReviewerPicks(userId)]);
+    const { permissionCheckModel, permissionCheckEffort } = getInferenceSettings();
+    const saved = picks.check.model
+      ? picks.check
+      : { model: permissionCheckModel, effort: picks.check.effort ?? permissionCheckEffort };
+    return { choice, saved };
+  });
+
+  /** Sets that choice, or clears it with `choice: null`. It reaches a run
+   * already going at its next check. */
+  app.put<{ Params: { id: string }; Body: { choice?: unknown } | null }>(
+    "/v1/conversations/:id/permission-check",
+    async (request, reply) => {
+      const userId = await authenticate(request, reply);
+      const grant = await resolveAccess(userId, request.params.id);
+      if (!grant || grant.kind === "subagent" || !atLeast(grant.role, "editor")) {
+        reply.code(404);
+        return { error: "Not found" };
+      }
+      const raw = request.body?.choice;
+      if (raw === undefined || (raw !== null && typeof raw !== "object")) {
+        reply.code(400);
+        return { error: "choice must be {model, effort}, or null for your saved setting" };
+      }
+      const { model = null, effort = null } = (raw ?? {}) as { model?: unknown; effort?: unknown };
+      if (effort !== null && !isThinkingLevel(effort)) {
+        reply.code(400);
+        return { error: `effort must be one of ${THINKING_LEVELS.join(", ")}, or null for the least the model allows` };
+      }
+      if (model !== null) {
+        const refused = await reviewerModelRefusal(model, userId, "model");
+        if (refused) {
+          reply.code(400);
+          return { error: refused };
+        }
+      }
+      const pick = { model: model as string | null, effort };
+      await saveChatPick(request.params.id, userId, pick.model === null && pick.effort === null ? null : pick);
+      return { ok: true };
+    },
+  );
 
   /**
    * A conversation's progress reviews, in thread order: what its cards are

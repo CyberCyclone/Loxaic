@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { v4 as uuid } from "uuid";
-import { asc, db, eq } from "@loxaic/db";
+import { asc, db, eq, inArray } from "@loxaic/db";
 import { conversations, messages, usageRecords, user } from "@loxaic/db/schema";
 import type { ContentBlock } from "@loxaic/types";
 import { SUBAGENT_TOOL_NAME } from "@loxaic/types";
@@ -98,7 +98,9 @@ describe("a failed tool call does not end the run", () => {
 
   afterAll(async () => {
     rmSync(dir, { recursive: true, force: true });
-    for (const id of convIds) {
+    // A permission check of one of their calls has a conversation of its own.
+    const checks = await db.query.conversations.findMany({ where: inArray(conversations.parentConversationId, convIds) });
+    for (const id of [...checks.map((c) => c.id), ...convIds]) {
       await db.delete(messages).where(eq(messages.conversationId, id));
       await db.delete(usageRecords).where(eq(usageRecords.conversationId, id));
       await db.delete(conversations).where(eq(conversations.id, id));

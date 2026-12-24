@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { v4 as uuid } from "uuid";
-import { db, eq } from "@loxaic/db";
+import { db, eq, inArray } from "@loxaic/db";
 import { conversations, messages, usageRecords, user, userPrefs } from "@loxaic/db/schema";
 import { COMPACTION_CONTINUE_NUDGE, TODO_STALE_REMINDER, type ContentBlock } from "@loxaic/types";
 import { initStreamBroker } from "../../index.ts";
@@ -50,7 +50,9 @@ describe("the stale todo reminder", () => {
   });
 
   afterAll(async () => {
-    for (const id of convIds) {
+    // A permission check of one of their calls has a conversation of its own.
+    const checks = await db.query.conversations.findMany({ where: inArray(conversations.parentConversationId, convIds) });
+    for (const id of [...checks.map((c) => c.id), ...convIds]) {
       await db.delete(messages).where(eq(messages.conversationId, id));
       await db.delete(usageRecords).where(eq(usageRecords.conversationId, id));
       await db.delete(conversations).where(eq(conversations.id, id));
