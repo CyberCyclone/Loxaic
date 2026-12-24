@@ -59,6 +59,16 @@ describe("unreadMarks", () => {
     expect((await unreadMarks(ownerId, [id])).get(id)).toBe(true);
   });
 
+  it("opens a conversation with no activity: still read, and later activity is unread", async () => {
+    // Every thread is like this until its first run finishes. Its null activity
+    // was written as the read mark, which the column refuses, so the open failed.
+    const id = await conversation();
+    await markRead(ownerId, id);
+    expect((await unreadMarks(ownerId, [id])).get(id)).toBe(false);
+    await markActivity(id);
+    expect((await unreadMarks(ownerId, [id])).get(id)).toBe(true);
+  });
+
   it("clears once its thread is opened", async () => {
     const id = await conversation();
     await markActivity(id);
