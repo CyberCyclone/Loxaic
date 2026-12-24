@@ -79,7 +79,9 @@ async function openScreen(): Promise<void> {
   await openSettings();
   await revealInSettings('settings.nav.checkins');
   await tap('settings.nav.checkins');
-  await waitForVisible('checkins.progressReview');
+  await waitForVisible('settings.approvalTimeout.default');
+  // Below the fold on a phone.
+  await scrollTo('settings.progressReview.toggle');
 }
 
 describe('the progress review settings', () => {
