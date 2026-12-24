@@ -100,6 +100,11 @@ export interface PermissionCheckJudgement {
   /** For an ASK: the one thing it could not establish. */
   unsure?: string;
   recommend?: PermissionCheckRecommendation;
+  /** The model that was asked, and the thinking level it was asked for in
+   * its own word ("Off", "On", "Low"). No model when none was asked; no
+   * effort when the model takes no level. */
+  model?: string;
+  effort?: string;
 }
 
 /** How a permission check ended, as `check.end` reports it. */

@@ -463,6 +463,13 @@
       "when": 1797157969112,
       "tag": "0065_rich_the_fallen",
       "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1798074135194,
+      "tag": "0066_sloppy_wildside",
+      "breakpoints": true
     }
   ]
 }

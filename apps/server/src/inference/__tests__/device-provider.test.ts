@@ -304,7 +304,9 @@ describe("a device's model through the host", () => {
       messages: msgs,
       thinking: {},
       signal: new AbortController().signal,
+      maxTokens: 400,
       timeoutMs: 5_000,
+      deadline: Date.now() + 5_000,
     });
     // It reached the device (its reply has no verdict line), not a refusal.
     expect(outcome).toMatchObject({ allow: false, outcome: "unparseable" });

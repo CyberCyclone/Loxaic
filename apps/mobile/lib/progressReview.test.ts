@@ -214,6 +214,11 @@ describe('reviewCardView', () => {
     expect(reviewCardView(limit).title).toBe('Progress check · time limit reached · told to answer');
   });
 
+  it('names the model that reviewed, and none where none was asked or said', () => {
+    expect(reviewCardView(card('a', 1, { model: 'casey-pc::qwen4' })).meta).toBe('Step 6 · 12m 04s of work · qwen4');
+    expect(reviewCardView(card('a', 1, { model: null })).meta).toBe('Step 6 · 12m 04s of work');
+  });
+
   it('leaves a verdict nothing was done about as just the verdict', () => {
     // Reviews were turned off while this one ran.
     const withdrawn = done(card('a', 1), { verdict: 'stuck', action: 'none' });

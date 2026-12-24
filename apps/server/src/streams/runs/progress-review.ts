@@ -32,6 +32,7 @@ import {
   MIN_PROGRESS_CHECK_MS,
   MIN_PROGRESS_CHECK_STEPS,
   PLAN_ACCEPTED_MESSAGE,
+  deviceIdOfProvider,
   isNudgeText,
   type ReviewAction,
   type ReviewMode,
@@ -635,6 +636,8 @@ export const VERDICT_SCHEMA = {
 /** The reviewer's token budget. Room for a model that cannot be told not to
  * think to do so and still answer; a model that can answers in a few dozen. */
 const REVIEW_MAX_TOKENS = 4_000;
+/** The most reviews in a row a chosen model that keeps failing sits out. */
+const MOST_SAT_OUT = 8;
 
 /**
  * Sends one review and reads its verdict. `read` is null for no verdict: the
@@ -722,10 +725,12 @@ export interface ReviewRecord {
   digest: string;
   /** The finished request; null when it never finished, and for the ceiling. */
   result: CompletionResult | null;
+  /** The model that was asked; null for the ceiling, which asked none. */
+  model: string | null;
 }
 
 /** Where and when a review started, kept until it ends. */
-type ReviewStart = Pick<ReviewRecord, "id" | "mode" | "trigger" | "step" | "workedMs" | "lamport" | "startedAt">;
+type ReviewStart = Pick<ReviewRecord, "id" | "mode" | "trigger" | "step" | "workedMs" | "lamport" | "startedAt" | "model">;
 
 /** A review as the wire carries it: under way from its start, finished from
  * its record. */
@@ -738,6 +743,7 @@ export function reviewCard(streamId: string | undefined, review: ReviewStart | R
     worked_ms: Math.round(review.workedMs),
     mode: review.mode,
     trigger: review.trigger,
+    model: review.model,
     started_at: review.startedAt,
     ...("endedAt" in review
       ? {
@@ -759,6 +765,14 @@ export function reviewCard(streamId: string | undefined, review: ReviewStart | R
  */
 async function slotBesideRun(providerId: string, model: string): Promise<{ release(): void } | null> {
   return (await tryAcquireRunSlot(providerId, model)) ?? (await tryAcquireReviewLane(providerId, model));
+}
+
+/** Where a review's request goes: the model, its backend's queue, and the
+ * thinking fields it is sent with. */
+export interface ReviewModel {
+  model: string;
+  providerId: string;
+  thinking: Record<string, unknown>;
 }
 
 /** What a request being written looks like to a review taken mid-reply. */
@@ -808,6 +822,10 @@ export class ProgressReviewer {
   private disposed = false;
   private limitSaid = false;
   private retryAt = 0;
+  /** The chosen reviewer when it last gave no answer. It sits out the next
+   * review, and one more each time in a row it fails: a hiccup costs one
+   * review, and a broken one leaves most of a run's to the run's own model. */
+  private failedPick: { model: string; inARow: number; sitsOut: number } | null = null;
   private lastText = "";
   private thinkingTail = "";
   private contextTokens: number | null = null;
@@ -832,16 +850,19 @@ export class ProgressReviewer {
       /** The working-time ceiling of an unattended run; null for none. */
       limitMs: number | null;
       task: string;
-      model: string;
-      providerId: string;
-      thinking: Record<string, unknown>;
+      /** The run's own model, which reviews it unless `pick` names another,
+       * and whenever that one has no slot to spare or has failed. */
+      own: ReviewModel;
+      /** The model chosen for reviews, asked for each time one is due; null
+       * for none, or for one that cannot be used now. */
+      pick?: () => Promise<ReviewModel | null>;
       runSignal: AbortSignal;
       /** The run's working time so far: wall clock less every wait. */
       workedMs: () => number;
       /** The per-conversation switch, read live. */
       switchedOff: () => boolean;
       /** A finished review request, for its usage record. */
-      onUsage?: (result: CompletionResult) => void;
+      onUsage?: (result: CompletionResult, model: string) => void;
       /** The run's stream, named on every review's card. */
       streamId?: string;
       /** The lamport of the newest row the run has written: where a review
@@ -913,7 +934,7 @@ export class ProgressReviewer {
     // a record and a card like any review, so the thread says why it ended.
     const now = Date.now();
     const record: ReviewRecord = {
-      ...this.startOf(null, "limit", workedMs),
+      ...this.startOf(null, "limit", workedMs, null),
       startedAt: now,
       endedAt: now,
       verdict: null,
@@ -930,7 +951,7 @@ export class ProgressReviewer {
   }
 
   /** A review starting now: its id, and where the run stands. */
-  private startOf(mode: ReviewMode | null, trigger: ReviewTrigger, workedMs: number): ReviewStart {
+  private startOf(mode: ReviewMode | null, trigger: ReviewTrigger, workedMs: number, model: string | null): ReviewStart {
     return {
       id: randomUUID(),
       mode,
@@ -939,12 +960,13 @@ export class ProgressReviewer {
       workedMs,
       lamport: this.opts.position?.() ?? 0,
       startedAt: Date.now(),
+      model,
     };
   }
 
   /** Says a review has started, and returns what its record will need. */
-  private announce(mode: ReviewMode, trigger: ReviewTrigger, workedMs: number): ReviewStart {
-    const start = this.startOf(mode, trigger, workedMs);
+  private announce(mode: ReviewMode, trigger: ReviewTrigger, workedMs: number, model: string): ReviewStart {
+    const start = this.startOf(mode, trigger, workedMs, model);
     this.opts.emit({ kind: "run.review.start", mode, review: reviewCard(this.opts.streamId, start) });
     return start;
   }
@@ -967,11 +989,38 @@ export class ProgressReviewer {
     );
   }
 
+  /**
+   * Which model the next review goes to, and a slot for it beside the run if
+   * there is one. The chosen model when it has a slot spare, or when the run
+   * is between two steps (`canPause`) and its own slot will do; else the
+   * run's own: a review is never skipped or queued for the sake of who gives
+   * it.
+   *
+   * The run's slot serves another model only on one backend with one limit
+   * for all its models, where the run holding it is what leaves none spare. A
+   * device serves one model at a time (inference/scheduler.ts), and another
+   * backend's queue is not this run's to use.
+   *
+   * A choice that is the run's own model at another effort stands whether or
+   * not a slot is spare: it is the same queue either way.
+   */
+  private async reviewerFor(canPause: boolean): Promise<{ to: ReviewModel; spare: { release(): void } | null }> {
+    const { own } = this.opts;
+    const pick = (await this.opts.pick?.().catch(() => null)) ?? null;
+    if (pick && pick.model !== own.model && !this.sitsOut(pick.model)) {
+      const spare = await slotBesideRun(pick.providerId, pick.model);
+      const lent = canPause && pick.providerId === own.providerId && deviceIdOfProvider(own.providerId) === null;
+      if (spare || lent) return { to: pick, spare };
+    }
+    const to = pick?.model === own.model ? pick : own;
+    return { to, spare: await slotBesideRun(own.providerId, own.model) };
+  }
+
   /** A review on a slot the backend had spare: the run carries on, and the
    * decision interrupts whatever it is writing by then. */
-  private startBeside(spare: { release(): void }, messages: ChatMessage[], trigger: ReviewTrigger, workedMs: number): void {
-    const start = this.announce("alongside", trigger, workedMs);
-    this.inFlight = this.review(messages, start)
+  private startBeside(to: ReviewModel, spare: { release(): void }, messages: ChatMessage[], trigger: ReviewTrigger, workedMs: number): void {
+    const start = this.announce("alongside", trigger, workedMs, to.model);
+    this.inFlight = this.review(to, messages, start)
       .then((decision) => {
         if (this.isDisposed()) return;
         this.ready = decision;
@@ -1015,7 +1064,7 @@ export class ProgressReviewer {
     });
     if (!trigger) return null;
     const messages = this.messagesFor(workedMs, null);
-    const spare = await slotBesideRun(this.opts.providerId, this.opts.model);
+    const { to, spare } = await this.reviewerFor(true);
     // Through calls: the checks above narrowed the fields, and the await is
     // exactly when the run can end or a look mid-reply can start a review.
     if (this.isDisposed() || this.reviewing()) {
@@ -1023,11 +1072,11 @@ export class ProgressReviewer {
       return null;
     }
     if (spare) {
-      this.startBeside(spare, messages, trigger, workedMs);
+      this.startBeside(to, spare, messages, trigger, workedMs);
       return null;
     }
     if (!worthPausingFor(trigger, this.contextTokens)) return null;
-    const decision = await this.review(messages, this.announce("paused", trigger, workedMs));
+    const decision = await this.review(to, messages, this.announce("paused", trigger, workedMs, to.model));
     return decision.action === "none" ? null : decision;
   }
 
@@ -1114,7 +1163,7 @@ export class ProgressReviewer {
       return;
     }
     const messages = this.messagesFor(workedMs, now);
-    const spare = await slotBesideRun(this.opts.providerId, this.opts.model);
+    const { to, spare } = await this.reviewerFor(false);
     if (!spare) {
       this.retryAt = Date.now() + RECHECK_MS;
       return;
@@ -1124,16 +1173,21 @@ export class ProgressReviewer {
       return;
     }
     seen.chars = written;
-    this.startBeside(spare, messages, timeDue ? "time" : "in-reply", workedMs);
+    this.startBeside(to, spare, messages, timeDue ? "time" : "in-reply", workedMs);
   }
 
-  private async review(messages: ChatMessage[], start: ReviewStart): Promise<ReviewDecision> {
+  private async review(to: ReviewModel, messages: ChatMessage[], start: ReviewStart): Promise<ReviewDecision> {
     const signal = AbortSignal.any([this.opts.runSignal, this.cancel.signal]);
-    const { read, result } = await reviewRun({ userId: this.opts.userId, model: this.opts.model, messages, thinking: this.opts.thinking, signal });
+    const { read, result } = await reviewRun({ userId: this.opts.userId, model: to.model, messages, thinking: to.thinking, signal });
     // Real tokens whatever became of the run meanwhile.
-    if (result) this.opts.onUsage?.(result);
+    if (result) this.opts.onUsage?.(result, to.model);
     const verdict = read?.verdict ?? null;
-    const reason = read?.reason ?? "";
+    // A chosen reviewer that gave no answer says nothing about the run: it
+    // counts for no streak and ends no sub-agent, and the run's own model
+    // takes the next review.
+    const pickFailed = read === null && to.model !== this.opts.own.model;
+    this.notePick(to.model, pickFailed);
+    const reason = read?.reason ?? (pickFailed ? "The model chosen for reviews gave no answer, so the next check uses the run's own model." : "");
     // A stop or the run ending says nothing about the run's progress: no
     // verdict is recorded and no event follows the stream's end.
     if (this.isDisposed() || (signal.aborted && !read)) return { verdict: null, reason: "", action: "none" };
@@ -1143,7 +1197,7 @@ export class ProgressReviewer {
     // it does not count towards the next one either — a `stuck` nobody acted
     // on must not turn the first steer after the switch comes back into an
     // answer.
-    const withdrawn = this.opts.switchedOff();
+    const withdrawn = pickFailed || this.opts.switchedOff();
     const action = withdrawn ? "none" : outcome.action;
     if (!withdrawn) this.streak = outcome.streak;
     this.stepsAtLast = this.stepsDone;
@@ -1171,6 +1225,19 @@ export class ProgressReviewer {
     }
     this.opts.emit({ kind: "run.review.end", verdict, ...(reason ? { reason } : {}), action, review: reviewCard(this.opts.streamId, record) });
     return { verdict, reason, action };
+  }
+
+  private sitsOut(model: string): boolean {
+    return this.failedPick?.model === model && this.failedPick.sitsOut > 0;
+  }
+
+  /** After each review: how the chosen model's turn went, or one it sat out. */
+  private notePick(model: string, failed: boolean): void {
+    if (failed) {
+      const inARow = this.failedPick?.model === model ? this.failedPick.inARow + 1 : 1;
+      this.failedPick = { model, inARow, sitsOut: Math.min(inARow, MOST_SAT_OUT) };
+    } else if (model !== this.opts.own.model) this.failedPick = null;
+    else if (this.failedPick && this.failedPick.sitsOut > 0) this.failedPick.sitsOut--;
   }
 
   private isDisposed(): boolean {

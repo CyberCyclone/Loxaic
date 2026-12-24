@@ -66,7 +66,7 @@ function CheckScripts({ view, testIDBase }: { view: PermissionBarView; testIDBas
       <Text size="2xs" className="uppercase text-muted-foreground">
         {view.scripts.length === 1 ? 'Script it runs' : 'Scripts it runs'}
       </Text>
-      {view.scripts.map((s) => (
+      {view.scripts.map((s, i) => (
         <VStack key={s.key} space="xs">
           <Text size="xs" className="font-mono text-foreground">
             {s.title}
@@ -81,6 +81,7 @@ function CheckScripts({ view, testIDBase }: { view: PermissionBarView; testIDBas
           ) : null}
           <Box className="rounded-sm bg-muted px-2 py-1">
             <Text
+              testID={`${testIDBase}.scripts.${String(i)}.content`}
               size="2xs"
               selectable
               className={s.hasContent ? 'font-mono text-foreground' : 'text-muted-foreground'}
@@ -126,6 +127,11 @@ export function ApprovalNotes({
       {view.checkNote ? (
         <Text testID={`${testIDBase}.checkNote`} size="2xs" className="text-foreground">
           {view.checkNote}
+        </Text>
+      ) : null}
+      {view.checkedBy ? (
+        <Text testID={`${testIDBase}.checkedBy`} size="2xs" className="text-muted-foreground">
+          {view.checkedBy}
         </Text>
       ) : null}
       {view.effectNote ? (

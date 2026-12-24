@@ -335,6 +335,9 @@ export interface InferenceSettings {
   /** The model auto mode's permission check runs on; null = the run's own.
    * Absent from a server that predates the check. */
   permissionCheckModel?: string | null;
+  /** The effort it is asked for; null = the least the model allows. Absent
+   * from a server that predates it. */
+  permissionCheckEffort?: import("@loxaic/types").ThinkingLevel | null;
   /** How long a permission check may take before the command asks instead. */
   permissionCheckTimeoutMs?: number;
 }
@@ -344,7 +347,7 @@ export async function getInferenceSettings(): Promise<InferenceSettings> {
 }
 
 export async function updateInferenceSettings(
-  patch: { maxConcurrentRuns?: number | null; permissionCheckModel?: string | null; permissionCheckTimeoutMs?: number },
+  patch: Partial<Pick<InferenceSettings, "maxConcurrentRuns" | "permissionCheckModel" | "permissionCheckEffort" | "permissionCheckTimeoutMs">>,
 ): Promise<InferenceSettings> {
   return adminFetch("/v1/admin/settings/inference", {
     method: "PATCH",
@@ -2922,6 +2925,18 @@ export interface UserPrefs {
   /** The user's instructions for the reviewer; null means the built-in ones
    * (`serverDefaults.progressReviewPrompt`). PATCH null to reset. */
   progressReviewPrompt?: string | null;
+  /** The model that reviews this person's runs; null means each run's own.
+   * Never one on someone else's device. */
+  progressReviewModel?: string | null;
+  /** The effort it is asked for; null means the least the model allows. */
+  progressReviewEffort?: import("@loxaic/types").ThinkingLevel | null;
+  /** The model that makes auto mode's permission check for this person; null
+   * means the server's default (`serverDefaults.permissionCheckModel`), else
+   * each run's own. Never one on someone else's device. */
+  permissionCheckModel?: string | null;
+  /** The effort it is asked for; null means the server's default for its own
+   * choice of model, else the least the model allows. */
+  permissionCheckEffort?: import("@loxaic/types").ThinkingLevel | null;
   /** How long a tool approval waits for an answer, in ms. **Null means the
    * server default** (`serverDefaults.approvalTimeoutMs`); PATCH null to go
    * back to it. 5,000-86,400,000. */
@@ -2936,6 +2951,8 @@ export interface UserPrefs {
     progressCheckMs?: number;
     progressCheckSteps?: number;
     progressReviewPrompt?: string;
+    permissionCheckModel?: string | null;
+    permissionCheckEffort?: import("@loxaic/types").ThinkingLevel | null;
   };
   /** Which model a sub-agent runs on: the parent's unless the agent picks
    * another it is offered (`choose`), always the parent's (`parent`), or one

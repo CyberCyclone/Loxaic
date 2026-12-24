@@ -273,12 +273,18 @@ describe("what the chooser offers", () => {
     const broken = await readyImage(alice, "Broken", { missing: ["setsid"], warnings: [] });
     const noGit = await readyImage(null, "NoGit", { missing: [], warnings: [{ code: "git", message: "No git" }] });
 
-    const forAlice = (await call(alice, "GET", "/v1/images")).body.images as { id: string; hasGit: boolean }[];
+    // Of this file's own rows: another test file's shared image, in the same
+    // database at the same moment, is rightly listed too.
+    const made = new Set([shared, alices, broken, noGit].map((i) => i.id));
+    const listed = async (who: string) =>
+      ((await call(who, "GET", "/v1/images")).body.images as { id: string; hasGit: boolean }[]).filter((i) => made.has(i.id));
+
+    const forAlice = await listed(alice);
     expect(forAlice.map((i) => i.id).sort()).toEqual([shared.id, alices.id, noGit.id].sort());
     expect(forAlice.find((i) => i.id === noGit.id)?.hasGit).toBe(false);
     expect(forAlice.map((i) => i.id)).not.toContain(broken.id);
 
-    const forBob = (await call(bob, "GET", "/v1/images")).body.images as { id: string }[];
+    const forBob = await listed(bob);
     expect(forBob.map((i) => i.id).sort()).toEqual([shared.id, noGit.id].sort());
 
     process.env.SANDBOX_CUSTOM_IMAGES = "shared";

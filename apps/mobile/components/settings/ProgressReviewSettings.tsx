@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { MAX_PROGRESS_REVIEW_PROMPT_CHARS, type UserPrefs } from '@loxaic/api-client';
+import { MAX_PROGRESS_REVIEW_PROMPT_CHARS, type ModelInfo, type UserPrefs } from '@loxaic/api-client';
 import { Button, ButtonText } from '@/components/ui/button';
 import { HStack } from '@/components/ui/hstack';
 import { Switch } from '@/components/ui/switch';
@@ -14,6 +14,7 @@ import {
 } from '@/lib/progressReview';
 import { PROGRESS_CHECK_PRESETS_MS, PROGRESS_STEP_PRESETS } from '@/lib/waitSettings';
 import { PresetChips, type Chip } from './PresetChips';
+import { ReviewerChoice } from './ReviewerChoice';
 import { WaitTimeout } from './WaitTimeout';
 
 type Save = (patch: Partial<UserPrefs>, onSettled?: (ok: boolean) => void) => void;
@@ -25,7 +26,19 @@ type Save = (patch: Partial<UserPrefs>, onSettled?: (ok: boolean) => void) => vo
  *
  * Each row hides itself when the server does not report its field.
  */
-export function ProgressReviewSettings({ prefs, save, disabled }: { prefs: UserPrefs; save: Save; disabled: boolean }) {
+export function ProgressReviewSettings({
+  prefs,
+  save,
+  disabled,
+  models,
+  onPickModel,
+}: {
+  prefs: UserPrefs;
+  save: Save;
+  disabled: boolean;
+  models: readonly ModelInfo[];
+  onPickModel: () => void;
+}) {
   const on = prefs.progressReview !== false;
   // A server that predates the review has none of these.
   if (
@@ -82,6 +95,27 @@ export function ProgressReviewSettings({ prefs, save, disabled }: { prefs: UserP
           onChoose={(v) => { save({ progressCheckSteps: v }); }}
           disabled={disabled || !on}
         />
+      )}
+
+      {prefs.progressReviewModel !== undefined && (
+        <VStack space="xs">
+          <ReviewerChoice
+            model={prefs.progressReviewModel}
+            effort={prefs.progressReviewEffort}
+            models={models}
+            onUseDefault={() => { save({ progressReviewModel: null }); }}
+            onPickModel={onPickModel}
+            onEffort={(effort) => { save({ progressReviewEffort: effort }); }}
+            disabled={disabled || !on}
+            testIDPrefix="settings.progressReviewer"
+          />
+          {prefs.progressReviewModel !== null && (
+            <Text size="2xs" className="text-muted-foreground">
+              When that model is busy, offline or gives no answer, the run&apos;s own model does the review, so a long
+              run is never left unchecked.
+            </Text>
+          )}
+        </VStack>
       )}
 
       {prefs.progressReviewPrompt !== undefined && (

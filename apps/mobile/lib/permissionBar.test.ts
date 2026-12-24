@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  checkedBy,
   effectNote,
   permissionBadge,
   permissionBarView,
@@ -243,6 +244,28 @@ describe("what the check says to the person", () => {
     expect(permissionBarView({ tool: 'bash', check: allow }, ME).primary).toBe('once');
     expect(permissionBarView({ tool: 'srv__tool', mode: 'auto', granterUserId: ME, check: allow }, ME).primary).toBe('always');
     expect(permissionBarView({ tool: 'bash', check: { by: 'classifier', outcome: 'timeout' } }, ME).primary).toBe('once');
+  });
+});
+
+describe('checkedBy', () => {
+  it('names the model, without its internal prefix, and the effort it was asked for', () => {
+    expect(checkedBy({ model: 'casey-pc::qwen4', effort: 'Low' })).toBe('Checked by qwen4 · Low effort');
+    expect(checkedBy({ model: 'qwen4', effort: 'Off' })).toBe('Checked by qwen4 · thinking off');
+    expect(checkedBy({ model: 'qwen4', effort: 'On' })).toBe('Checked by qwen4 · thinking on');
+    // A model that takes no level: no effort is claimed for it.
+    expect(checkedBy({ model: 'qwen4' })).toBe('Checked by qwen4');
+  });
+
+  it('says nothing when no model was asked, or an older server did not say', () => {
+    expect(checkedBy(undefined)).toBeNull();
+    expect(checkedBy({})).toBeNull();
+    expect(checkedBy({ effort: 'Low' })).toBeNull();
+  });
+
+  it('is on the approval a check sent', () => {
+    const check = { by: 'classifier' as const, outcome: 'ask' as const, model: 'qwen4', effort: 'Low' };
+    expect(permissionBarView({ tool: 'bash', check }, 'u').checkedBy).toBe('Checked by qwen4 · Low effort');
+    expect(permissionBarView({ tool: 'bash' }, 'u').checkedBy).toBeNull();
   });
 });
 

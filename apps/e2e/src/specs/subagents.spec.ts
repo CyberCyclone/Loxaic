@@ -400,8 +400,14 @@ describe('sub-agents', () => {
     await tap('subagent.close');
     await waitForVisible('agent.plan.panel', 20_000);
     await shot('plan-opens-after-subagent-panel');
-    await tap('agent.plan.close');
-    await waitForAbsent('agent.plan.panel');
+    // Again if need be: a tap while the sheet is still sliding in misses.
+    await browser.waitUntil(
+      async () => {
+        await byTestId('agent.plan.close').click().catch(() => undefined);
+        return waitForAbsent('agent.plan.panel', 5_000).then(() => true, () => false);
+      },
+      { timeout: 60_000, timeoutMsg: 'the plan stayed open' },
+    );
   });
 
   it('names its own run when answering an approval, so no other run holding that call id is answered', async function () {
@@ -487,6 +493,7 @@ describe('sub-agents', () => {
   it('allows a sub-agent’s tool from the parent’s bar, and the tool runs', async function () {
     this.timeout(4 * 60_000);
 
+    await goToSurface('agent');
     await startNewAgentRun();
     await tap('agent.mode.manual');
     const convId = await sendInNewRun(creds, APPROVAL_SUBAGENT_PROMPT);
@@ -603,12 +610,15 @@ describe('sub-agents', () => {
     // Both the settings row and the Sub-agents section are below the fold on
     // a phone; on a desktop these scrolls find them already in view.
     const native = platform() === 'ios' || platform() === 'android';
+    // Past the reviewer's instructions, a text box that takes any drag begun
+    // in it.
+    const down = (id: string) => scrollTo(id, 20_000, 0.5, [0.5, 0.85]);
     if (native) await scrollTo('settings.nav.checkins');
     await tap('settings.nav.checkins');
     await waitForVisible('checkins.scroll');
-    if (native) await scrollTo('checkins.subagentModel.fixed');
+    if (native) await down('checkins.subagentModel.fixed');
     await waitForVisible('checkins.subagentModel.fixed');
-    if (native) await scrollTo('checkins.subagentModel.help');
+    if (native) await down('checkins.subagentModel.help');
     await waitForTextIn('checkins.subagentModel.help', 'unless the agent picks another');
 
     await tap('checkins.subagentModel.parent');
@@ -626,6 +636,7 @@ describe('sub-agents', () => {
       await waitForVisible(`models.row.${MODEL_B}`);
       await shot('subagent-model-picker');
       await tap(`models.row.${MODEL_B}`);
+      if (native) await down('checkins.subagentModel.current');
       await waitForTextIn('checkins.subagentModel.current', MODEL_B, 20_000);
       await shot('subagent-model-setting');
     }

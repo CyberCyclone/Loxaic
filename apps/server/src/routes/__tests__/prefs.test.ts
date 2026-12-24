@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { v4 as uuid } from "uuid";
 import Fastify from "fastify";
 import { db, eq } from "@loxaic/db";
-import { user, userPrefs } from "@loxaic/db/schema";
+import { devices, user, userPrefs } from "@loxaic/db/schema";
 
 /**
  * `/v1/prefs` through a real Fastify instance, matching shares.test.ts — only
@@ -22,6 +22,7 @@ vi.mock("../../auth/middleware", () => ({
 }));
 
 const { prefsRoutes } = await import("../prefs.ts");
+const { invalidateDeviceCache } = await import("../../devices/store.ts");
 const { DEFAULT_REVIEW_PROMPT } = await import("../../streams/runs/progress-review.ts");
 
 interface PrefsBody {
@@ -33,6 +34,10 @@ interface PrefsBody {
   progressCheckMs: number | null;
   progressCheckSteps: number | null;
   progressReviewPrompt: string | null;
+  progressReviewModel: string | null;
+  progressReviewEffort: string | null;
+  permissionCheckModel: string | null;
+  permissionCheckEffort: string | null;
   subagentModelMode: string;
   subagentModel: string | null;
   locationSharing: string;
@@ -45,26 +50,32 @@ interface PrefsBody {
 }
 
 const userId = `test-prefs-${uuid()}`;
+const otherId = `test-prefs-other-${uuid()}`;
 
 const app = Fastify();
 prefsRoutes(app);
 
 beforeAll(async () => {
   await app.ready();
-  await db.insert(user).values({
-    id: userId,
-    name: "Test Prefs",
-    email: `${userId}@example.test`,
-    emailVerified: true,
-    createdAt: new Date(),
-    updatedAt: new Date(),
-  });
+  await db.insert(user).values(
+    [userId, otherId].map((id) => ({
+      id,
+      name: "Test Prefs",
+      email: `${id}@example.test`,
+      emailVerified: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })),
+  );
   currentUser.id = userId;
 });
 
 afterAll(async () => {
   await db.delete(userPrefs).where(eq(userPrefs.userId, userId));
-  await db.delete(user).where(eq(user.id, userId));
+  for (const id of [userId, otherId]) {
+    await db.delete(devices).where(eq(devices.userId, id));
+    await db.delete(user).where(eq(user.id, id));
+  }
   await app.close();
 });
 
@@ -92,6 +103,10 @@ describe("GET /v1/prefs", () => {
       progressCheckMs: null,
       progressCheckSteps: null,
       progressReviewPrompt: null,
+      progressReviewModel: null,
+      progressReviewEffort: null,
+      permissionCheckModel: null,
+      permissionCheckEffort: null,
       subagentModelMode: "choose",
       subagentModel: null,
       locationSharing: "ask",
@@ -120,6 +135,8 @@ describe("GET /v1/prefs", () => {
         progressCheckMs: 600_000,
         progressCheckSteps: 12,
         progressReviewPrompt: DEFAULT_REVIEW_PROMPT,
+        permissionCheckModel: null,
+        permissionCheckEffort: null,
       });
     } finally {
       for (const [key, value] of [["APPROVAL_TIMEOUT_MS", saved.a], ["PROGRESS_CHECK_MS", saved.m], ["PROGRESS_CHECK_STEPS", saved.s]] as const) {
@@ -259,6 +276,54 @@ describe("the sub-agent model setting", () => {
       else process.env.MOCK_INFERENCE = previous;
     }
   };
+
+  it("saves each review's model and effort on its own, and clears each with null", async () => {
+    await withMock(async () => {
+      expect((await patch({ permissionCheckModel: "llama-3.1-8b-instruct", permissionCheckEffort: "Low" })).statusCode).toBe(200);
+      expect((await patch({ progressReviewEffort: "High" })).statusCode).toBe(200);
+      expect(await get()).toMatchObject({
+        permissionCheckModel: "llama-3.1-8b-instruct",
+        permissionCheckEffort: "Low",
+        progressReviewModel: null,
+        progressReviewEffort: "High",
+        subagentModel: null,
+      });
+      expect((await patch({ permissionCheckModel: null, permissionCheckEffort: null, progressReviewEffort: null })).statusCode).toBe(200);
+      expect(await get()).toMatchObject({ permissionCheckModel: null, permissionCheckEffort: null, progressReviewEffort: null });
+    });
+  });
+
+  it.each(["permissionCheckModel", "progressReviewModel"])("refuses a %s that cannot be used, and stores nothing", async (field) => {
+    for (const bad of ["", "default", 1, true, "no-such-provider::some-model"]) {
+      expect((await patch({ [field]: bad })).statusCode).toBe(400);
+    }
+    expect(await get()).toMatchObject({ [field]: null });
+  });
+
+  it.each(["permissionCheckEffort", "progressReviewEffort"])("refuses a %s it does not know", async (field) => {
+    for (const bad of ["low", "", 3, "Extreme"]) {
+      expect((await patch({ [field]: bad })).statusCode).toBe(400);
+    }
+    expect(await get()).toMatchObject({ [field]: null });
+  });
+
+  it.each(["permissionCheckModel", "progressReviewModel"])("takes a %s on the person's own device, never on one shared with them", async (field) => {
+    const mine = `prefs-mine-${uuid().slice(0, 8)}`;
+    const theirs = `prefs-theirs-${uuid().slice(0, 8)}`;
+    await db.insert(devices).values([
+      { userId, instanceId: uuid(), name: "Mine", platform: "darwin", slug: mine },
+      { userId: otherId, instanceId: uuid(), name: "Theirs", platform: "darwin", slug: theirs, shared: true },
+    ]);
+    invalidateDeviceCache();
+    expect((await patch({ [field]: `${mine}::a-model` })).statusCode).toBe(200);
+    // Shared with everyone, so a sub-agent may run on it; a review may not.
+    expect((await patch({ subagentModel: `${theirs}::a-model` })).statusCode).toBe(200);
+    const refused = await patch({ [field]: `${theirs}::a-model` });
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json<{ error: string }>().error).toContain("someone else's device");
+    expect(await get()).toMatchObject({ [field]: `${mine}::a-model` });
+    expect((await patch({ [field]: null, subagentModel: null })).statusCode).toBe(200);
+  });
 
   it("refuses a mode it does not know", async () => {
     for (const bad of ["always", "", null, 1, true]) {

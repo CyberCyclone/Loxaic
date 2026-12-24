@@ -809,6 +809,32 @@ describe("RunSlot.parkedMs (a run's working time)", () => {
     slot.release();
   });
 
+  it("does not count what a model did for the run meanwhile, only the waits around it", async () => {
+    pin(1);
+    const slot = await acquireRunSlot({ signal: new AbortController().signal, onQueued: noop });
+    if (!slot) throw new Error("no slot");
+    const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const said = await slot.yieldWhile(async (working) => {
+      await pause(50);
+      return working(async () => {
+        await pause(300);
+        return "verdict";
+      });
+    });
+    expect(said).toBe("verdict");
+    await expect(
+      slot.yieldWhile((working) =>
+        working(async () => {
+          await pause(300);
+          throw new Error("the model failed");
+        }),
+      ),
+    ).rejects.toThrow("the model failed");
+    expect(slot.parkedMs()).toBeGreaterThanOrEqual(45);
+    expect(slot.parkedMs()).toBeLessThan(250);
+    slot.release();
+  });
+
   it("counts a wait that failed", async () => {
     pin(1);
     const slot = await acquireRunSlot({ signal: new AbortController().signal, onQueued: noop });
