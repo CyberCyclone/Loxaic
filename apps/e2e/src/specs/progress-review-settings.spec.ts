@@ -98,10 +98,11 @@ describe('the progress review settings', () => {
   it('opens on the review, on by default, with the server defaults named', async () => {
     await openScreen();
     await scrollTo('settings.progressCheck.default');
-    await waitForTextIn('settings.progressCheck.default', 'Server default (');
     // The whole label: on a phone the text is matched anywhere on screen, and
-    // the interval's chip above starts the same way.
-    const steps = ((await prefs(creds)).serverDefaults as { progressCheckSteps: number }).progressCheckSteps;
+    // the other waits' chips start the same way.
+    const defaults = (await prefs(creds)).serverDefaults as { progressCheckMs: number; progressCheckSteps: number };
+    await waitForTextIn('settings.progressCheck.default', `Server default (${String(defaults.progressCheckMs / 60_000)} min)`);
+    const steps = defaults.progressCheckSteps;
     await scrollTo('settings.progressSteps.default');
     await waitForTextIn('settings.progressSteps.default', `Server default (${String(steps)})`);
     await shot('progress-review-settings');
