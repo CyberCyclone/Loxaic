@@ -54,6 +54,9 @@ afterAll(async () => {
   for (const id of convIds) await destroyConversationSandboxes(id).catch(() => undefined);
   await db.delete(sandboxes).where(eq(sandboxes.ownerId, userId));
   if (convIds.length) {
+    // A permission check of one of their calls has a conversation of its own.
+    const checks = await db.query.conversations.findMany({ where: inArray(conversations.parentConversationId, convIds) });
+    convIds.unshift(...checks.map((c) => c.id));
     await db.delete(checkpointFiles).where(inArray(checkpointFiles.conversationId, convIds));
     await db.delete(messages).where(inArray(messages.conversationId, convIds));
     await db.delete(conversations).where(inArray(conversations.id, convIds));
