@@ -250,6 +250,12 @@ export type CheckOutcome =
   | ({ allow: true; result: CompletionResult | null } & CheckJudgement)
   | ({ allow: false; outcome: "ask" | "timeout" | "unparseable" | "error"; result: CompletionResult | null } & CheckJudgement);
 
+/** The most a check may write, thinking included. The same for every model:
+ * one that thinks whatever it is told (or that nothing is known about) spends
+ * its budget there first, and at a few hundred tokens never reached its
+ * verdict. */
+const CHECK_MAX_TOKENS = 8_192;
+
 export async function runPermissionCheck(input: {
   model: string;
   /** Whose run it is: a model on a device is only served for someone who may
@@ -277,11 +283,10 @@ export async function runPermissionCheck(input: {
   // An object, so the type checker sees the loop below can change it.
   const seen = { toolCall: false };
   try {
-    const thinkingOn = Object.keys(input.thinking).length > 0;
     for await (const event of streamCompletion(input.model, input.messages, {
       toolChoice: "none",
       thinking: input.thinking,
-      maxTokens: thinkingOn ? 4096 : 400,
+      maxTokens: CHECK_MAX_TOKENS,
       signal: controller.signal,
       userId: input.userId,
     })) {
@@ -305,7 +310,10 @@ export async function runPermissionCheck(input: {
   // A backend that ignores tool_choice and calls a tool has not answered.
   if (seen.toolCall) return { allow: false, outcome: "unparseable", reason: "It called a tool instead of answering.", result };
   const verdict = parseVerdict(text);
-  if (!verdict) return { allow: false, outcome: "unparseable", reason: "Its reply had no clear verdict.", result };
+  if (!verdict) {
+    const reason = result?.finishReason === "length" ? "It ran out of room before giving a verdict." : "Its reply had no clear verdict.";
+    return { allow: false, outcome: "unparseable", reason, result };
+  }
   const { verdict: word, ...judgement } = verdict;
   if (word === "allow") return { allow: true, ...judgement, result };
   return { allow: false, outcome: "ask", ...judgement, result };

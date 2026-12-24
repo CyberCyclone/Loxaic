@@ -1,6 +1,7 @@
 import type { PermissionCheckNote, PermissionCheckScript, PermissionMode, ToolPermission } from '@loxaic/api-client';
 
 type CheckRisk = NonNullable<PermissionCheckNote['risk']>;
+import { displayModelRef, type ThinkingLevel } from '@loxaic/types';
 import { MODE_LABELS } from './modeSelector';
 
 /** MCP tools arrive namespaced as `server__tool`; builtins never contain `__`. */
@@ -25,6 +26,8 @@ export interface PermissionBarView {
   /** Why auto mode's permission check sent this to a person. Shown whatever
    * else is offered. */
   checkNote: string | null;
+  /** Which model made that check, and at what effort. */
+  checkedBy: string | null;
   /** The asking run's mode, said when the selector says another (#311). */
   modeNote: string | null;
   /** What the permission check predicts the call would do. */
@@ -243,6 +246,7 @@ export function permissionBarView(
   const modeNote = runModeNote(approval.mode, selectorMode);
   const recommend = recommendView(approval.check);
   const checked = {
+    checkedBy: checkedBy(approval.check),
     effectNote: effectNote(approval.check?.effect),
     risk: riskView(approval.check?.risk),
     servesNote: servesNote(approval.check),
@@ -339,6 +343,17 @@ export function permissionBadge(permission: ToolPermission | undefined): string 
     default:
       return null;
   }
+}
+
+/**
+ * Which model made a check and how hard it was asked to think: "Checked by
+ * Qwen4 35B · Low effort". Null when no model was asked, or the server did
+ * not say.
+ */
+export function checkedBy(check: { model?: string; effort?: ThinkingLevel } | undefined): string | null {
+  if (!check?.model) return null;
+  const effort = check.effort === undefined ? '' : check.effort === 'None' ? ' · thinking off' : ` · ${check.effort} effort`;
+  return `Checked by ${displayModelRef(check.model)}${effort}`;
 }
 
 /** The check's prediction under a call it judged, when it gave one. */

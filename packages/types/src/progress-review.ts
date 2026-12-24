@@ -58,6 +58,9 @@ export interface RunReview {
   action?: ReviewAction;
   /** The ceiling of an unattended run, not a verdict. */
   forced?: true;
+  /** The model that reviewed it. Null for the ceiling, which asked none;
+   * absent from a server that predates it. */
+  model?: string | null;
 }
 
 /** A review in full, for its panel: what the request cost, and the digest

@@ -26,8 +26,6 @@ function whole(value: number | null | undefined): number | null {
 export function runReviewValues(input: {
   conversationId: string;
   runId: string;
-  /** The model that was asked; ignored for the ceiling, which asked none. */
-  model: string;
   record: ReviewRecord;
 }): typeof runReviews.$inferInsert {
   const { record } = input;
@@ -46,7 +44,7 @@ export function runReviewValues(input: {
     action: record.action,
     forced: record.forced,
     digest: record.digest,
-    model: record.trigger === "limit" ? null : input.model,
+    model: record.model,
     inputTokens: whole(result?.usage.prompt_tokens),
     outputTokens: whole(result?.usage.completion_tokens),
     promptMs: whole(result?.timings?.prompt_ms),
@@ -73,6 +71,7 @@ export function publicRunReview(row: Omit<Row, "digest">): RunReview {
     ...(row.reason ? { reason: row.reason } : {}),
     action: row.action,
     ...(row.forced ? { forced: true as const } : {}),
+    model: row.model,
   };
 }
 

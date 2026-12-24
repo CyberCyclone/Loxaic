@@ -5,19 +5,19 @@ import path from "node:path";
 import { v4 as uuid } from "uuid";
 import { and, db, eq, inArray, isNull } from "@loxaic/db";
 import { commandRules, conversationShares, conversations, messages, sandboxes, usageRecords, user, userPrefs } from "@loxaic/db/schema";
-import type { ContentBlock, ServerMessage, StreamEventKind, ToolPermission } from "@loxaic/types";
+import type { ContentBlock, ServerMessage, StreamEventKind, ThinkingLevel, ToolPermission } from "@loxaic/types";
 import type { ChatMessage, StreamOptions } from "../../inference/provider.ts";
 
 process.env.MOCK_INFERENCE = "true";
 
 /** Every request the loop made, in order, with what it sent. */
-const requests: { messages: ChatMessage[]; options: StreamOptions }[] = [];
+const requests: { model: string; messages: ChatMessage[]; options: StreamOptions }[] = [];
 vi.mock("../../inference/provider.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../inference/provider.ts")>();
   return {
     ...actual,
     streamCompletion: (model: string, msgs: ChatMessage[], options: StreamOptions) => {
-      requests.push({ messages: structuredClone(msgs), options: { ...options, signal: undefined } });
+      requests.push({ model, messages: structuredClone(msgs), options: { ...options, signal: undefined } });
       return actual.streamCompletion(model, msgs, options);
     },
   };
@@ -38,14 +38,14 @@ vi.mock("../isolation.ts", async (importOriginal) => {
 });
 
 // Where a case says so, the admin has set a model of its own for the check.
-const checkModel = vi.hoisted(() => ({ ref: null as string | null }));
+const checkModel = vi.hoisted(() => ({ ref: null as string | null, effort: null as "High" | null }));
 vi.mock("../../settings.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../settings.ts")>();
   return {
     ...actual,
     getInferenceSettings: () => {
       const real = actual.getInferenceSettings();
-      return checkModel.ref ? { ...real, permissionCheckModel: checkModel.ref } : real;
+      return checkModel.ref ? { ...real, permissionCheckModel: checkModel.ref, permissionCheckEffort: checkModel.effort } : real;
     },
   };
 });
@@ -87,6 +87,7 @@ const { getRun, getRunByConversation } = await import("../../streams/registry.ts
 const { startAgentRun } = await import("../../streams/runs/agentRun.ts");
 const { __resetMockScenariosForTest } = await import("../../inference/mock-scenarios.ts");
 const { PERMISSION_CHECK_MARKER } = await import("../check.ts");
+const { resetSlotProbe, schedulerState } = await import("../../inference/scheduler.ts");
 const { destroyConversationSandboxes } = await import("../../agent/sandbox-manager.ts");
 const { changeRunMode, isPermissionMode } = await import("../../ws/run-actions.ts");
 const { createDelivery } = await import("../../ws/delivery.ts");
@@ -99,6 +100,8 @@ const { createDelivery } = await import("../../ws/delivery.ts");
  * would, and reads the outcome off the stored rows and the stream.
  */
 const MODEL = "llama-3.1-8b-instruct";
+/** The mock's other model, which thinks or does not, with no levels. */
+const OTHER_MODEL = "qwen2.5-14b-instruct";
 type ToolResultBlock = Extract<ContentBlock, { kind: "tool_result" }>;
 
 const ownerId = `test-perm-owner-${uuid()}`;
@@ -129,6 +132,7 @@ beforeEach(() => {
   sandboxOpens.watch = false;
   sandboxOpens.seen = [];
   checkModel.ref = null;
+  checkModel.effort = null;
   process.env.SANDBOX_MODE = "host";
   process.env.SANDBOX_HOST_ROOT = path.join(dir, "sandboxes");
   requests.length = 0;
@@ -202,10 +206,11 @@ async function turn(
   mode: "manual" | "auto" | "planning",
   step: { tool: string; args: Record<string, unknown> },
   answer: { approve: boolean; by?: string; always?: boolean } | null = { approve: false },
+  thinkingLevel?: ThinkingLevel,
 ): Promise<Turn> {
   const match = `perm-${uuid().slice(0, 8)}`;
   useScenario(match, [step]);
-  const { streamId } = await startAgentRun({ userId: ownerId, content: `please ${match}`, model: MODEL, mode, conversationId: convId });
+  const { streamId } = await startAgentRun({ userId: ownerId, content: `please ${match}`, model: MODEL, mode, conversationId: convId, thinkingLevel });
   let request: Record<string, unknown> | null = null;
   await waitFor("the run to ask or end", async () => {
     const run = getRun(streamId);
@@ -353,9 +358,6 @@ describe("the permission check (auto mode outside isolation)", () => {
     // Whose run it is goes with it: a model on a device is served only for
     // someone who may use it (#371).
     expect(check.options.userId).toBe(ownerId);
-    // On the run's own model, the run's thinking fields.
-    const run = requests.find((r) => !checks.includes(r));
-    expect(check.options.thinking).toEqual(run?.options.thinking);
   }, 30_000);
 
   it("reads a script the agent wrote and now runs, and shows the check and the person where it came from", async () => {
@@ -462,15 +464,78 @@ describe("the permission check (auto mode outside isolation)", () => {
     expect((t.request as { check: { scripts: object[] } }).check.scripts[0]).not.toHaveProperty("content");
   }, 30_000);
 
-  it("sends the same check to the admin's check model, without the run's thinking", async () => {
-    checkModel.ref = MODEL;
-    const t = await turn(await newConversation(), "auto", bash("touch judged-elsewhere.txt"), null);
-    expect(t.results.at(-1)).toMatchObject({ ok: true, permission: { by: "classifier" } });
+  it("asks the run's model to think as little as it can, however hard the run thinks", async () => {
+    const t = await turn(await newConversation(), "auto", bash("touch least.txt"), null, "High");
+    expect(t.results.at(-1)).toMatchObject({ ok: true, permission: { by: "classifier", model: MODEL, effort: "None" } });
+    const [check] = checkRequests();
+    expect(check.model).toBe(MODEL);
+    expect(check.options.thinking).toEqual({ reasoning_effort: "none", chat_template_kwargs: { enable_thinking: false } });
+    // The run itself still thinks as hard as it was asked to.
+    expect(requests.find((r) => r !== check)?.options.thinking).toEqual({ reasoning_effort: "high" });
+  }, 30_000);
+
+  it("sends the check to the admin's model, with its own thinking fields and room to answer", async () => {
+    checkModel.ref = OTHER_MODEL;
+    const t = await turn(await newConversation(), "auto", bash("touch judged-elsewhere.txt"), null, "High");
+    expect(t.results.at(-1)).toMatchObject({ ok: true, permission: { by: "classifier", model: OTHER_MODEL, effort: "None" } });
     const checks = checkRequests();
     expect(checks).toHaveLength(1);
+    expect(checks[0].model).toBe(OTHER_MODEL);
     expect(checks[0].messages).toHaveLength(1);
-    expect(checks[0].options.thinking).toEqual({});
+    // Told not to think in the words this model takes, and never left with so
+    // few tokens that thinking anyway uses them up before the verdict.
+    expect(checks[0].options.thinking).toEqual({ reasoning_effort: "none", chat_template_kwargs: { enable_thinking: false } });
+    expect(checks[0].options.maxTokens).toBeGreaterThanOrEqual(4_096);
   }, 30_000);
+
+  it("sends the check to the model and effort its person chose, over the admin's, and names them", async () => {
+    checkModel.ref = "some-admin-model";
+    checkModel.effort = "High";
+    await db.insert(userPrefs).values({ userId: ownerId, permissionCheckModel: OTHER_MODEL, permissionCheckEffort: "Medium" });
+    const t = await turn(await newConversation(), "auto", bash("touch classifier-ask-chosen.txt"));
+    expect(t.request).toMatchObject({ check: { outcome: "ask", model: OTHER_MODEL, effort: "Medium" } });
+    expect(t.results.at(-1)).toMatchObject({ permission: { by: "asked", model: OTHER_MODEL, effort: "Medium" } });
+    const [check] = checkRequests();
+    expect(check.model).toBe(OTHER_MODEL);
+    expect(check.options.thinking).toEqual({ chat_template_kwargs: { enable_thinking: true } });
+    const [usage] = await db.query.usageRecords.findMany({
+      where: and(eq(usageRecords.userId, ownerId), eq(usageRecords.purpose, "permission_check"), eq(usageRecords.model, OTHER_MODEL)),
+    });
+    expect(usage).toBeDefined();
+  }, 30_000);
+
+  it("asks the person, saying why, when the chosen model no longer exists", async () => {
+    await db.insert(userPrefs).values({ userId: ownerId, permissionCheckModel: "gone-provider::a-model" });
+    const t = await turn(await newConversation(), "auto", bash("touch gone.txt"));
+    expect(t.request).toMatchObject({ check: { outcome: "error", model: "gone-provider::a-model" } });
+    expect((t.request as { check: { reason: string } }).check.reason).toContain("no longer configured");
+    expect(checkRequests()).toEqual([]);
+  }, 30_000);
+
+  it("gives its slot back while another model checks, so two runs sharing one slot both finish", async () => {
+    process.env.INFERENCE_MAX_CONCURRENT_RUNS = "1";
+    resetSlotProbe();
+    try {
+      await db.insert(userPrefs).values({ userId: ownerId, permissionCheckModel: OTHER_MODEL });
+      const match = `perm-${uuid().slice(0, 8)}`;
+      useScenario(match, [bash("touch one-slot.txt")]);
+      const ids = [await newConversation(), await newConversation()];
+      for (const conversationId of ids) {
+        await startAgentRun({ userId: ownerId, content: `please ${match}`, model: MODEL, mode: "auto", conversationId });
+      }
+      await waitFor("both runs to end", () => (ids.some((id) => getRunByConversation(id)) ? null : true));
+      expect(checkRequests().map((r) => r.model)).toEqual([OTHER_MODEL, OTHER_MODEL]);
+      for (const id of ids) {
+        const rows = await db.query.messages.findMany({ where: eq(messages.conversationId, id) });
+        const results = rows.flatMap((r) => r.content as ContentBlock[]).filter((b) => b.kind === "tool_result");
+        expect(results).toEqual([expect.objectContaining({ ok: true })]);
+      }
+      expect(schedulerState().running).toBe(0);
+    } finally {
+      Reflect.deleteProperty(process.env, "INFERENCE_MAX_CONCURRENT_RUNS");
+      resetSlotProbe();
+    }
+  }, 40_000);
 
   it("asks whenever the check says HIGH risk, even with an ALLOW", async () => {
     const t = await turn(await newConversation(), "auto", bash("touch classifier-high.txt"));

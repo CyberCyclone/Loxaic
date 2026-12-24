@@ -3,10 +3,12 @@
  * on (the run queue, auto mode's permission check), on its own admin screen
  * rather than under Agent Sandbox, which is about where tool calls run.
  */
+import { browser } from '@wdio/globals';
 import { adminCreds, provisionAdmin, provisionUser, uniqueCreds } from '../helpers/auth.ts';
 import { shot } from '../helpers/screenshot.ts';
 import { expectNeverPresent, isVisible, scrollTo, tap, waitForFreshText, waitForVisible } from '../helpers/selectors.ts';
 import {
+  getInferenceSettings,
   openSandboxSettings,
   openServerSettings,
   openSettings,
@@ -30,7 +32,7 @@ describe('server settings', () => {
   });
 
   after(async () => {
-    await patchInferenceSettings({ permissionCheckModel: null, permissionCheckTimeoutMs: 90_000 });
+    await patchInferenceSettings({ permissionCheckModel: null, permissionCheckEffort: null, permissionCheckTimeoutMs: 90_000 });
   });
 
   it('shows an admin the run queue and the permission check as they are set, and changes them', async () => {
@@ -52,6 +54,14 @@ describe('server settings', () => {
     await expectNeverPresent(['models.settings']);
     await tap(`models.row.${CHECK_MODEL}`);
     await waitForFreshText('inference.permissionCheck.model', CHECK_MODEL);
+    await scrollTo('inference.permissionCheck.effort.High');
+    await tap('inference.permissionCheck.effort.High');
+    // Read back from the server, not from the chip that was tapped.
+    await browser.waitUntil(async () => (await getInferenceSettings()).permissionCheckEffort === 'High', {
+      timeout: 10_000,
+      timeoutMsg: 'the check effort was not saved',
+    });
+    await shot('server-settings-check-effort');
   });
 
   it('no longer lists them under Agent Sandbox', async () => {

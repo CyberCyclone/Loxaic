@@ -128,6 +128,11 @@ export function ApprovalNotes({
           {view.checkNote}
         </Text>
       ) : null}
+      {view.checkedBy ? (
+        <Text testID={`${testIDBase}.checkedBy`} size="2xs" className="text-muted-foreground">
+          {view.checkedBy}
+        </Text>
+      ) : null}
       {view.effectNote ? (
         <Text testID={`${testIDBase}.effectNote`} size="2xs" className="text-foreground">
           {view.effectNote}

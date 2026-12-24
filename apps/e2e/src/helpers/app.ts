@@ -1168,6 +1168,14 @@ export async function patchInferenceSettings(patch: Record<string, unknown>): Pr
   }
 }
 
+/** Admin: the inference settings as the server holds them. */
+export async function getInferenceSettings(): Promise<Record<string, unknown>> {
+  const token = await apiToken(adminCreds());
+  const res = await fetch(`${BASE_URL}/v1/admin/settings/inference`, { headers: { authorization: `Bearer ${token}` } });
+  if (!res.ok) throw new Error(`[e2e] reading inference settings failed (${String(res.status)})`);
+  return (await res.json()) as Record<string, unknown>;
+}
+
 /** A user's command rules (what bash may run without asking), over the API. */
 export async function commandRules(
   creds: Pick<Credentials, 'email' | 'password'>,

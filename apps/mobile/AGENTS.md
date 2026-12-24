@@ -120,6 +120,6 @@ The one frontend (Expo + expo-router + gluestack-ui v5 + UniWind) for iOS, Andro
 
 ### Screens
 
-- Approval-wait and progress-review settings live on `CheckinsPage` ("Approvals & progress", `settings.nav.checkins`), not the settings menu; each control hides when the server omits its field.
+- Approval-wait and progress-review settings live on `CheckinsPage` ("Approvals & progress", `settings.nav.checkins`), not the settings menu; each control hides when the server omits its field. A review's model and effort are the shared `ReviewerChoice` (words in `lib/reviewerChoice.ts`), and its list comes from `reviewerModels`, which leaves out other people's devices.
 - Notification switches live on `NotificationsPage` (`settings.nav.notifications`), the operator's transports on `ServerPage`; the OS permission row stays enabled offline.
 - File every setting under the scope its value is stored in (`lib/settingsScopes.ts`): device storage under This device, `/v1/prefs` and other per-user routes under Your account, `/v1/admin/*` and the desktop's own server config under Host server. A row a non-admin cannot change is not offered to them.

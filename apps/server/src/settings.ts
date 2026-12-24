@@ -19,6 +19,7 @@ import { db, eq, sql } from "@loxaic/db";
 import { serverSettings } from "@loxaic/db/schema";
 import type { SandboxKind, SandboxMode } from "./sandbox/provider.ts";
 import { __resetLocalModelsSettingsForTest, loadLocalModelsSettings } from "./llama/settings.ts";
+import { THINKING_LEVELS, isThinkingLevel, type ThinkingLevel } from "@loxaic/types";
 
 /** Which container engine to talk to. "auto" is the historical discovery
  * behaviour (try the default Docker socket, then Podman's, then Colima's);
@@ -136,12 +137,13 @@ export interface InferenceSettings {
   maxConcurrentRuns: number | null;
   /**
    * The model the auto-mode permission check runs on (apps/server/src/
-   * permissions/check.ts). Null means the run's own model, whose request
-   * extends the prompt the backend just cached; another model gets a short
-   * standalone prompt instead, and on a single-GPU llama.cpp host loading it
-   * can unload the run's model.
+   * permissions/check.ts) for people who have not chosen their own. Null
+   * means the run's own model. On a single-GPU llama.cpp host, loading
+   * another can unload the run's.
    */
   permissionCheckModel: string | null;
+  /** That default's thinking level; null means the least the model allows. */
+  permissionCheckEffort: ThinkingLevel | null;
   /** How long a permission check may take before the command asks instead. */
   permissionCheckTimeoutMs: number;
 }
@@ -570,6 +572,7 @@ export function getInferenceSettings(): InferenceSettingsView {
   return {
     maxConcurrentRuns: pinned ?? persistedInference.maxConcurrentRuns ?? null,
     permissionCheckModel: persistedInference.permissionCheckModel ?? null,
+    permissionCheckEffort: persistedInference.permissionCheckEffort ?? null,
     // An env pin, read at call time, outranks the stored value: it is also
     // how a test asks for a short window without writing deployment-wide
     // settings into a database other suites share.
@@ -588,6 +591,7 @@ function coerceInference(raw: unknown): Partial<InferenceSettings> {
   if (typeof row.permissionCheckModel === "string" && row.permissionCheckModel.length > 0) {
     out.permissionCheckModel = row.permissionCheckModel;
   }
+  if (isThinkingLevel(row.permissionCheckEffort)) out.permissionCheckEffort = row.permissionCheckEffort;
   const timeout = row.permissionCheckTimeoutMs;
   if (
     typeof timeout === "number" &&
@@ -612,8 +616,9 @@ export async function updateInferenceSettings(input: unknown): Promise<Inference
   const body = input as Record<string, unknown>;
   const raw = body.maxConcurrentRuns;
   const checkModel = body.permissionCheckModel;
+  const checkEffort = body.permissionCheckEffort;
   const checkTimeout = body.permissionCheckTimeoutMs;
-  if (raw === undefined && checkModel === undefined && checkTimeout === undefined) {
+  if (raw === undefined && checkModel === undefined && checkEffort === undefined && checkTimeout === undefined) {
     throw new SettingsError("nothing to update", "invalid");
   }
   if (raw !== undefined && getInferenceSettings().envOverrides.maxConcurrentRuns) {
@@ -630,6 +635,9 @@ export async function updateInferenceSettings(input: unknown): Promise<Inference
   }
   if (checkModel !== undefined && checkModel !== null && (typeof checkModel !== "string" || checkModel.trim() === "")) {
     throw new SettingsError("permissionCheckModel must be a model reference or null", "invalid");
+  }
+  if (checkEffort !== undefined && checkEffort !== null && !isThinkingLevel(checkEffort)) {
+    throw new SettingsError(`permissionCheckEffort must be one of ${THINKING_LEVELS.join(", ")}, or null`, "invalid");
   }
   if (
     checkTimeout !== undefined &&
@@ -665,6 +673,7 @@ export async function updateInferenceSettings(input: unknown): Promise<Inference
   const patch: Partial<InferenceSettings> = {
     ...(raw !== undefined ? { maxConcurrentRuns: raw } : {}),
     ...(checkModel !== undefined ? { permissionCheckModel: checkModel === null ? null : checkModel.trim() } : {}),
+    ...(checkEffort !== undefined ? { permissionCheckEffort: checkEffort } : {}),
     ...(checkTimeout !== undefined ? { permissionCheckTimeoutMs: checkTimeout } : {}),
   };
   const [row] = await db

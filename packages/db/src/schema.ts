@@ -907,6 +907,17 @@ export const userPrefs = pgTable("user_prefs", {
   /** The user's own instructions for the reviewer; null means the built-in
    * ones. The digest and the output format are always the server's. */
   progressReviewPrompt: text("progress_review_prompt"),
+  /** The model a progress review runs on; null means the run's own. A model
+   * reference this person may use, their own devices' included. */
+  progressReviewModel: text("progress_review_model"),
+  /** Its thinking level, clamped to what the model offers; null means the
+   * least the model allows. */
+  progressReviewEffort: text("progress_review_effort"),
+  /** The same two for auto mode's permission check. A null model means the
+   * server's default (`InferenceSettings.permissionCheckModel`), else the
+   * run's own. See permissions/reviewer-choice.ts. */
+  permissionCheckModel: text("permission_check_model"),
+  permissionCheckEffort: text("permission_check_effort"),
   /**
    * Model references this user most recently *sent* with, newest first, capped
    * at RECENT_MODELS_MAX. Stored rather than derived from `usage_records`,

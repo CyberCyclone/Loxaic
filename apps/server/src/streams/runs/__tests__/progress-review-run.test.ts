@@ -249,6 +249,7 @@ describe("progress review", () => {
         verdict: "progressing",
         reason: r.reason,
         action: "none",
+        model: MODEL,
       })),
     );
     expect(snapshot.reviews).toEqual(reviewsIn(events).map((e) => e.review));

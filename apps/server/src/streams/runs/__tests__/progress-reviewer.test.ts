@@ -9,6 +9,7 @@ import {
   ProgressReviewer,
   REPLY_REVIEW_CHARS,
   reviewCard,
+  type ReviewModel,
   type ReviewRecord,
 } from "../progress-review.ts";
 
@@ -44,6 +45,8 @@ async function make(over: {
   limitMs?: number | null;
   task?: string;
   onStart?: () => void;
+  /** The model chosen for reviews, as the engine would look it up. */
+  pick?: () => Promise<ReviewModel | null>;
   /** What writing a review's record does; the default returns at once. */
   save?: (record: ReviewRecord) => Promise<void> | void;
 }) {
@@ -55,6 +58,7 @@ async function make(over: {
   const state = { worked: 0, off: false, realTime: null as number | null };
   const events: Emitted[] = [];
   const usage: CompletionResult[] = [];
+  const usageModels: string[] = [];
   const records: ReviewRecord[] = [];
   // The newest row the run has written, as the engine would say it.
   const position = { lamport: 100 };
@@ -69,13 +73,15 @@ async function make(over: {
     unattended: over.unattended ?? false,
     limitMs: over.limitMs ?? null,
     task: over.task ?? "review-stuck: go round again",
-    model: MODEL,
-    providerId: DEFAULT_PROVIDER_ID,
-    thinking: {},
+    own: { model: MODEL, providerId: DEFAULT_PROVIDER_ID, thinking: {} },
+    ...(over.pick ? { pick: over.pick } : {}),
     runSignal: new AbortController().signal,
     workedMs: () => (state.realTime === null ? state.worked : Date.now() - state.realTime),
     switchedOff: () => state.off,
-    onUsage: (result) => usage.push(result),
+    onUsage: (result, model) => {
+      usage.push(result);
+      usageModels.push(model);
+    },
     // A real reply is looked at every ten seconds; a test cannot wait that.
     replyPollMs: 100,
     streamId: "stream-1",
@@ -92,7 +98,7 @@ async function make(over: {
   const step = (contextTokens: number | null = 1_000) => {
     reviewer.recordStep({ calls: [], ms: 1, thinkingChars: 0, completionTokens: 1 }, { text: "", thinking: "", contextTokens });
   };
-  return { reviewer, state, events, usage, records, position, step };
+  return { reviewer, state, events, usage, usageModels, records, position, step };
 }
 
 async function waitFor(label: string, check: () => boolean, timeoutMs = 10_000): Promise<void> {
@@ -492,7 +498,7 @@ describe("ProgressReviewer", () => {
       expect(start).toEqual({
         kind: "run.review.start",
         mode: "paused",
-        review: { id: record.id, stream_id: "stream-1", lamport: 250, step: 2, worked_ms: 1_234, mode: "paused", trigger: "steps", started_at: record.startedAt },
+        review: { id: record.id, stream_id: "stream-1", lamport: 250, step: 2, worked_ms: 1_234, mode: "paused", trigger: "steps", model: MODEL, started_at: record.startedAt },
       });
       expect(end.review).toEqual({ ...start.review, ended_at: record.endedAt, verdict: "stuck", reason: record.reason, action: "steer" });
       expect(end.review).toEqual(reviewCard("stream-1", record));
@@ -569,6 +575,61 @@ describe("ProgressReviewer", () => {
       expect(await deciding).toBeNull();
       expect(m.records).toEqual([]);
       expect(ended(m.events)).toEqual([]);
+    });
+  });
+
+  describe("the model chosen for reviews", () => {
+    const OTHER = "qwen2.5-14b-instruct";
+    /** On a backend of its own, so its slots are not the run's. */
+    const elsewhere: ReviewModel = { model: OTHER, providerId: "another-provider", thinking: {} };
+
+    it("reviews on it beside the run, which keeps its own only slot", async () => {
+      const m = await track(make({ slots: 1, pick: () => Promise.resolve(elsewhere) }));
+      m.step();
+      expect(await m.reviewer.atStepEnd()).toBeNull();
+      await waitFor("the review to end", () => m.records.length === 1);
+      expect(m.records[0]).toMatchObject({ mode: "alongside", model: OTHER, verdict: "stuck" });
+      expect(m.events.map((e) => e.review.model)).toEqual([OTHER, OTHER]);
+      expect(m.usageModels).toEqual([OTHER]);
+    });
+
+    it("falls back to the run's own model when it has no slot to spare", async () => {
+      const m = await track(make({ slots: 1, pick: () => Promise.resolve(elsewhere) }));
+      // Everything that backend has, the review lane included.
+      while (await tryAcquireRunSlot(elsewhere.providerId, OTHER)) continue;
+      while (await tryAcquireReviewLane(elsewhere.providerId, OTHER)) continue;
+      m.step();
+      expect(await m.reviewer.atStepEnd()).toMatchObject({ verdict: "stuck" });
+      expect(m.records[0]).toMatchObject({ mode: "paused", model: MODEL });
+    });
+
+    it("falls back when it cannot be used at all", async () => {
+      const m = await track(make({ slots: 1, pick: () => Promise.reject(new Error("offline")) }));
+      m.step();
+      expect(await m.reviewer.atStepEnd()).toMatchObject({ verdict: "stuck" });
+      expect(m.records[0]).toMatchObject({ model: MODEL });
+    });
+
+    it("never ends a sub-agent because it gave no answer: the run's own model takes the next review", async () => {
+      const broken: ReviewModel = { model: "gone-provider::a-model", providerId: "another-provider", thinking: {} };
+      const m = await track(make({ slots: 1, subagent: true, unattended: true, task: "an ordinary task", pick: () => Promise.resolve(broken) }));
+      m.step();
+      expect(await m.reviewer.atStepEnd()).toBeNull();
+      await waitFor("the failed review to end", () => m.records.length === 1);
+      expect(m.records[0]).toMatchObject({ model: broken.model, verdict: null, action: "none" });
+      expect(m.records[0].reason).toContain("gave no answer");
+      expect(m.reviewer.hasDecision()).toBe(false);
+      m.step();
+      await m.reviewer.atStepEnd();
+      expect(m.records[1]).toMatchObject({ model: MODEL, verdict: "progressing" });
+    });
+
+    it("keeps the run's own model in the run's own slot at another effort", async () => {
+      const own: ReviewModel = { model: MODEL, providerId: DEFAULT_PROVIDER_ID, thinking: { reasoning_effort: "high" } };
+      const m = await track(make({ slots: 1, task: "an ordinary task", pick: () => Promise.resolve(own) }));
+      m.step();
+      await m.reviewer.atStepEnd();
+      expect(m.records[0]).toMatchObject({ mode: "paused", model: MODEL });
     });
   });
 

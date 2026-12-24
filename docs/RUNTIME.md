@@ -280,10 +280,13 @@ answered.
 
 The check is a separate prompt of its own, a few thousand tokens with the
 conversation's messages and calls in it. By default it runs on the run's own
-model. An admin can choose another model and the time a check may take in
-**Settings → Agent Sandbox → Auto mode permission check**;
-`PERMISSION_CHECK_TIMEOUT_MS` pins the time. Another model on a single-GPU
-llama.cpp host can unload the model the run is using.
+model, asked to think as little as that model allows whatever the run itself
+is set to. Each person can choose another model and effort for their own runs in
+**Settings → Approvals & progress → Permission check**, including a model on
+their own device, never one on someone else's. An admin sets the default for
+everyone else, and the time a check may take, in **Settings → Server → Auto mode
+permission check**; `PERMISSION_CHECK_TIMEOUT_MS` pins the time. Another model
+on a single-GPU llama.cpp host can unload the model the run is using.
 
 ### Hosting for others requires a container engine
 
