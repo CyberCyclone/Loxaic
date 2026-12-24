@@ -16,6 +16,7 @@ import { provisionAdmin, provisionUser, uniqueCreds } from '../helpers/auth.ts';
 import { shot } from '../helpers/screenshot.ts';
 import {
   byTestId,
+  closeSheet,
   expectNeverPresent,
   isVisible,
   platform,
@@ -69,7 +70,7 @@ describe('a permission check a person can watch, answer, stop and move', () => {
   afterEach(async () => {
     // A case that failed with a sheet open must not take the rest with it.
     for (const close of ['permissionCheck.change.cancel', 'subagent.close', 'subagent.list.close']) {
-      if (await isVisible(close).catch(() => false)) await byTestId(close).click().catch(() => undefined);
+      if (await isVisible(close).catch(() => false)) await closeSheet(close).catch(() => undefined);
     }
     // Nor may its run: a check nobody ends keeps the one model slot.
     if (await isVisible('composer.stop').catch(() => false)) await byTestId('composer.stop').click().catch(() => undefined);
@@ -128,7 +129,7 @@ describe('a permission check a person can watch, answer, stop and move', () => {
     await waitForRunDone(creds, conversationId, 60_000);
     const [result] = await getToolResults(creds, conversationId);
     expect(result).toMatchObject({ ok: true, permission: { by: 'asked', answer: 'allowed', outcome: 'answered' } });
-    await tap('subagent.close');
+    await closeSheet('subagent.close');
     await waitForAbsent('subagent.panel', 10_000);
     await waitForFreshText(`chat.toolCall.permission.${result.call_id}`, "Answered before auto mode's check had decided · you allowed it");
   });
@@ -142,7 +143,7 @@ describe('a permission check a person can watch, answer, stop and move', () => {
     await shot('permission-check-list');
     await tap(`subagent.list.${check.conversation_id}`);
     await waitForVisible('subagent.check.bar', 20_000);
-    await tap('subagent.close');
+    await closeSheet('subagent.close');
     await waitForVisible('permissionCheck.bar', 20_000);
 
     await tap('permissionCheck.deny');
@@ -155,7 +156,7 @@ describe('a permission check a person can watch, answer, stop and move', () => {
     await waitForFreshTextCaseless('subagent.list.checks.title', 'Permission checks · 1');
     await waitForFreshText(`subagent.list.${check.conversation_id}.status`, 'Stopped');
     await expectNeverPresent(['subagent.list.finished']);
-    await tap('subagent.list.close');
+    await closeSheet('subagent.list.close');
   });
 
   it('asks the person when they stop it, and moves this chat to another model from then on', async function () {

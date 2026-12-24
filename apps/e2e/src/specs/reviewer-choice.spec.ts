@@ -20,6 +20,7 @@ import {
   patchSandboxSettings,
   resetSandboxSettings,
   revealInSettings,
+  scrollThreadBackTo,
   sendInNewRun,
   sendMessage,
   signIn,
@@ -160,7 +161,7 @@ describe('choosing the model and effort of a review', () => {
     const { reviews } = (await res.json()) as { reviews: { id: string; model: string | null }[] };
     const byIt = reviews.find((r) => r.model === OTHER_MODEL);
     if (!byIt) throw new Error(`no review was made by the chosen model: ${JSON.stringify(reviews.map((r) => r.model))}`);
-    await scrollTo(`review.card.${byIt.id}`);
+    await scrollThreadBackTo(`review.card.${byIt.id}.open`);
     await waitForTextIn(`review.card.${byIt.id}`, OTHER_MODEL);
     await shot('reviewer-choice-review-card');
   });
