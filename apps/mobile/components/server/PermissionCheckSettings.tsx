@@ -1,17 +1,8 @@
-import { HStack } from '@/components/ui/hstack';
 import { VStack } from '@/components/ui/vstack';
 import { Text } from '@/components/ui/text';
-import { Pressable } from '@/components/ui/pressable';
 import type { InferenceSettings, ModelInfo } from '@loxaic/api-client';
 import type { ThinkingLevel } from '@loxaic/types';
 import { ReviewerChoice } from '@/components/settings/ReviewerChoice';
-
-const TIMEOUTS: { ms: number; label: string }[] = [
-  { ms: 30_000, label: '30 s' },
-  { ms: 60_000, label: '1 min' },
-  { ms: 90_000, label: '90 s' },
-  { ms: 180_000, label: '3 min' },
-];
 
 interface PermissionCheckSettingsProps {
   settings: InferenceSettings;
@@ -19,7 +10,6 @@ interface PermissionCheckSettingsProps {
   onUseRunModel: () => void;
   onPickModel: () => void;
   onEffort: (effort: ThinkingLevel | null) => void;
-  onTimeout: (ms: number) => void;
   unavailable?: boolean;
 }
 
@@ -37,13 +27,9 @@ export function PermissionCheckSettings({
   onUseRunModel,
   onPickModel,
   onEffort,
-  onTimeout,
   unavailable = false,
 }: PermissionCheckSettingsProps) {
   const model = settings.permissionCheckModel ?? null;
-  const timeout = settings.permissionCheckTimeoutMs;
-  // Set on the server's own command line, so the API refuses a change.
-  const timeoutPinned = settings.envOverrides.permissionCheckTimeoutMs === true;
   return (
     <VStack testID="inference.permissionCheck" space="xs" className="border-t border-border pt-4">
       <Text size="xs" className="text-muted-foreground">
@@ -68,37 +54,6 @@ export function PermissionCheckSettings({
         <Text size="xs" className="text-warning">
           On a single-GPU host, loading a different model may unload the one the run is using.
         </Text>
-      )}
-      {timeout !== undefined && (
-        <>
-          <Text testID="inference.permissionCheck.timeoutSummary" size="xs" className="text-muted-foreground">
-            If the check takes longer than {TIMEOUTS.find((c) => c.ms === timeout)?.label ?? `${String(Math.round(timeout / 1000))} s`}, the
-            command asks instead.
-          </Text>
-          {timeoutPinned && (
-            <Text testID="inference.permissionCheck.timeoutPinned" size="xs" className="text-muted-foreground">
-              Set to {String(Math.round(timeout / 1000))} s by PERMISSION_CHECK_TIMEOUT_MS on the server.
-            </Text>
-          )}
-          <HStack space="xs" className="flex-wrap">
-            {TIMEOUTS.map((choice) => {
-              const selected = timeout === choice.ms;
-              return (
-                <Pressable
-                  key={choice.ms}
-                  testID={`inference.permissionCheck.timeout.${String(choice.ms)}`}
-                  disabled={unavailable || timeoutPinned}
-                  onPress={() => { onTimeout(choice.ms); }}
-                  className={`rounded-full px-3 py-1.5 ${selected ? 'bg-primary/15' : 'bg-muted'} ${unavailable || timeoutPinned ? 'opacity-40' : ''}`}
-                >
-                  <Text size="sm" className={selected ? 'text-primary' : 'text-muted-foreground'}>
-                    {choice.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </HStack>
-        </>
       )}
     </VStack>
   );

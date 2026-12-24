@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ScrollView } from 'react-native';
-import { ArrowLeft, Bot, Square } from 'lucide-react-native';
-import { PermissionBar } from '@/components/agent/PermissionBar';
+import { ArrowLeft, Bot, ShieldCheck, Square } from 'lucide-react-native';
+import { WaitBar } from '@/components/agent/WaitBar';
 import { ReviewSheet } from '@/components/agent/ReviewSheet';
 import { MessageList } from '@/components/chat/MessageList';
 import { ReviewStatus } from '@/components/chat/ReviewStatus';
@@ -15,10 +15,11 @@ import { Spinner } from '@/components/ui/spinner';
 import { Text } from '@/components/ui/text';
 import { DisconnectedNote } from '@/components/shell/DisconnectedNote';
 import { useServerReachable } from '@/lib/connection';
-import type { SubAgentView } from '@/lib/subAgents';
+import { isPermissionCheck, type SubAgentView } from '@/lib/subAgents';
 import type { ChildTranscript } from '@/lib/subAgentTranscript';
 import type { Conversation } from '@/lib/types';
 import type { PermissionMode, RunReview } from '@loxaic/api-client';
+import type { WaitView } from '@/hooks/usePermissionChecks';
 import { useRunReviewDetail } from '@/hooks/useRunReviewDetail';
 import { reviewCardView, reviewLineMode } from '@/lib/progressReview';
 import { SubAgentStats } from './SubAgentStats';
@@ -31,10 +32,9 @@ interface SubAgentPanelProps {
   /** Whether this person may stop it or answer it — see SubAgentsUi. */
   canAct: boolean;
   onStop: () => void;
-  onAllow: () => void;
-  /** "Allow always" for the sub-agent's tool, where the screen offers it. */
-  onAllowAlways?: () => void;
-  onDeny: () => void;
+  /** The question it is waiting on, or its call being checked, and what can
+   * be done about it; null for none, and for someone who may not answer. */
+  wait: WaitView | null;
   onClose: () => void;
   /** The thread's mode selector, where there is one, so the bar can say
    * when the asking run is in another mode. */
@@ -60,7 +60,7 @@ interface SubAgentPanelProps {
  * There is no composer: nobody talks to a sub-agent but the agent that started
  * it. What a person can do here is watch, stop it, and answer what it asks.
  */
-export function SubAgentPanel({ view, transcript, stopping, canAct, onStop, onAllow, onAllowAlways, onDeny, onClose, selectorMode, reviews }: SubAgentPanelProps) {
+export function SubAgentPanel({ view, transcript, stopping, canAct, onStop, wait, onClose, selectorMode, reviews }: SubAgentPanelProps) {
   const reachable = useServerReachable();
   // One of its reviews, opened from its card. Shown in this panel in place of
   // the transcript, with a way back: no sheet goes over another, so the
@@ -97,7 +97,7 @@ export function SubAgentPanel({ view, transcript, stopping, canAct, onStop, onAl
   );
   const running = view?.status === 'running';
   const live = transcript?.live ?? null;
-  const approval = canAct ? view?.approval : undefined;
+  const isCheck = view !== null && isPermissionCheck(view);
   // Nothing to show yet: the history has not answered and the stream has not
   // been heard from. Said, rather than left as an empty sheet.
   const waiting = !!view && (transcript?.msgs.length ?? 0) === 0 && !transcript?.historyLoaded;
@@ -107,15 +107,15 @@ export function SubAgentPanel({ view, transcript, stopping, canAct, onStop, onAl
       open={view !== null}
       onClose={onClose}
       testIDBase="subagent"
-      icon={Bot}
-      eyebrow="Sub-agent"
+      icon={isCheck ? ShieldCheck : Bot}
+      eyebrow={isCheck ? 'Permission check' : 'Sub-agent'}
       title={view?.description ?? ''}
       scroll={false}
       headerActions={
         running && canAct ? (
           <Pressable
             testID="subagent.panel.stop"
-            accessibilityLabel="Stop this sub-agent"
+            accessibilityLabel={isCheck ? 'Stop this check' : 'Stop this sub-agent'}
             disabled={stopping || !reachable}
             onPress={onStop}
             className={`flex-row items-center gap-1.5 rounded-md border border-destructive/40 px-2.5 py-1.5 web:hover:bg-destructive/10 ${stopping || !reachable ? 'opacity-40' : ''}`}
@@ -128,27 +128,11 @@ export function SubAgentPanel({ view, transcript, stopping, canAct, onStop, onAl
         ) : null
       }
       footer={
-        approval ? (
+        wait ? (
           // Out to the sheet's edges, like the bar under a thread: the footer
           // box pads, and a tinted bar with a margin round it reads as a card.
           <Box className="-mx-4 -mb-4 -mt-3">
-            <PermissionBar
-              key={`${approval.streamId}:${approval.callId}`}
-              testIDBase="subagent.permission"
-              detailsSheet={false}
-              tool={approval.tool}
-              args={approval.args}
-              deadline={approval.deadline}
-              mode={approval.mode}
-              selectorMode={selectorMode}
-              granterUserId={approval.granterUserId}
-              rules={approval.rules}
-              check={approval.check}
-              answering={approval.answeringAt !== undefined}
-              onAllow={onAllow}
-              onAllowAlways={onAllowAlways}
-              onDeny={onDeny}
-            />
+            <WaitBar view={wait} testIDBase="subagent.permission" checkTestIDBase="subagent.check" selectorMode={selectorMode} inPanel />
           </Box>
         ) : null
       }

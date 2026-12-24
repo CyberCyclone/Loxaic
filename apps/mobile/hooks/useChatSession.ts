@@ -11,6 +11,7 @@ import {
   stopStream,
   approveTool,
   denyTool,
+  retryCheck,
   deleteConversation,
   getConversations,
   getMessages,
@@ -50,9 +51,11 @@ import {
   toPendingApproval,
   withAnswering,
   withoutAnswering,
+  type Answerable,
+  type CheckingCall,
   type PendingApproval,
 } from '@/lib/pendingWaits';
-import { checkingAfterEvent, checkingFromSnapshot, type CheckingCall } from '@/lib/agentRunState';
+import { checkingAfterEvent, checkingFromSnapshot } from '@/lib/agentRunState';
 import { reviewingAfterEvent } from '@/lib/progressReview';
 import { useRunReviewState } from './useRunReviewState';
 import { followsTurnStarted, isNoRoom, lostSendNote, newClientRef, noRoomNotice, PendingSends, retrySend, settledByTurnStarted, type NoRoomNotice } from '@/lib/noRoom';
@@ -291,6 +294,19 @@ export function useChatSession(
   /** The call auto mode's permission check is judging, per conversation:
    * the run is busy, and says nothing else while it lasts. */
   const [checkingByConv, setCheckingByConv] = useState<Partial<Record<string, CheckingCall>>>({});
+  const checkingByConvRef = useRef<Partial<Record<string, CheckingCall>>>({});
+  checkingByConvRef.current = checkingByConv;
+  /** Changes whatever a person could answer in one conversation: its
+   * approval, and its call under the permission check. */
+  const updateWaits = useCallback((convId: string, update: <T extends PendingApproval | CheckingCall>(wait: T) => T | null) => {
+    const apply = <T extends PendingApproval | CheckingCall>(prev: Partial<Record<string, T>>): Partial<Record<string, T>> => {
+      const have = prev[convId];
+      const next = have && update(have);
+      return next && next !== have ? { ...prev, [convId]: next } : prev;
+    };
+    setPendingApprovalByConv(apply);
+    setCheckingByConv(apply);
+  }, []);
   /** When each conversation last asked for a run afresh because the server
    * said it waits on a person this device has no prompt for. */
   const restoreAskedAtRef = useRef<Partial<Record<string, number>>>({});
@@ -863,7 +879,7 @@ export function useChatSession(
             return { ...prev, [convId]: next };
           });
           setCheckingByConv((prev) => {
-            const next = checkingFromSnapshot(event.snapshot, event.status, event.stream_id);
+            const next = pendingAfterSnapshot(prev[convId], checkingFromSnapshot(event.snapshot, event.status, event.stream_id));
             if (!next) {
               if (!(convId in prev)) return prev;
               return Object.fromEntries(Object.entries(prev).filter(([key]) => key !== convId));
@@ -1026,8 +1042,8 @@ export function useChatSession(
             ...prev,
             [convId]: toPendingApproval(inner, Date.now(), undefined, event.stream_id),
           }));
-        } else if (inner.kind === 'tool.result' || inner.kind === 'approval.resolved') {
-          // Answered (here or elsewhere), or over: the server's word, never
+        } else if (inner.kind === 'tool.result' || inner.kind === 'approval.resolved' || inner.kind === 'check.start') {
+          // Answered (here or elsewhere), being checked again, or over: the server's word, never
           // the send, is what takes the prompt away.
           setPendingApprovalByConv((prev) => {
             if (!settlesApproval(prev[convId], inner)) return prev;
@@ -1109,13 +1125,13 @@ export function useChatSession(
         // An answer that reached nothing: answered elsewhere, withdrawn, or
         // the run is over. The prompt is offered again and the run asked for
         // afresh, which removes it if it is really gone.
-        for (const [convId, pending] of Object.entries(pendingApprovalByConvRef.current)) {
-          if (!staleFor(pending, event.call_id, event.stream_id)) continue;
-          setPendingApprovalByConv((prev) => {
-            const next = withoutAnswering(prev[convId]);
-            return next && next !== prev[convId] ? { ...prev, [convId]: next } : prev;
-          });
-          resyncRun(convId, event.stream_id ?? pending?.streamId);
+        const waiting: Partial<Record<string, Answerable>>[] = [pendingApprovalByConvRef.current, checkingByConvRef.current];
+        for (const waits of waiting) {
+          for (const [convId, wait] of Object.entries(waits)) {
+            if (!staleFor(wait, event.call_id, event.stream_id)) continue;
+            updateWaits(convId, withoutAnswering);
+            resyncRun(convId, event.stream_id ?? wait?.streamId);
+          }
         }
         // Or a sub-agent's question answered here.
         onSubAgentStale(event.call_id, event.stream_id);
@@ -1295,7 +1311,7 @@ export function useChatSession(
       untrackSocket(SOCKET_KEY);
       wsRef.current?.close();
     };
-  }, [token, endpoint, serverKey, setActiveId, showToast, clearStream, setStreamingByConv, promotePendingUserMsg, hasOlderHistory, isSubAgentConv, onSubAgentEvent, onSubAgentSync, onSubAgentStreamSync, onSubAgentStreamEvent, onSubAgentStreamEnd, resubscribeSubAgents, forgetSpawnedBy, forgetRemovedCursor, observeRunNotice, onRunSocketOpen, runLimits, loadRunReviews, onReviewSync, onReviewEvent, onReviewEnd, onNotice, resyncRun, onSubAgentStale]);
+  }, [token, endpoint, serverKey, setActiveId, showToast, clearStream, setStreamingByConv, promotePendingUserMsg, hasOlderHistory, isSubAgentConv, onSubAgentEvent, onSubAgentSync, onSubAgentStreamSync, onSubAgentStreamEvent, onSubAgentStreamEnd, resubscribeSubAgents, forgetSpawnedBy, forgetRemovedCursor, observeRunNotice, onRunSocketOpen, runLimits, loadRunReviews, onReviewSync, onReviewEvent, onReviewEnd, onNotice, resyncRun, onSubAgentStale, updateWaits]);
 
   const handleSend = useCallback(
     (text: string, model: string, attachments?: AttachmentRef[]) => {
@@ -1475,12 +1491,8 @@ export function useChatSession(
    * end) — or it turns out not to have, and the prompt comes back. */
   const markAnswering = useCallback((convId: string, callId: string) => {
     const now = Date.now();
-    setPendingApprovalByConv((prev) => {
-      const have = prev[convId];
-      const next = withAnswering(have, callId, now);
-      return next && next !== have ? { ...prev, [convId]: next } : prev;
-    });
-  }, []);
+    updateWaits(convId, (wait) => withAnswering(wait, callId, now));
+  }, [updateWaits]);
 
   // An answer the server has not confirmed in time is not trusted: the prompt
   // comes back with its buttons, and the run is asked for afresh, which either
@@ -1489,23 +1501,23 @@ export function useChatSession(
   // run waiting on someone who believed they had answered.
   useEffect(() => {
     const timers: ReturnType<typeof setTimeout>[] = [];
-    for (const [convId, pending] of Object.entries(pendingApprovalByConv)) {
-      const sentAt = pending?.answeringAt;
-      if (!pending || sentAt === undefined) continue;
-      timers.push(
-        setTimeout(() => {
-          setPendingApprovalByConv((prev) => {
-            const have = prev[convId];
-            if (have?.callId !== pending.callId || have.answeringAt !== sentAt) return prev;
-            const next = withoutAnswering(have);
-            return next ? { ...prev, [convId]: next } : prev;
-          });
-          resyncRun(convId, pending.streamId);
-        }, Math.max(0, sentAt + ANSWER_CONFIRM_MS - Date.now())),
-      );
+    const waiting: Partial<Record<string, Answerable>>[] = [pendingApprovalByConv, checkingByConv];
+    for (const waits of waiting) {
+      for (const [convId, pending] of Object.entries(waits)) {
+        const sentAt = pending?.answeringAt;
+        if (!pending || sentAt === undefined) continue;
+        timers.push(
+          setTimeout(() => {
+            updateWaits(convId, (wait) =>
+              wait.callId === pending.callId && wait.answeringAt === sentAt ? withoutAnswering(wait) : wait,
+            );
+            resyncRun(convId, pending.streamId);
+          }, Math.max(0, sentAt + ANSWER_CONFIRM_MS - Date.now())),
+        );
+      }
     }
     return () => { timers.forEach(clearTimeout); };
-  }, [pendingApprovalByConv, resyncRun]);
+  }, [pendingApprovalByConv, checkingByConv, updateWaits, resyncRun]);
 
   // The dialog closes only once the answer is on the wire. Every return from
   // the background replaces the socket, and someone coming back *because* a
@@ -1518,7 +1530,9 @@ export function useChatSession(
   const approvalStream = useCallback((callId: string): string | undefined => {
     const id = activeIdRef.current;
     if (!id) return undefined;
-    return approvalStreamId(pendingApprovalByConvRef.current[id], callId, streamingByConvRef.current[id]?.streamId);
+    // The question on screen, else the call still being checked.
+    const wait = pendingApprovalByConvRef.current[id] ?? checkingByConvRef.current[id];
+    return approvalStreamId(wait, callId, streamingByConvRef.current[id]?.streamId);
   }, []);
 
   const handleApprove = useCallback(
@@ -1535,6 +1549,19 @@ export function useChatSession(
   const handleDeny = useCallback(
     (callId: string) => {
       if (isOffline() || !wsRef.current || !denyTool(wsRef.current, callId, approvalStream(callId))) {
+        showToast(NOT_SENT_RECONNECTING, 4000);
+        return;
+      }
+      if (activeIdRef.current) markAnswering(activeIdRef.current, callId);
+    },
+    [approvalStream, markAnswering, showToast],
+  );
+
+  /** Has a call checked again — see useAgentSession. */
+  const handleRetryCheck = useCallback(
+    (callId: string) => {
+      const stream = approvalStream(callId);
+      if (isOffline() || !wsRef.current || !stream || !retryCheck(wsRef.current, stream, callId)) {
         showToast(NOT_SENT_RECONNECTING, 4000);
         return;
       }
@@ -1788,6 +1815,7 @@ export function useChatSession(
     handleNewChat,
     handleApprove,
     handleDeny,
+    handleRetryCheck,
     handleAllowAlways,
     /** Every thread's sub-agents, and the open panel's transcript. */
     subAgents,

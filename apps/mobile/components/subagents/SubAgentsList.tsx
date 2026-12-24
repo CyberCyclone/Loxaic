@@ -1,4 +1,4 @@
-import { Bot, ChevronRight } from 'lucide-react-native';
+import { Bot, ChevronRight, ShieldCheck } from 'lucide-react-native';
 import { ReviewSheet } from '@/components/agent/ReviewSheet';
 import { Box } from '@/components/ui/box';
 import { Button, ButtonText } from '@/components/ui/button';
@@ -9,7 +9,7 @@ import { Pressable } from '@/components/ui/pressable';
 import { Text } from '@/components/ui/text';
 import { VStack } from '@/components/ui/vstack';
 import { TRUNCATE_TEXT } from '@/lib/truncate';
-import type { SubAgentView } from '@/lib/subAgents';
+import { isPermissionCheck, type SubAgentView } from '@/lib/subAgents';
 import { SubAgentStats } from './SubAgentStats';
 
 interface SubAgentsListProps {
@@ -29,13 +29,18 @@ interface SubAgentsListProps {
  * This thread's sub-agents, from the ⋮ menu: the ones running now, then the
  * ones that have finished. Choosing one opens the same panel its card does.
  *
+ * A permission check under way is listed with them, since it is what the run
+ * is waiting for; the ones that have finished have a section of their own,
+ * so a run of many commands does not bury its sub-agents.
+ *
  * Finished ones are listed too, on purpose: a sub-agent's card scrolls away
  * with the conversation, and this is the other way back to what it did.
  */
 export function SubAgentsList({ open, subAgents, unavailable = false, onRetry, isStopping, onOpen, onClose }: SubAgentsListProps) {
   const reachable = useServerReachable();
   const running = subAgents.filter((s) => s.status === 'running');
-  const finished = subAgents.filter((s) => s.status !== 'running');
+  const finished = subAgents.filter((s) => s.status !== 'running' && !isPermissionCheck(s));
+  const checks = subAgents.filter((s) => s.status !== 'running' && isPermissionCheck(s));
   return (
     <ReviewSheet
       open={open}
@@ -84,6 +89,9 @@ export function SubAgentsList({ open, subAgents, unavailable = false, onRetry, i
           {finished.length > 0 && (
             <Section title="Finished" testID="subagent.list.finished" items={finished} isStopping={isStopping} onOpen={onOpen} />
           )}
+          {checks.length > 0 && (
+            <Section title="Permission checks" testID="subagent.list.checks" items={checks} isStopping={isStopping} onOpen={onOpen} />
+          )}
         </VStack>
       )}
     </ReviewSheet>
@@ -119,12 +127,12 @@ function Section({
         <Pressable
           key={view.conversation_id}
           testID={`subagent.list.${view.conversation_id}`}
-          accessibilityLabel={`Open sub-agent: ${view.description}`}
+          accessibilityLabel={`Open ${isPermissionCheck(view) ? 'permission check' : 'sub-agent'}: ${view.description}`}
           onPress={() => { onOpen(view.conversation_id); }}
           className="rounded-md border border-border bg-card px-3 py-2.5 web:hover:bg-muted/50"
         >
           <HStack space="sm" className="min-w-0 items-center">
-            <Icon as={Bot} size="sm" className={view.status === 'running' ? 'text-primary' : 'text-muted-foreground'} />
+            <Icon as={isPermissionCheck(view) ? ShieldCheck : Bot} size="sm" className={view.status === 'running' ? 'text-primary' : 'text-muted-foreground'} />
             <VStack space="xs" className="min-w-0 flex-1">
               <Text size="sm" className="font-medium text-foreground" numberOfLines={1} style={TRUNCATE_TEXT}>
                 {view.description}

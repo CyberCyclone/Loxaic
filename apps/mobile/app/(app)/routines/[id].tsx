@@ -19,14 +19,15 @@ import { useShell } from '@/components/shell/AppShell';
 import { ThreadList } from '@/components/chat/ThreadList';
 import { MessageList } from '@/components/chat/MessageList';
 import { CHAT_APPROVAL_IDS } from '@/components/agent/ToolApprovalSheet';
-import { PermissionBar } from '@/components/agent/PermissionBar';
+import { WaitBar } from '@/components/agent/WaitBar';
+import { ChangeCheckSheet } from '@/components/agent/ChangeCheckSheet';
+import { usePermissionChecks } from '@/hooks/usePermissionChecks';
 import { RunStatusLine } from '@/components/chat/RunStatusLine';
 import { ToolCardStatesContext } from '@/components/chat/ToolCardStates';
 import { threadRunView } from '@/lib/runPhase';
 import { ReviewStatus } from '@/components/chat/ReviewStatus';
 import { LocationPrompt } from '@/components/chat/LocationPrompt';
 import { deviceRequestKey } from '@/lib/deviceRequest';
-import { approvalKey } from '@/lib/pendingWaits';
 import { DeleteConversationModal } from '@/components/chat/DeleteConversationModal';
 import { NoRoomModal } from '@/components/chat/NoRoomModal';
 import { RewindModal } from '@/components/chat/RewindModal';
@@ -35,6 +36,7 @@ import { useRewindRetry, type ComposerSeed } from '@/hooks/useRewindRetry';
 import { Composer } from '@/components/composer/Composer';
 import { useChatSession, toConversation, type ChatScope } from '@/hooks/useChatSession';
 import { useModels } from '@/hooks/useModels';
+import { useRecentModels } from '@/hooks/useRecentModels';
 import { useContextUsage } from '@/hooks/useContextUsage';
 import { useServerConfig } from '@/hooks/useServerConfig';
 import { useSession } from '@/lib/session';
@@ -78,7 +80,8 @@ export default function RoutineChatScreen() {
   const breakpoint = useBreakpoint();
   const { showToast } = useToastHelper();
   const { config } = useServerConfig();
-  const { getName, getWindow, isKnown } = useModels(token);
+  const { models, loading: modelsLoading, error: modelsError, refresh: refreshModels, getName, getWindow, isKnown } = useModels(token);
+  const { recentModels } = useRecentModels(token);
 
   const params = useLocalSearchParams<{ id: string; c?: string; history?: string }>();
   const routineId = params.id;
@@ -188,6 +191,7 @@ export default function RoutineChatScreen() {
     handleApprove,
     handleDeny,
     handleAllowAlways,
+    handleRetryCheck,
     handleDelete,
     history,
     noRoom,
@@ -201,7 +205,6 @@ export default function RoutineChatScreen() {
   // agent.tsx. A routine's chats belong to their owner alone, so whoever is
   // looking at one may stop its sub-agents and answer them.
   const subAgents = useSubAgents(subAgentState, activeConv?.id ?? null, activeConv !== null);
-  const childApproval = pendingApproval ? null : subAgents.approvalChild;
   // The chat's progress reviews: their cards, the panel one opens, and those
   // of the sub-agent whose panel is open.
   const runReviews = useRunReviews(runReviewState, activeConv?.id ?? null, subAgents.panel.view?.conversation_id ?? null);
@@ -209,7 +212,19 @@ export default function RoutineChatScreen() {
   // sheet gives way to the run's own approval. A sub-agent's waits while its
   // panel is open: the question is in the panel's footer then.
   const sheetOpen = subAgents.listOpen || subAgents.panel.view !== null || runReviews.sheetOpen;
-  const shownApproval = pendingApproval ?? (sheetOpen ? null : (childApproval?.approval ?? null));
+  const checks = usePermissionChecks({
+    conversationId: activeConv?.id ?? null,
+    subAgents,
+    approval: pendingApproval,
+    checking,
+    canAct: activeConv !== null,
+    approve: handleApprove,
+    allowAlways: handleAllowAlways,
+    deny: handleDeny,
+    retry: handleRetryCheck,
+  });
+  const shownBar = sheetOpen && !pendingApproval ? null : checks.bar;
+  const shownApproval = shownBar?.shown.kind === 'approval' ? shownBar.shown.wait : null;
   const closeSubAgentPanel = subAgents.panel.close;
   const closeSubAgentList = subAgents.closeList;
   const closeReviewPanel = runReviews.panel.close;
@@ -551,36 +566,13 @@ export default function RoutineChatScreen() {
           {/* What the run is doing or waiting for, for as long as it goes. */}
           <RunStatusLine view={runView.phase} />
           {/* The run's own question, or a sub-agent's, saying which asks. */}
-          {shownApproval ? (
-            <PermissionBar
-              key={approvalKey(shownApproval)}
-              testIDBase="chat.approval"
-              ids={CHAT_APPROVAL_IDS}
-              denyLabel="Reject"
-              tool={shownApproval.tool}
-              args={shownApproval.args}
-              deadline={shownApproval.deadline}
-              source={pendingApproval ? undefined : childApproval?.description}
-              reason={pendingApproval ? approvalReason : childApproval ? `Sub-agent task: ${childApproval.description}` : undefined}
-              mode={shownApproval.mode}
-              granterUserId={shownApproval.granterUserId}
-              rules={shownApproval.rules}
-              check={shownApproval.check}
-              answering={shownApproval.answeringAt !== undefined}
-              onAllow={() => {
-                if (pendingApproval) handleApprove(pendingApproval.callId);
-                else if (childApproval) subAgents.answer(childApproval.conversation_id, true);
-              }}
-              onAllowAlways={() => {
-                if (pendingApproval) handleAllowAlways(pendingApproval.callId);
-                else if (childApproval) subAgents.answer(childApproval.conversation_id, true, true);
-              }}
-              onDeny={() => {
-                if (pendingApproval) handleDeny(pendingApproval.callId);
-                else if (childApproval) subAgents.answer(childApproval.conversation_id, false);
-              }}
-            />
-          ) : null}
+          <WaitBar
+            view={shownBar}
+            testIDBase="chat.approval"
+            ids={CHAT_APPROVAL_IDS}
+            denyLabel="Reject"
+            reason={shownBar?.shown.child ? `Sub-agent task: ${shownBar.shown.child.description}` : approvalReason}
+          />
           {/* A follow-up here is a chat run, which can ask for the location. */}
           {pendingDevice ? (
             <LocationPrompt key={deviceRequestKey(pendingDevice)} pending={pendingDevice} action={locationAction} onAnswer={answerLocation} />
@@ -636,10 +628,17 @@ export default function RoutineChatScreen() {
         stopping={subAgents.panel.stopping}
         canAct={subAgents.ui.canAct}
         onStop={subAgents.panel.stop}
-        onAllow={subAgents.panel.allow}
-        onDeny={subAgents.panel.deny}
+        wait={checks.panel}
         onClose={subAgents.panel.close}
         reviews={runReviews.childList}
+      />
+      <ChangeCheckSheet
+        {...checks.change}
+        models={models}
+        modelsLoading={modelsLoading}
+        modelsError={modelsError}
+        onRefreshModels={() => { void refreshModels(); }}
+        recentModels={recentModels}
       />
       <RunReviewPanel
         review={runReviews.panel.review}

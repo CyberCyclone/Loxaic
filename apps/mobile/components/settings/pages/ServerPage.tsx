@@ -111,14 +111,13 @@ export function ServerPage() {
         )}
 
         {/* Hidden against a server that predates the permission check. */}
-        {inference.permissionCheckTimeoutMs !== undefined && (
+        {inference.permissionCheckModel !== undefined && (
           <PermissionCheckSettings
             settings={inference}
             models={models}
             onUseRunModel={() => { void updateInference({ permissionCheckModel: null }); }}
             onPickModel={() => { setPickingCheckModel(true); }}
             onEffort={(effort) => { void updateInference({ permissionCheckEffort: effort }); }}
-            onTimeout={(ms) => { void updateInference({ permissionCheckTimeoutMs: ms }); }}
             unavailable={!reachable}
           />
         )}

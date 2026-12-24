@@ -7,11 +7,11 @@ import { MessageList, type MessageActions, type MessageHistory } from '@/compone
 import { RunHeader } from './RunHeader';
 import { ModeSwitch } from './ModeSwitch';
 import { PlanningBanner } from './PlanningBanner';
-import { PermissionBar } from './PermissionBar';
+import { WaitBar } from './WaitBar';
 import { ReviewStatus } from '@/components/chat/ReviewStatus';
 import type { Conversation, AgentMode } from '@/lib/types';
-import type { RunState, PendingApproval } from '@/hooks/useAgentSession';
-import { approvalKey } from '@/lib/pendingWaits';
+import type { RunState } from '@/hooks/useAgentSession';
+import type { WaitView } from '@/hooks/usePermissionChecks';
 import { reviewLineMode } from '@/lib/progressReview';
 import { RunStatusLine } from '@/components/chat/RunStatusLine';
 import { ToolCardStatesContext } from '@/components/chat/ToolCardStates';
@@ -29,10 +29,9 @@ interface AgentStreamProps {
   promptStats?: PromptStats | null;
   queuePosition?: number | null;
   responseStartedAt?: number | null;
-  pendingApproval: PendingApproval | null;
-  /** Set when the approval shown is a sub-agent's rather than the run's own:
-   * its description, so the bar says who is asking. */
-  approvalSource?: string;
+  /** What the run, or one of its sub-agents, is asking or could be answered
+   * about, and what can be done — see `usePermissionChecks`. */
+  wait: WaitView | null;
   /** A progress review of the run under way, and how; null when none is. */
   reviewing?: ReviewMode | null;
   /** The run's progress reviews, as cards in the thread — see MessageList. */
@@ -45,10 +44,6 @@ interface AgentStreamProps {
   promptCache?: PromptCacheStatus | null;
   /** Rewind and Retry — see MessageList. */
   actions?: MessageActions | null;
-  onAllow: () => void;
-  /** "Allow always" on the bar (#266) — see PermissionBar. */
-  onAllowAlways: () => void;
-  onDeny: () => void;
   /** What the run is doing or waiting for, and each call's card state, from
    * `threadRunView` — the same decision chat makes. */
   phase?: RunPhaseView | null;
@@ -65,17 +60,13 @@ export function AgentStream({
   promptStats,
   queuePosition,
   responseStartedAt,
-  pendingApproval,
-  approvalSource,
+  wait,
   reviewing = null,
   reviews,
   history,
   stageCard,
   promptCache,
   actions = null,
-  onAllow,
-  onAllowAlways,
-  onDeny,
   phase = null,
   cardStates = null,
 }: AgentStreamProps) {
@@ -125,24 +116,7 @@ export function AgentStream({
       {mode === 'planning' && <PlanningBanner />}
       {/* What the run is doing or waiting for, for as long as it goes. */}
       <RunStatusLine view={phase} />
-      {pendingApproval && (
-        <PermissionBar
-          key={approvalKey(pendingApproval)}
-          tool={pendingApproval.tool}
-          args={pendingApproval.args}
-          deadline={pendingApproval.deadline}
-          source={approvalSource}
-          mode={pendingApproval.mode}
-          selectorMode={mode}
-          granterUserId={pendingApproval.granterUserId}
-          rules={pendingApproval.rules}
-          check={pendingApproval.check}
-          answering={pendingApproval.answeringAt !== undefined}
-          onAllow={onAllow}
-          onAllowAlways={onAllowAlways}
-          onDeny={onDeny}
-        />
-      )}
+      <WaitBar view={wait} selectorMode={mode} />
       {/* Only for a review an older server sent no card for: the card in the
           thread says it otherwise. */}
       <ReviewStatus mode={reviewLineMode(reviewing, reviews)} />

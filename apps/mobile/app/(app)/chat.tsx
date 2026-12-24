@@ -17,12 +17,15 @@ import { FavouriteQuestions } from '@/components/chat/FavouriteQuestions';
 import { LocationPrompt } from '@/components/chat/LocationPrompt';
 import { deviceRequestKey } from '@/lib/deviceRequest';
 import { CHAT_APPROVAL_IDS } from '@/components/agent/ToolApprovalSheet';
-import { PermissionBar } from '@/components/agent/PermissionBar';
+import { WaitBar } from '@/components/agent/WaitBar';
+import { ChangeCheckSheet } from '@/components/agent/ChangeCheckSheet';
+import { SubAgentPanel } from '@/components/subagents/SubAgentPanel';
+import { usePermissionChecks } from '@/hooks/usePermissionChecks';
+import { useSubAgents } from '@/hooks/useSubAgents';
 import { RunStatusLine } from '@/components/chat/RunStatusLine';
 import { ToolCardStatesContext } from '@/components/chat/ToolCardStates';
 import { threadRunView } from '@/lib/runPhase';
 import { ReviewStatus } from '@/components/chat/ReviewStatus';
-import { approvalKey } from '@/lib/pendingWaits';
 import { useRunReviews } from '@/hooks/useRunReviews';
 import { RunReviewContext } from '@/components/chat/RunReviewContext';
 import { RunReviewPanel } from '@/components/chat/RunReviewPanel';
@@ -101,6 +104,8 @@ export default function ChatScreen() {
     handleApprove,
     handleDeny,
     handleAllowAlways,
+    handleRetryCheck,
+    subAgents: subAgentState,
     handleFork,
     handleDelete,
     handleRename,
@@ -256,6 +261,21 @@ export default function ChatScreen() {
   const approvalReason = pendingApproval
     ? activeConv?.msgs.find((m) => m.tools?.some((t) => t.callId === pendingApproval.callId))?.text
     : undefined;
+  // A chat has no sub-agents, but its permission checks are kept as they are:
+  // the panel one opens, and what can be done about the call it judges.
+  const canAct = Boolean(activeConv && canEdit(activeConv));
+  const subAgents = useSubAgents(subAgentState, activeId, canAct);
+  const checks = usePermissionChecks({
+    conversationId: activeId,
+    subAgents,
+    approval: pendingApproval,
+    checking,
+    canAct,
+    approve: handleApprove,
+    allowAlways: handleAllowAlways,
+    deny: handleDeny,
+    retry: handleRetryCheck,
+  });
   // This chat's progress reviews: their cards in the thread and the panel
   // one opens. The panel is only for reading, so it gives way to an approval
   // rather than keeping one waiting behind it.
@@ -446,29 +466,9 @@ export default function ChatScreen() {
         <ReviewStatus mode={reviewLineMode(reviewing, runReviews.list)} />
         {/* What the run is doing or waiting for, for as long as it goes. */}
         <RunStatusLine view={runView.phase} />
-        {/* The run waiting on the person's permission: how to answer. */}
-        {pendingApproval ? (
-          <PermissionBar
-            // A new question is a new bar: re-rendering one in place could
-            // carry a tap meant for the last request onto the next.
-            key={approvalKey(pendingApproval)}
-            testIDBase="chat.approval"
-            ids={CHAT_APPROVAL_IDS}
-            denyLabel="Reject"
-            tool={pendingApproval.tool}
-            args={pendingApproval.args}
-            deadline={pendingApproval.deadline}
-            reason={approvalReason}
-            mode={pendingApproval.mode}
-            granterUserId={pendingApproval.granterUserId}
-            rules={pendingApproval.rules}
-            check={pendingApproval.check}
-            answering={pendingApproval.answeringAt !== undefined}
-            onAllow={() => { handleApprove(pendingApproval.callId); }}
-            onAllowAlways={() => { handleAllowAlways(pendingApproval.callId); }}
-            onDeny={() => { handleDeny(pendingApproval.callId); }}
-          />
-        ) : null}
+        {/* The run waiting on the person's permission, or a call auto mode is
+            checking: how to answer. */}
+        <WaitBar view={checks.bar} testIDBase="chat.approval" ids={CHAT_APPROVAL_IDS} denyLabel="Reject" reason={approvalReason} />
         {/* The run asking for the person's location (get_location). */}
         {pendingDevice ? (
           <LocationPrompt key={deviceRequestKey(pendingDevice)} pending={pendingDevice} action={locationAction} onAnswer={answerLocation} />
@@ -522,6 +522,23 @@ export default function ChatScreen() {
         </>
       )}
 
+      <SubAgentPanel
+        view={subAgents.panel.view}
+        transcript={subAgents.panel.transcript}
+        stopping={subAgents.panel.stopping}
+        canAct={canAct}
+        onStop={subAgents.panel.stop}
+        wait={checks.panel}
+        onClose={subAgents.panel.close}
+      />
+      <ChangeCheckSheet
+        {...checks.change}
+        models={models}
+        modelsLoading={modelsLoading}
+        modelsError={modelsError}
+        onRefreshModels={() => { void refreshModels(); }}
+        recentModels={recentModels}
+      />
       <RunReviewPanel
         review={runReviews.panel.review}
         detail={runReviews.panel.detail}
