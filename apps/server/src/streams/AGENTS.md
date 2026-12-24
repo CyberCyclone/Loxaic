@@ -98,8 +98,7 @@ The stream log, run registry and conversation authorization shared by every run 
 - A standing grant comes only from `always: true` and only from the run's sender (`always && answeredBy === userId`); an editor's "always" approves once.
 - `approval.request` carries the run's `mode` and `granter_user_id`; clients must not infer either.
 - Emit `approval.resolved` the moment a person answers, inside the slot's yield; never for a timeout, a stop or a re-gate. `foldSnapshot` drops the prompt on it.
-- `check.start` (twice: at once, then with its conversation) and one `check.end` bracket every permission check. `foldSnapshot` keeps `checking` between them; `ws/delivery.ts` drops it from a finished run's snapshot.
-- A check under way is in `RunHandle.checks` (`setRunCheck`), never `approvals`: the run is working, not waiting on anyone.
+- `check.start` (twice: at once, then with its conversation) and one `check.end` bracket every permission check. One under way is in `RunHandle.checks`, never `approvals`: the run is working, not waiting on anyone.
 - An approval has no deadline (no timer, no `timeout_ms`/`expires_at`) unless the run is `scheduled` (a routine's run, and its sub-agents via `SubagentParent.scheduled`); a location request always has one (`locationDeadline`).
 - Read a run's mode live (`liveMode()` / `ctx.mode()`, a child's from `getRun(parent.streamId)` as it registers), never a value captured earlier; change it only through `setRunMode`, which moves only between manual and auto (`liveModeAfter`) and re-gates every waiting approval. Prompt, tools and the planning nudge use the start mode. Whatever opens a run's producer calls `startModeLog`.
 
@@ -115,7 +114,7 @@ The stream log, run registry and conversation authorization shared by every run 
 
 - Offer `subagent` on the agent surface and in routines only; never in chat or to a child.
 - A child is its own conversation row (`kind: "subagent"`), never rows in the parent's. It shares only, via `role`: the parent's sandbox (`workspaceConvId`), the parent's MCP state, the parent run's sender as `userId`, and the parent's abort signal.
-- A permission check is a child too (`SubAgentInfo.role: "check"`, `runs/checkRun.ts`), always of the thread, even for a sub-agent's call. Never count, list or bind it as a sub-agent.
+- A permission check is a child too (`role: "check"`, `checkRun.ts`), always of the thread, even for a sub-agent's call. Never count or bind it as a sub-agent.
 - A child: no plan tools or nudge (`subagentSystemPrompt`, never `planningSystemPrompt`), told to answer on any progress review but `progressing`, no request shape, no after-turn compaction, never extends a context stage.
 
 ### Tests
