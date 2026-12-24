@@ -487,6 +487,7 @@ describe('sub-agents', () => {
   it('allows a sub-agent’s tool from the parent’s bar, and the tool runs', async function () {
     this.timeout(4 * 60_000);
 
+    await goToSurface('agent');
     await startNewAgentRun();
     await tap('agent.mode.manual');
     const convId = await sendInNewRun(creds, APPROVAL_SUBAGENT_PROMPT);
@@ -603,9 +604,9 @@ describe('sub-agents', () => {
     // Both the settings row and the Sub-agents section are below the fold on
     // a phone; on a desktop these scrolls find them already in view.
     const native = platform() === 'ios' || platform() === 'android';
-    // Down the edge of the page: a drag that starts in the reviewer's
-    // instructions scrolls that text box and leaves the page where it was.
-    const down = (id: string) => scrollTo(id, 20_000, 0.98);
+    // Past the reviewer's instructions, a text box that takes any drag begun
+    // in it.
+    const down = (id: string) => scrollTo(id, 20_000, 0.5, [0.5, 0.85]);
     if (native) await scrollTo('settings.nav.checkins');
     await tap('settings.nav.checkins');
     await waitForVisible('checkins.scroll');

@@ -337,7 +337,7 @@ export async function closeKeyboard(): Promise<void> {
   await browser.pause(400);
 }
 
-export async function scrollTo(id: string, timeout = 20_000, across = 0.5): Promise<void> {
+export async function scrollTo(id: string, timeout = 20_000, across = 0.5, starts = [0.55]): Promise<void> {
   const p = platform();
   if (p === 'web' || p === 'electron') {
     await byTestId(id).waitForExist({ timeout });
@@ -349,7 +349,11 @@ export async function scrollTo(id: string, timeout = 20_000, across = 0.5): Prom
   // A drag through the middle of the screen moves whatever is there — an open
   // sheet's body, or the screen itself. `across` moves the drag sideways for a
   // screen with two scrolling panes side by side (the admin screen), where
-  // the middle is the line between them. XCUITest's own `mobile: scroll` with a
+  // the middle is the line between them. `starts` are the heights the drags
+  // begin at, in turn: a drag that begins in a multi-line text box scrolls that
+  // and not the page, so a page with one needs two heights further apart than
+  // the box is tall. (Never the screen's edge: a slow drag there is Android's
+  // Back.) XCUITest's own `mobile: scroll` with a
   // predicate gave up after one page inside a modal; UiScrollable picks the
   // first scrollable, which can be the screen behind the sheet.
   // A keyboard left up by the last field covers the bottom of the screen. On
@@ -370,10 +374,11 @@ export async function scrollTo(id: string, timeout = 20_000, across = 0.5): Prom
       .perform();
     await browser.pause(300);
   };
-  for (const [fromY, toY] of [[0.55, 0.25], [0.25, 0.55]] as const) {
+  for (const down of [true, false]) {
     for (let i = 0; i < 12; i++) {
       if (await isVisible(id).catch(() => false)) return;
-      await drag(fromY, toY);
+      const low = starts[i % starts.length];
+      await (down ? drag(low, low - 0.3) : drag(low - 0.3, low));
     }
   }
   await byTestId(id).waitForDisplayed({ timeout });
@@ -424,7 +429,9 @@ export async function waitForGone(id: string, timeout = 60_000): Promise<void> {
  * had no such element at all. Use this for anything inside an overlay that
  * has just been dismissed.
  */
-export async function waitForAbsent(id: string, timeout = 10_000): Promise<void> {
+export async function waitForAbsent(id: string, timeout = platform() === 'android' ? 30_000 : 10_000): Promise<void> {
+  // Longer on Android, where one call to a busy emulator can take over ten
+  // seconds: at ten, the look before the element went was the only one.
   // `isVisible` builds a new `$` on each call, which is the whole point.
   await browser.waitUntil(async () => !(await isVisible(id)), {
     timeout,
