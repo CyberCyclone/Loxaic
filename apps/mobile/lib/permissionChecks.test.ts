@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PermissionCheckNote } from '@loxaic/api-client';
 import type { CheckingCall, PendingApproval } from './pendingWaits';
-import { canChangeReviewer, canRecheck, checkingWith, panelWait, shownWait, takesAnswer } from './permissionChecks';
+import { canChangeReviewer, canRecheck, checkingWith, panelWait, sameWait, shownWait, takesAnswer } from './permissionChecks';
 import type { SubAgentView } from './subAgents';
 
 const note = (outcome: PermissionCheckNote['outcome']): PermissionCheckNote => ({ by: 'classifier', outcome });
@@ -31,6 +31,17 @@ describe('the one bar above the composer', () => {
     expect(shownWait({ ...none, approval: approval(), checking: checking() })).toMatchObject({ kind: 'approval', child: null });
     expect(shownWait({ ...none, approvalChild: asking, checkingChild: checked })).toMatchObject({ kind: 'approval', child: { conversation_id: 'a' } });
     expect(shownWait({ ...none, checkingChild: checked })).toMatchObject({ kind: 'checking', child: { conversation_id: 'b' } });
+  });
+
+  it('is about the same thing as a panel\'s only for the same call of the same run', () => {
+    const own = shownWait({ ...none, checking: checking() });
+    const check = child('k', { role: 'check' });
+    expect(sameWait(own, panelWait(check, { approval: null, checking: checking({ conversationId: 'k' }) }, [check]))).toBe(true);
+    expect(sameWait(own, shownWait({ ...none, checking: checking({ callId: 'c2' }) }))).toBe(false);
+    // Runs may use one call id each.
+    expect(sameWait(own, shownWait({ ...none, checkingChild: checked }))).toBe(false);
+    expect(sameWait(own, null)).toBe(false);
+    expect(sameWait(null, null)).toBe(false);
   });
 
   it('is not shown for a check to someone who may not answer, or by a server that takes none', () => {

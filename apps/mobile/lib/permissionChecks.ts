@@ -37,6 +37,17 @@ export function shownWait(input: {
   return null;
 }
 
+/** Whether two bars would be about the same call of the same run. The thread's
+ * is left out while an open panel over it already asks. */
+export function sameWait(a: ShownWait | null, b: ShownWait | null): boolean {
+  return (
+    a !== null &&
+    b !== null &&
+    a.wait.callId === b.wait.callId &&
+    (a.child?.conversation_id ?? null) === (b.child?.conversation_id ?? null)
+  );
+}
+
 /** An older server says only that a check is under way, and takes no answer
  * until it has ended. */
 export function takesAnswer(call: CheckingCall): boolean {

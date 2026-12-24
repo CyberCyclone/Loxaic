@@ -70,6 +70,8 @@ describe('a permission check a person can watch, answer, stop and move', () => {
     for (const close of ['permissionCheck.change.cancel', 'subagent.close', 'subagent.list.close']) {
       if (await isVisible(close).catch(() => false)) await byTestId(close).click().catch(() => undefined);
     }
+    // Nor may its run: a check nobody ends keeps the one model slot.
+    if (await isVisible('composer.stop').catch(() => false)) await byTestId('composer.stop').click().catch(() => undefined);
   });
 
   after(async () => {

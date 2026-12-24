@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import type { PendingApproval, CheckingCall } from '@/lib/pendingWaits';
-import { canChangeReviewer, canRecheck, panelWait, shownWait, type ShownWait } from '@/lib/permissionChecks';
+import { canChangeReviewer, canRecheck, panelWait, sameWait, shownWait, type ShownWait } from '@/lib/permissionChecks';
 import { useSession } from '@/lib/session';
 import { SHEET_EXIT_MS } from '@/lib/sheetExit';
 import type { useSubAgents } from './useSubAgents';
@@ -115,11 +115,13 @@ export function usePermissionChecks(input: {
     [changing, conversationId, closeChange, checkAgain],
   );
 
+  const inPanel = canAct && panel.view ? panelWait(panel.view, { approval, checking }, subAgents.all ?? []) : null;
   return {
-    /** The one wait to show above the composer, or null. */
-    bar: viewOf(shown, false),
+    /** The one wait to show above the composer, or null. Not one the open
+     * panel already asks about: a check's panel is about the thread's call. */
+    bar: viewOf(sameWait(shown, inPanel) ? null : shown, false),
     /** The same for the open panel, whichever sub-agent or check it shows. */
-    panel: canAct && panel.view ? viewOf(panelWait(panel.view, { approval, checking }, subAgents.all ?? []), true) : null,
+    panel: viewOf(inPanel, true),
     /** For `ChangeCheckSheet`. */
     change,
   };
