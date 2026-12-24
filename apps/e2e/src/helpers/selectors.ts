@@ -594,10 +594,17 @@ export async function waitForTextIn(
     return;
   }
 
-  await $(containsTextSelector(text)).waitForDisplayed({
-    timeout,
-    timeoutMsg: `expected an element containing "${text}" within ${String(timeout)}ms`,
-  });
+  // Any match on screen, not the first in the tree: that can be the same words
+  // in the thread behind an open sheet, which never becomes visible.
+  await browser.waitUntil(
+    async () => {
+      for (const el of await $$(containsTextSelector(text)).getElements()) {
+        if (await el.isDisplayed().catch(() => false)) return true;
+      }
+      return false;
+    },
+    { timeout, timeoutMsg: `expected an element containing "${text}" within ${String(timeout)}ms` },
+  );
 }
 
 /**

@@ -400,8 +400,14 @@ describe('sub-agents', () => {
     await tap('subagent.close');
     await waitForVisible('agent.plan.panel', 20_000);
     await shot('plan-opens-after-subagent-panel');
-    await tap('agent.plan.close');
-    await waitForAbsent('agent.plan.panel');
+    // Again if need be: a tap while the sheet is still sliding in misses.
+    await browser.waitUntil(
+      async () => {
+        await byTestId('agent.plan.close').click().catch(() => undefined);
+        return waitForAbsent('agent.plan.panel', 5_000).then(() => true, () => false);
+      },
+      { timeout: 60_000, timeoutMsg: 'the plan stayed open' },
+    );
   });
 
   it('names its own run when answering an approval, so no other run holding that call id is answered', async function () {
