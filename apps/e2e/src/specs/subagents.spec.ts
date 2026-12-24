@@ -603,12 +603,15 @@ describe('sub-agents', () => {
     // Both the settings row and the Sub-agents section are below the fold on
     // a phone; on a desktop these scrolls find them already in view.
     const native = platform() === 'ios' || platform() === 'android';
+    // Down the edge of the page: a drag that starts in the reviewer's
+    // instructions scrolls that text box and leaves the page where it was.
+    const down = (id: string) => scrollTo(id, 20_000, 0.98);
     if (native) await scrollTo('settings.nav.checkins');
     await tap('settings.nav.checkins');
     await waitForVisible('checkins.scroll');
-    if (native) await scrollTo('checkins.subagentModel.fixed');
+    if (native) await down('checkins.subagentModel.fixed');
     await waitForVisible('checkins.subagentModel.fixed');
-    if (native) await scrollTo('checkins.subagentModel.help');
+    if (native) await down('checkins.subagentModel.help');
     await waitForTextIn('checkins.subagentModel.help', 'unless the agent picks another');
 
     await tap('checkins.subagentModel.parent');
@@ -626,6 +629,7 @@ describe('sub-agents', () => {
       await waitForVisible(`models.row.${MODEL_B}`);
       await shot('subagent-model-picker');
       await tap(`models.row.${MODEL_B}`);
+      if (native) await down('checkins.subagentModel.current');
       await waitForTextIn('checkins.subagentModel.current', MODEL_B, 20_000);
       await shot('subagent-model-setting');
     }
