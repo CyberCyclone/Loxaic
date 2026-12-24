@@ -636,6 +636,8 @@ export const VERDICT_SCHEMA = {
 /** The reviewer's token budget. Room for a model that cannot be told not to
  * think to do so and still answer; a model that can answers in a few dozen. */
 const REVIEW_MAX_TOKENS = 4_000;
+/** The most reviews in a row a chosen model that keeps failing sits out. */
+const MOST_SAT_OUT = 8;
 
 /**
  * Sends one review and reads its verdict. `read` is null for no verdict: the
@@ -820,9 +822,10 @@ export class ProgressReviewer {
   private disposed = false;
   private limitSaid = false;
   private retryAt = 0;
-  /** The chosen reviewer that last failed to answer: not asked again while it
-   * is still the choice, so a broken one leaves the run reviewed by its own. */
-  private failedPick: string | null = null;
+  /** The chosen reviewer when it last gave no answer. It sits out the next
+   * review, and one more each time in a row it fails: a hiccup costs one
+   * review, and a broken one leaves most of a run's to the run's own model. */
+  private failedPick: { model: string; inARow: number; sitsOut: number } | null = null;
   private lastText = "";
   private thinkingTail = "";
   private contextTokens: number | null = null;
@@ -1004,7 +1007,7 @@ export class ProgressReviewer {
   private async reviewerFor(canPause: boolean): Promise<{ to: ReviewModel; spare: { release(): void } | null }> {
     const { own } = this.opts;
     const pick = (await this.opts.pick?.().catch(() => null)) ?? null;
-    if (pick && pick.model !== own.model && pick.model !== this.failedPick) {
+    if (pick && pick.model !== own.model && !this.sitsOut(pick.model)) {
       const spare = await slotBesideRun(pick.providerId, pick.model);
       const lent = canPause && pick.providerId === own.providerId && deviceIdOfProvider(own.providerId) === null;
       if (spare || lent) return { to: pick, spare };
@@ -1183,7 +1186,7 @@ export class ProgressReviewer {
     // counts for no streak and ends no sub-agent, and the run's own model
     // takes the next review.
     const pickFailed = read === null && to.model !== this.opts.own.model;
-    if (pickFailed) this.failedPick = to.model;
+    this.notePick(to.model, pickFailed);
     const reason = read?.reason ?? (pickFailed ? "The model chosen for reviews gave no answer, so the next check uses the run's own model." : "");
     // A stop or the run ending says nothing about the run's progress: no
     // verdict is recorded and no event follows the stream's end.
@@ -1222,6 +1225,19 @@ export class ProgressReviewer {
     }
     this.opts.emit({ kind: "run.review.end", verdict, ...(reason ? { reason } : {}), action, review: reviewCard(this.opts.streamId, record) });
     return { verdict, reason, action };
+  }
+
+  private sitsOut(model: string): boolean {
+    return this.failedPick?.model === model && this.failedPick.sitsOut > 0;
+  }
+
+  /** After each review: how the chosen model's turn went, or one it sat out. */
+  private notePick(model: string, failed: boolean): void {
+    if (failed) {
+      const inARow = this.failedPick?.model === model ? this.failedPick.inARow + 1 : 1;
+      this.failedPick = { model, inARow, sitsOut: Math.min(inARow, MOST_SAT_OUT) };
+    } else if (model !== this.opts.own.model) this.failedPick = null;
+    else if (this.failedPick && this.failedPick.sitsOut > 0) this.failedPick.sitsOut--;
   }
 
   private isDisposed(): boolean {

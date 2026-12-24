@@ -93,7 +93,7 @@ import { buildToolset, type Toolset } from "../../mcp/registry.ts";
 import { decideBash } from "../../permissions/bash/policy.ts";
 import type { CommandRule } from "../../permissions/bash/rules.ts";
 import { isolationFor, isSensitiveWrite, WHERE_FETCH, WHERE_HOST, type Isolation } from "../../permissions/isolation.ts";
-import { permissionCheckPrompt, runPermissionCheck, type CheckJudgement, type CheckOutcome } from "../../permissions/check.ts";
+import { checkMaxTokens, permissionCheckPrompt, runPermissionCheck, type CheckJudgement, type CheckOutcome } from "../../permissions/check.ts";
 import { chooseReviewer, LEAST_EFFORT } from "../../permissions/reviewer-choice.ts";
 import { loadReviewerPicks, reviewerTarget, type ReviewerTarget } from "../../permissions/reviewer-target.ts";
 import {
@@ -2908,10 +2908,21 @@ async function checkInSlot(
   prompt: ChatMessage[],
   timeoutMs: number,
 ): Promise<CheckOutcome> {
+  const deadline = Date.now() + timeoutMs;
+  const promptChars = prompt.reduce((n, m) => n + (typeof m.content === "string" ? m.content.length : 0), 0);
   const send = () =>
-    runPermissionCheck({ model: target.model, userId: ctx.userId, messages: prompt, thinking: target.thinking, signal: ctx.signal, timeoutMs });
+    runPermissionCheck({
+      model: target.model,
+      userId: ctx.userId,
+      messages: prompt,
+      thinking: target.thinking,
+      maxTokens: checkMaxTokens(target.limits, promptChars),
+      signal: ctx.signal,
+      timeoutMs,
+      deadline,
+    });
   if (target.model === ctx.check.model) return send();
-  return ctx.slot.yieldWhile(async (): Promise<CheckOutcome> => {
+  return ctx.slot.yieldWhile(async (working): Promise<CheckOutcome> => {
     const slot = await acquireRunSlot({
       signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(timeoutMs)]),
       onQueued: () => undefined,
@@ -2924,7 +2935,8 @@ async function checkInSlot(
       return { allow: false, outcome: "timeout", reason, result: null };
     }
     try {
-      return await send();
+      // A model at work for this run, wherever it is: only the queue is a wait.
+      return await working(send);
     } finally {
       slot.release();
     }
@@ -2998,6 +3010,10 @@ async function checkOrAsk(
   }
   let target: ReviewerTarget;
   try {
+    // Said now rather than after the time limit, for a device that is offline.
+    // Never the run's own model instead: this person chose who checks, and is
+    // told that it could not.
+    if (choice.model !== ctx.check.model) await assertModelUsable(choice.model, { userId: ctx.userId });
     target = await reviewerTarget(choice, ctx.userId);
   } catch (err) {
     // The chosen model is gone, switched off or no longer this person's.

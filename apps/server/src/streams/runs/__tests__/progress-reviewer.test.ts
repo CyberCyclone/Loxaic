@@ -645,6 +645,25 @@ describe("ProgressReviewer", () => {
       expect(m.records[1]).toMatchObject({ model: MODEL, verdict: "progressing" });
     });
 
+    it("asks it again after one that failed, and leaves it out for longer each time it fails again", async () => {
+      const broken: ReviewModel = { model: "gone-provider::a-model", providerId: "another-provider", thinking: {} };
+      let pick = broken;
+      const m = await track(make({ slots: 1, task: "an ordinary task", pick: () => Promise.resolve(pick) }));
+      const reviews = async (upTo: number): Promise<(string | null)[]> => {
+        while (m.records.length < upTo) {
+          const had = m.records.length;
+          m.step();
+          await m.reviewer.atStepEnd();
+          await waitFor("the review to end", () => m.records.length > had);
+        }
+        return m.records.map((r) => (r.model === MODEL ? "own" : r.model));
+      };
+      expect(await reviews(6)).toEqual([broken.model, "own", broken.model, "own", "own", broken.model]);
+      // One that answers is forgiven what came before.
+      pick = elsewhere;
+      expect((await reviews(8)).slice(6)).toEqual([OTHER, OTHER]);
+    });
+
     it("keeps the run's own model in the run's own slot at another effort", async () => {
       const own: ReviewModel = { model: MODEL, providerId: DEFAULT_PROVIDER_ID, thinking: { reasoning_effort: "high" } };
       const m = await track(make({ slots: 1, task: "an ordinary task", pick: () => Promise.resolve(own) }));

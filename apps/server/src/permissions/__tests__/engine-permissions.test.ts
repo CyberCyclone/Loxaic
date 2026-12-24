@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { v4 as uuid } from "uuid";
 import { and, db, eq, inArray, isNull } from "@loxaic/db";
-import { commandRules, conversationShares, conversations, messages, sandboxes, usageRecords, user, userPrefs } from "@loxaic/db/schema";
+import { commandRules, conversationShares, conversations, devices, messages, runReviews, sandboxes, usageRecords, user, userPrefs } from "@loxaic/db/schema";
 import type { ContentBlock, ServerMessage, StreamEventKind, ThinkingLevel, ToolPermission } from "@loxaic/types";
 import type { ChatMessage, StreamOptions } from "../../inference/provider.ts";
 
@@ -87,7 +87,8 @@ const { getRun, getRunByConversation } = await import("../../streams/registry.ts
 const { startAgentRun } = await import("../../streams/runs/agentRun.ts");
 const { __resetMockScenariosForTest } = await import("../../inference/mock-scenarios.ts");
 const { PERMISSION_CHECK_MARKER } = await import("../check.ts");
-const { resetSlotProbe, schedulerState } = await import("../../inference/scheduler.ts");
+const { acquireRunSlot, resetSlotProbe, schedulerState } = await import("../../inference/scheduler.ts");
+const { invalidateDeviceCache } = await import("../../devices/store.ts");
 const { destroyConversationSandboxes } = await import("../../agent/sandbox-manager.ts");
 const { changeRunMode, isPermissionMode } = await import("../../ws/run-actions.ts");
 const { createDelivery } = await import("../../ws/delivery.ts");
@@ -511,6 +512,65 @@ describe("the permission check (auto mode outside isolation)", () => {
     expect((t.request as { check: { reason: string } }).check.reason).toContain("no longer configured");
     expect(checkRequests()).toEqual([]);
   }, 30_000);
+
+  it("asks the person at once, saying why, when the chosen model is on their device and it is offline", async () => {
+    const slug = `perm-laptop-${uuid().slice(0, 8)}`;
+    await db.insert(devices).values({ userId: ownerId, instanceId: uuid(), name: "Test laptop", platform: "darwin", slug });
+    invalidateDeviceCache();
+    try {
+      await db.insert(userPrefs).values({ userId: ownerId, permissionCheckModel: `${slug}::a-model` });
+      const t = await turn(await newConversation(), "auto", bash("touch offline.txt"));
+      expect(t.request).toMatchObject({ check: { outcome: "error", model: `${slug}::a-model` } });
+      expect((t.request as { check: { reason: string } }).check.reason).toContain("\"Test laptop\" is not connected right now");
+      // Not sent anywhere, nor quietly to the run's own model instead.
+      expect(checkRequests()).toEqual([]);
+    } finally {
+      await db.delete(devices).where(eq(devices.userId, ownerId));
+      invalidateDeviceCache();
+    }
+  }, 30_000);
+
+  it("counts the wait for a busy model within the time limit, and only the check itself as the run's work", async () => {
+    process.env.INFERENCE_MAX_CONCURRENT_RUNS = "1";
+    process.env.PERMISSION_CHECK_TIMEOUT_MS = "2000";
+    resetSlotProbe();
+    try {
+      await db
+        .insert(userPrefs)
+        .values({ userId: ownerId, permissionCheckModel: OTHER_MODEL, progressCheckSteps: 3, progressCheckMs: 8 * 60 * 60_000 });
+      const convId = await newConversation();
+      const match = `perm-${uuid().slice(0, 8)}`;
+      // Three steps, the fewest a review comes after.
+      const list = { tool: "todo_write", args: { todos: [] } };
+      useScenario(match, [bash("touch classifier-slow-queued.txt"), list, list]);
+      const { streamId } = await startAgentRun({ userId: ownerId, content: `please ${match}`, model: MODEL, mode: "auto", conversationId: convId });
+      const slotOfRun = () => (schedulerState().running === 1 ? true : null);
+      await waitFor("the run to have the slot", slotOfRun);
+      // Next in line: it gets the slot the moment the run lends it, ahead of
+      // the check, and keeps it for part of the check's time.
+      const other = await acquireRunSlot({ signal: new AbortController().signal, onQueued: () => undefined });
+      setTimeout(() => other?.release(), 1_200);
+      const answer = await waitFor("the question", () => getRun(streamId)?.approvals.entries().next().value ?? null);
+      answer[1](false, { userId: ownerId, always: false });
+      await waitFor("the run to end", () => (getRunByConversation(convId) ? null : true));
+
+      const log = await getStreamBroker().readFrom(streamId, 0);
+      const at = (kind: string) => log.find((r) => r.event.kind === kind)?.ts ?? 0;
+      const took = at("check.end") - at("check.start");
+      expect(took).toBeGreaterThanOrEqual(1_900);
+      // A fresh limit of its own after the wait would be past three seconds.
+      expect(took).toBeLessThan(2_800);
+      expect(log.find((r) => r.event.kind === "check.end")?.event).toMatchObject({ outcome: "timeout" });
+
+      const [review] = await db.query.runReviews.findMany({ where: eq(runReviews.conversationId, convId), orderBy: (r, { asc }) => [asc(r.startedAt)] });
+      // The 0.8 s its model spent on it, without the 1.2 s in the queue.
+      expect(review.workedMs).toBeGreaterThanOrEqual(600);
+      expect(review.workedMs).toBeLessThan(1_700);
+    } finally {
+      Reflect.deleteProperty(process.env, "INFERENCE_MAX_CONCURRENT_RUNS");
+      resetSlotProbe();
+    }
+  }, 40_000);
 
   it("gives its slot back while another model checks, so two runs sharing one slot both finish", async () => {
     process.env.INFERENCE_MAX_CONCURRENT_RUNS = "1";

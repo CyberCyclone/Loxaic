@@ -250,11 +250,26 @@ export type CheckOutcome =
   | ({ allow: true; result: CompletionResult | null } & CheckJudgement)
   | ({ allow: false; outcome: "ask" | "timeout" | "unparseable" | "error"; result: CompletionResult | null } & CheckJudgement);
 
-/** The most a check may write, thinking included. The same for every model:
- * one that thinks whatever it is told (or that nothing is known about) spends
- * its budget there first, and at a few hundred tokens never reached its
- * verdict. */
+/** The most a check may write, thinking included. A model that thinks whatever
+ * it is told spends its budget there first, and at a few hundred tokens never
+ * reached its verdict. */
 const CHECK_MAX_TOKENS = 8_192;
+/** For a hosted model not known to think: some cap their replies here, and
+ * refuse a request that asks for more. */
+const CHECK_MAX_TOKENS_PLAIN = 4_096;
+/** Room for a verdict and nothing else. */
+const CHECK_MIN_TOKENS = 400;
+
+/** What the check's reply is limited to on the model it goes to. */
+export function checkMaxTokens(model: { hostModel: boolean; thinks: boolean; windowTokens: number | null }, promptChars: number): number {
+  // llama.cpp stops at the end of its window by itself and refuses nothing.
+  if (model.hostModel) return CHECK_MAX_TOKENS;
+  const most = model.thinks ? CHECK_MAX_TOKENS : CHECK_MAX_TOKENS_PLAIN;
+  if (model.windowTokens === null) return most;
+  // Many backends refuse a request whose prompt and reply could not both fit.
+  // Three characters a token errs on the side of a longer prompt.
+  return Math.max(CHECK_MIN_TOKENS, Math.min(most, model.windowTokens - Math.ceil(promptChars / 3)));
+}
 
 export async function runPermissionCheck(input: {
   model: string;
@@ -265,7 +280,12 @@ export async function runPermissionCheck(input: {
   thinking: Record<string, unknown>;
   /** The run's own: a Stop ends the check too. */
   signal: AbortSignal;
+  /** See `checkMaxTokens`. */
+  maxTokens: number;
+  /** The whole time a check may take. */
   timeoutMs: number;
+  /** When that runs out: any wait for its model has already used some. */
+  deadline: number;
 }): Promise<CheckOutcome> {
   const controller = new AbortController();
   const onAbort = () => {
@@ -277,7 +297,7 @@ export async function runPermissionCheck(input: {
   const timer = setTimeout(() => {
     timer$.timedOut = true;
     controller.abort();
-  }, input.timeoutMs);
+  }, Math.max(0, input.deadline - Date.now()));
   let text = "";
   let result: CompletionResult | null = null;
   // An object, so the type checker sees the loop below can change it.
@@ -286,7 +306,7 @@ export async function runPermissionCheck(input: {
     for await (const event of streamCompletion(input.model, input.messages, {
       toolChoice: "none",
       thinking: input.thinking,
-      maxTokens: CHECK_MAX_TOKENS,
+      maxTokens: input.maxTokens,
       signal: controller.signal,
       userId: input.userId,
     })) {

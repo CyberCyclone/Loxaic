@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { checkMaxTokens } from "../check.ts";
 import { chooseReviewer, NO_PICK, reviewerPick } from "../reviewer-choice.ts";
 
 const runModel = "run-model";
@@ -31,5 +32,24 @@ describe("reviewerPick", () => {
     expect(reviewerPick("", "low")).toEqual(NO_PICK);
     expect(reviewerPick(undefined, undefined)).toEqual(NO_PICK);
     expect(reviewerPick("m", "Low")).toEqual({ model: "m", effort: "Low" });
+  });
+});
+
+describe("checkMaxTokens", () => {
+  const hosted = { hostModel: false, thinks: false, windowTokens: null };
+
+  it("leaves room to think first, on a model known to and on llama.cpp, which refuses no limit", () => {
+    expect(checkMaxTokens({ ...hosted, thinks: true }, 9_000)).toBe(8_192);
+    expect(checkMaxTokens({ hostModel: true, thinks: false, windowTokens: 4_096 }, 9_000)).toBe(8_192);
+  });
+
+  it("asks a hosted model not known to think for no more than the smaller ones allow", () => {
+    expect(checkMaxTokens(hosted, 9_000)).toBe(4_096);
+  });
+
+  it("never asks for more than is left of the window beside the prompt, and always for a verdict's worth", () => {
+    expect(checkMaxTokens({ hostModel: false, thinks: true, windowTokens: 8_192 }, 9_000)).toBe(5_192);
+    expect(checkMaxTokens({ hostModel: false, thinks: true, windowTokens: 200_000 }, 9_000)).toBe(8_192);
+    expect(checkMaxTokens({ hostModel: false, thinks: true, windowTokens: 3_100 }, 9_000)).toBe(400);
   });
 });

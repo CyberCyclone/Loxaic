@@ -20,6 +20,8 @@ export interface ReviewerTarget {
    * word as Settings offers it ("On", "xhigh"); null when it takes none, so
    * nothing claims an effort that was never sent. */
   effort: string | null;
+  /** What bounds its reply: see `checkMaxTokens`. */
+  limits: { hostModel: boolean; thinks: boolean; windowTokens: number | null };
 }
 
 /** As `thinkingOptions` in the app words it (apps/mobile/lib/thinking.ts). */
@@ -48,11 +50,14 @@ export async function loadReviewerPicks(userId: string): Promise<{ check: Review
  * longer resolves. */
 export async function reviewerTarget(choice: ReviewerChoice, userId: string): Promise<ReviewerTarget> {
   const { provider } = await resolveModelRef(choice.model, { userId });
-  const capability = (await modelRunInfo(choice.model).catch(() => null))?.thinking ?? null;
+  const info = await modelRunInfo(choice.model).catch(() => null);
+  const capability = info?.thinking ?? null;
+  const thinks = capability !== null && capability.levels.length > 0;
   return {
     model: choice.model,
     providerId: provider.id,
     thinking: thinkingFields(capability, choice.effort),
-    effort: capability && capability.levels.length > 0 ? effortWord(capability, effectiveThinkingLevel(capability, choice.effort)) : null,
+    effort: thinks ? effortWord(capability, effectiveThinkingLevel(capability, choice.effort)) : null,
+    limits: { hostModel: info?.hostModel ?? false, thinks, windowTokens: info?.windowTokens ?? null },
   };
 }
