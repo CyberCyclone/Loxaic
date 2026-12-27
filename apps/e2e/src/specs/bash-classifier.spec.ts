@@ -18,10 +18,12 @@
  */
 import { provisionAdmin, provisionUser, uniqueCreds } from '../helpers/auth.ts';
 import { shot } from '../helpers/screenshot.ts';
-import { isVisible, tap, waitForFreshText, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
+import { closeSheet, isVisible, tap, waitForFreshText, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
 import {
   getToolResults,
   goToSurface,
+  listSubAgents,
+  openSubAgentList,
   patchSandboxSettings,
   resetSandboxSettings,
   sendInNewRun,
@@ -114,6 +116,20 @@ describe('the auto-mode permission check', () => {
     await shot('classifier-script');
     await tap('agent.permission.sheet.deny');
     await waitForRunDone(creds, conversationId);
+
+    // The check's own transcript, which anyone who can see the thread can
+    // open: it names the script, and leaves out what the script says. Writing
+    // the script was checked too, so this is the check of running it.
+    const check = (await listSubAgents(creds, conversationId)).find((c) => c.description.startsWith('bash made-script.sh'));
+    if (!check) throw new Error('no check of the script');
+    await openSubAgentList();
+    await waitForFreshText(`subagent.list.${check.conversation_id}.title`, 'bash made-script.sh');
+    await tap(`subagent.list.${check.conversation_id}`);
+    await waitForVisible('subagent.panel.messageList');
+    await waitForTextIn('subagent.panel.messageList', 'made-script.sh (run by bash)');
+    await waitForTextIn('subagent.panel.messageList', 'shown to the check and left out of this copy]');
+    await shot('classifier-script-transcript');
+    await closeSheet('subagent.close');
   });
 
   it('sends a medium-risk ASK back to the agent, asking nobody, and says so on the card', async function () {

@@ -761,6 +761,18 @@ export function elapsedSeconds(label: string): number {
   return minutes * 60 + Number(match[2]);
 }
 
+/** Opens the list of the agent thread's sub-agents and checks. */
+export async function openSubAgentList(): Promise<void> {
+  // Twice, as in subagents.spec.ts: an iPhone's keyboard takes the first tap.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (!(await isVisible('agent.header.subAgents').catch(() => false))) await tap('agent.header.menu');
+    await browser.pause(platform() === 'ios' ? 1_000 : 0);
+    await tap('agent.header.subAgents');
+    if (await byTestId('subagent.list.panel').waitForDisplayed({ timeout: 5_000 }).then(() => true, () => false)) return;
+  }
+  await waitForVisible('subagent.list.panel');
+}
+
 /**
  * A thread's sub-agents, from the API.
  *
