@@ -165,6 +165,8 @@ export interface Message {
    * agent that started it wrote them, not the person reading. Display only —
    * never stored or sent. */
   fromAgent?: boolean
+  /** What to say above a `fromAgent` message that is not a sub-agent's task. */
+  fromAgentNote?: string
   /** The row's place in the engine's replay order, from history, a snapshot
    * or `message.start` alike. Absent on an optimistic bubble and from an older
    * server. Used to place a snapshot's messages in a thread loaded a page at a

@@ -15,6 +15,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { Text } from '@/components/ui/text';
 import { DisconnectedNote } from '@/components/shell/DisconnectedNote';
 import { useServerReachable } from '@/lib/connection';
+import { checkMessages } from '@/lib/permissionChecks';
 import { isPermissionCheck, type SubAgentView } from '@/lib/subAgents';
 import type { ChildTranscript } from '@/lib/subAgentTranscript';
 import type { Conversation } from '@/lib/types';
@@ -90,7 +91,7 @@ export function SubAgentPanel({ view, transcript, stopping, canAct, onStop, wait
             location: 'server',
             // Every user turn in a sub-agent's conversation was written by the
             // agent that started it (or by the server), never typed by a person.
-            msgs: (transcript?.msgs ?? []).map((m) => (m.role === 'user' ? { ...m, fromAgent: true } : m)),
+            msgs: isPermissionCheck(view) ? checkMessages(transcript?.msgs ?? []) : (transcript?.msgs ?? []).map((m) => (m.role === 'user' ? { ...m, fromAgent: true } : m)),
           }
         : null,
     [view, transcript?.msgs],

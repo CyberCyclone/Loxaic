@@ -2,6 +2,7 @@ import type { PermissionCheckNote } from '@loxaic/api-client';
 import { checkModelName } from './permissionBar';
 import type { CheckingCall, PendingApproval } from './pendingWaits';
 import type { SubAgentView } from './subAgents';
+import type { Message } from './types';
 
 /**
  * Auto mode's permission check as a person can act on it: watch it, stop it,
@@ -58,6 +59,17 @@ export function takesAnswer(call: CheckingCall): boolean {
  * asked on purpose has said what it thinks, and the question stands. */
 export function canRecheck(check: PermissionCheckNote | undefined): boolean {
   return check !== undefined && check.outcome !== 'ask';
+}
+
+/** A check's transcript, its questions said to be what they are: the server
+ * wrote them, and the second only because the first reply could not be read. */
+export function checkMessages(msgs: readonly Message[]): Message[] {
+  const first = msgs.find((m) => m.role === 'user');
+  return msgs.map((m) =>
+    m.role === 'user'
+      ? { ...m, fromAgent: true, fromAgentNote: m === first ? 'What auto mode asked the check' : "Asked again, because the reply couldn't be read" }
+      : m,
+  );
 }
 
 /** Who may change the model: the run's sender alone, whose access it runs

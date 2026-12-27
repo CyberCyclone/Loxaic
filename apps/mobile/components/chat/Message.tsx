@@ -211,7 +211,7 @@ function MessageInner({ msg, onFork, liveThinking, elapsedSince, isNewest, liveC
       {isUser && msg.fromAgent && (
         <Box className="px-4 pt-2">
           <Text testID="chat.message.fromAgent" size="xs" className="text-center italic text-muted-foreground">
-            The task the agent gave this sub-agent
+            {msg.fromAgentNote ?? 'The task the agent gave this sub-agent'}
           </Text>
         </Box>
       )}
