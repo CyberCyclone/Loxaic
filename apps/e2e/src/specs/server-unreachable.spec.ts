@@ -18,11 +18,13 @@ import { browser } from '@wdio/globals';
 import { BASE_URL } from '../../scripts/standup.ts';
 import { uniqueCreds } from '../helpers/auth.ts';
 import { shot } from '../helpers/screenshot.ts';
-import { platform, tap, testIdSelector, waitForFreshText, waitForGone, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
-import { chooseScratchWorkspace, goToSurface, listFavouriteQuestions, mockEcho, sendAndAwaitReply, sendMessage, signUp, startNewThread } from '../helpers/app.ts';
+import { expectNeverPresent, platform, tap, testIdSelector, waitForFreshText, waitForGone, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
+import { chooseScratchWorkspace, closeSettingsPanel, goToSurface, listFavouriteQuestions, mockEcho, openSettings, sendAndAwaitReply, sendMessage, signUp, startNewThread } from '../helpers/app.ts';
 import { cutServer, restoreServer } from '../helpers/outage.ts';
 
 const BANNER = 'shell.offlineBanner';
+/** The settings panel covers the shell's banner, and draws it again. */
+const SETTINGS_BANNER = 'settings.offlineBanner';
 const PLAN_PROMPT = 'Propose a plan to tidy the README.';
 
 /**
@@ -175,21 +177,60 @@ describe('the server becoming unreachable', () => {
     if (before.enabled.length !== before.count) throw new Error('settings were disabled while the server was reachable');
 
     await cutServer();
-    await waitForTextIn(BANNER, "Can't reach your server", 30_000);
+    await waitForTextIn(SETTINGS_BANNER, "Can't reach your server", 30_000);
     const cut = await allDisabled('settings.progressCheck.');
     if (cut.enabled.length > 0) throw new Error(`pressable while unreachable: ${cut.enabled.join(', ')}`);
     await shot('unreachable-settings');
 
     await restoreServer();
-    await tap('shell.offlineRetry');
-    await waitForGone(BANNER, 15_000);
+    await tap('settings.offlineRetry');
+    await waitForGone(SETTINGS_BANNER, 15_000);
+    // Retry reconnects, and leaves Settings where it was.
+    await waitForVisible('checkins.scroll');
     const after = await allDisabled('settings.progressCheck.');
     if (after.enabled.length !== after.count) throw new Error('settings stayed disabled after the server came back');
 
     // And the chat that was cut off sends again.
+    await closeSettingsPanel();
     await goToSurface('chat');
     await sendAndAwaitReply('Hello again', mockEcho('Hello again'));
     await shot('unreachable-recovered');
+  });
+
+  it('is said inside Settings at phone width, where the panel hides everything behind it', async function () {
+    this.timeout(2 * 60_000);
+    // Phone width is a viewport here (Chrome's window will not go that
+    // narrow); a real phone is native/connection-lifecycle.spec.ts.
+    if (platform() !== 'web') this.skip();
+    const size = await browser.execute(() => ({ width: window.innerWidth, height: window.innerHeight }));
+    await browser.setViewport({ width: 375, height: 812 });
+    try {
+      await openSettings();
+      // Nothing is said while the server answers.
+      await expectNeverPresent([SETTINGS_BANNER]);
+
+      await cutServer();
+      await waitForTextIn(SETTINGS_BANNER, "Can't reach your server", 30_000);
+      await waitForVisible('settings.offlineRetry');
+      // On top, not only in the page: a covered button is still "displayed".
+      const onTop = await browser.execute((selector: string) => {
+        const el = document.querySelector(selector);
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      }, testIdSelector('settings.offlineRetry'));
+      expect(onTop).toBe(true);
+      await shot('unreachable-settings-phone');
+
+      await restoreServer();
+      await tap('settings.offlineRetry');
+      await waitForGone(SETTINGS_BANNER, 15_000);
+      await waitForVisible('settings.section.account');
+    } finally {
+      await restoreServer();
+      await closeSettingsPanel();
+      await browser.setViewport(size);
+    }
   });
 
   it('keeps loaded favourite questions on screen, none of them pressable', async function () {

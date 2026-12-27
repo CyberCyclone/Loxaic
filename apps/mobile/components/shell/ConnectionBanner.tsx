@@ -19,18 +19,29 @@ import { useTitleBarInset } from '@/hooks/useTitleBarInset';
  * of them against a healthy server would teach people to ignore it.
  *
  * Dialogs and sheets cover it, which is why they carry a `DisconnectedNote`.
+ * The settings panel covers it too, and is a screen's worth of controls, so it
+ * draws this banner again at its own top, under its own testIDs.
  * Same shape as the sandbox-degraded banner on the agent screen, deliberately:
  * one visual language for "something is wrong but the app still works".
  */
-export function ConnectionBanner() {
-  const titleBarInset = useTitleBarInset();
+export function ConnectionBanner({
+  area = 'shell',
+  atWindowTop = true,
+}: {
+  /** Names its testIDs: `<area>.offlineBanner`, `<area>.offlineRetry`. */
+  area?: 'shell' | 'settings';
+  /** Whether its left edge is the window's top-left corner. */
+  atWindowTop?: boolean;
+} = {}) {
+  const inset = useTitleBarInset();
+  const titleBarInset = atWindowTop ? inset : 0;
   const connection = useConnection();
   if (!showsDisconnected(connection)) return null;
 
   const offline = connection === 'offline';
   return (
     <Box
-      testID="shell.offlineBanner"
+      testID={`${area}.offlineBanner`}
       className="flex-row items-center gap-2 border-b border-border bg-destructive/10 px-3 py-2"
       // Above everything, so in the desktop app on macOS it is what the window
       // buttons sit on.
@@ -43,7 +54,7 @@ export function ConnectionBanner() {
       {/* Only once it has given up waiting: while reconnecting it is already
           trying, as fast as it sensibly can. */}
       {offline && (
-        <Button testID="shell.offlineRetry" size="sm" variant="outline" onPress={retryNow}>
+        <Button testID={`${area}.offlineRetry`} size="sm" variant="outline" onPress={retryNow}>
           <ButtonText>Retry</ButtonText>
         </Button>
       )}

@@ -26,7 +26,7 @@ UI components, including the vendored gluestack primitives in `ui/`. These rules
 - Settings is `SettingsPanel`, rendered once in `AppShell` through gluestack's `Overlay` (not a `Modal`), so a page's own dialogs open over it. Anything inside it gets the shell and the panel from `ShellBridge`/`SettingsPanelContext` re-provided inside the overlay: its portal mounts above AppShell.
 - A settings page lives in `settings/pages/` and is opened with `useShell().openSettings(page)` or the panel's `push`, never `router.push`; its header is `SettingsPageHeader` (Back, scope chip, `settings.page.close`). The old routes in `app/(app)/` only redirect (`SettingsRedirect`).
 - The panel handles Escape and Android's back itself (`isKeyboardDismissable={false}`): gluestack's overlay sends Escape to every open overlay at once on the web.
-- Any Modal or Actionsheet with server-backed buttons carries a `DisconnectedNote`: portals render above `ConnectionBanner`.
+- Any Modal or Actionsheet with server-backed buttons carries a `DisconnectedNote`: portals render above `ConnectionBanner`. The settings panel draws the banner itself (`settings.offlineBanner`), so its pages need no note.
 - A sheet's draft is built from a snapshot of the row it opened on, never the polled object — each poll would reset the draft (model settings sheet).
 
 ## Keyboard

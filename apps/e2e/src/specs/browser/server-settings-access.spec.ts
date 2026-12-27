@@ -13,7 +13,8 @@ import { expectNeverPresent, platform, tap, waitForFreshText, waitForGone, waitF
 import { openServerSettings, signIn, signOut } from '../../helpers/app.ts';
 import { cutServer, failRequestsTo, restoreServer } from '../../helpers/outage.ts';
 
-const BANNER = 'shell.offlineBanner';
+/** The settings panel's own: the shell's is covered while Settings is open. */
+const BANNER = 'settings.offlineBanner';
 
 /** Loads a route of the app by its address, as typing it in would. */
 async function openPath(path: string): Promise<void> {
@@ -63,7 +64,7 @@ describe('server settings, from outside the settings menu', () => {
     await waitForTextIn(BANNER, "Can't reach your server", 30_000);
     await waitForFreshText('server.loadFailed', "Couldn't load the server settings: can't reach your server.");
     await restoreServer();
-    await tap('shell.offlineRetry');
+    await tap('settings.offlineRetry');
     await waitForGone(BANNER, 15_000);
     // Nothing on the screen was pressed: the screen asked again itself.
     await waitForVisible('inference.concurrency.auto', 15_000);

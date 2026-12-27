@@ -32,6 +32,7 @@ import { SkillsPage } from './pages/SkillsPage';
 import { DeviceStoragePage } from './pages/DeviceStoragePage';
 import { ImageManager } from '@/components/images/ImageManager';
 import { ShellBridge, type ShellState } from '@/components/shell/AppShell';
+import { ConnectionBanner } from '@/components/shell/ConnectionBanner';
 
 function PageView({ page }: { page: SettingsPage }) {
   switch (page) {
@@ -195,6 +196,9 @@ export function SettingsPanel({
           }
           style={narrow ? { paddingTop: insets.top, paddingBottom: insets.bottom } : undefined}
         >
+          {/* The shell's own is under this panel: hidden on a phone, and out
+              of reach behind the scrim on a wide window. */}
+          <ConnectionBanner area="settings" atWindowTop={narrow} />
           <SettingsMenu
             opening={opening}
             hidden={entry !== null}
