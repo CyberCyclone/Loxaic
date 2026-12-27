@@ -324,20 +324,19 @@ export async function markActivity(conversationId: string): Promise<void> {
  * `now()` would mark as read whatever a run wrote while this request was in
  * flight — the dot would go away without the thread having been looked at.
  * `activity_at` is the newest thing that happened, so reading up to it is
- * exactly right, and a conversation with no activity is marked read at null,
- * which the unread rule reads as read.
+ * exactly right. A conversation with none (its first run has not finished) is
+ * already read and gets no row: `last_read_at` is not nullable.
  */
 export async function markRead(userId: string, conversationId: string): Promise<void> {
   // One statement, and the value comes from the conversation rather than from
   // `now()`: reading must not be able to mark as read whatever a run wrote while
-  // this request was in flight. The insert's own value is a placeholder for the
-  // no-row-yet case, immediately overwritten by the same subselect — a first
-  // read of a thread with no activity lands on that thread's null.
+  // this request was in flight.
   await db.execute(sql`
     INSERT INTO conversation_reads (user_id, conversation_id, last_read_at)
     SELECT ${userId}, ${conversationId}::uuid, c.activity_at
       FROM conversations c
      WHERE c.id = ${conversationId}::uuid
+       AND c.activity_at IS NOT NULL
     ON CONFLICT (user_id, conversation_id)
       DO UPDATE SET last_read_at = EXCLUDED.last_read_at
   `);

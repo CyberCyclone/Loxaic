@@ -15,7 +15,7 @@ The stream log, run registry and conversation authorization shared by every run 
 
 ## Run registry
 
-- Every starter claims the conversation before writing (`claimConversation`: busy check + `registerRun`, synchronously, no await between). A rewind holds a `rewind-<uuid>` claim. Both refuse with `ConversationBusyError` (409 `conversation_busy`).
+- Every starter claims the conversation before writing (`claimConversation`: busy check + `registerRun`, synchronously). A rewind holds a `rewind-<uuid>` claim. Both refuse with `ConversationBusyError` (409 `conversation_busy`).
 - Mutate run state only through the registry mutators (`setRunApproval`/`clearRunApproval`, `setRunQueuePosition`/`clearRunQueuePosition`, `seedRunLimits`/`setRunLimits`, `registerRun`/`unregisterRun`), never directly (e.g. `run.approvals.set`): they announce activity changes to watchers.
 - `runActivityOf` owns the activity vocabulary and precedence: approval → queued → running.
 - A sub-agent counts as another conversation using a model only while running, under its parent's thread, never as the asking thread's own (`runsUsingModel`, `RunHandle.parentConversationId`; `recentUses`/`usesByThread` in `llama/`). Compare parent ids in SQL with `IS DISTINCT FROM`, never `<>` (null drops every row).
@@ -29,11 +29,11 @@ The stream log, run registry and conversation authorization shared by every run 
 - A non-uuid conversation id is "not found", never a database error.
 - Nobody gets more than `viewer` on a `kind: "subagent"` conversation; stop/approve on a child are authorized by the caller's role on the parent (`actingRole`).
 - Authorize a batch of ids with `filterAccessible` (two queries), filtering non-uuid ids first.
-- Validate client-supplied attachment refs only through `assertAttachmentsOwned`, before any conversation or message write. Use the mime and filename from the row it returns, never the client's; it de-duplicates refs and reports unknown and not-yours as the same `NotFoundError`. Omit `name` (never `""`) for a row with no filename.
+- Validate client-supplied attachment refs only through `assertAttachmentsOwned`, before any conversation or message write. Use the returned row's mime and filename, never the client's; it de-duplicates refs, and unknown and not-yours are the same `NotFoundError`. Omit `name` (never `""`) for a row with no filename.
 
 ## Prompt prefix
 
-- Backends cache only a prompt prefix: each request in a conversation must be an element-wise extension of the previous one. `runs/__tests__/prompt-prefix.test.ts` is the only test that sees this class of bug; any change to what a request carries (system prompt, tools, replayed rows, serialization of args or text) must keep it green.
+- Backends cache only a prompt prefix: each request in a conversation must be an element-wise extension of the previous one. `runs/__tests__/prompt-prefix.test.ts` alone sees this class of bug: keep it green through any change to what a request carries (system prompt, tools, replayed rows, serialization of args or text).
 - A positional read of `messages` (`.at(-1)`, "the last assistant row") needs `orderBy(lamport, created_at)`. Never use `Date.now()` alone as the lamport of a row a run writes (see `monotonicLamport`).
 - `loadHistory` replays rows in `(lamport, created_at)` order and ignores `parent_id`/`active_leaf_id`. Anything that creates a real in-thread branch must first make it walk parent links from `active_leaf_id`.
 
@@ -48,15 +48,15 @@ The stream log, run registry and conversation authorization shared by every run 
 
 ### Tool failures
 
-- A tool call's failure is a failed result on its card, never a failed run: the calls after it run and the model answers without it. Only a stop or a fault outside the calls ends a run, and a fault leaves an error row in the thread (`recordFailure`), answering the newest stored reply and keeping what a streaming one had. A stop adds no error row.
+- A tool call's failure is a failed result on its card, never a failed run: the calls after it run and the model answers without it. Only a stop or a fault outside the calls ends a run; a fault leaves an error row in the thread (`recordFailure`), answering the newest stored reply and keeping what a streaming one had. A stop adds no error row.
 - "Stopped before this tool call ran" is `RunSlotAbortedError`'s alone; any other throw after a stop came while the call ran and says so.
 - `runSubagentGroup` never throws: a fault fails only the calls it reached.
 - Everything bound for a `jsonb` block or the prompt goes through `jsonbSafe`, in both places, so the replay matches: Postgres refuses NUL and lone surrogates.
 
 ### Starters
 
-- A run reads its progress-review switch (`RunHandle.limits`) each time a review is due, never from a value captured earlier. Only chat and agent threads can turn it off (`loadRunLimits` checks the kind): a routine's run and every sub-agent are always reviewed. Turning it off reaches only the sender's live run; turning it on reaches any.
-- Chat and Agent share `runToolLoop`; `chatRun.ts`/`agentRun.ts` differ only in setup and system prompt. Chat always has manual-mode approval semantics. Chat, agent and retry all start through `startRunOnRow`.
+- A run reads its progress-review switch (`RunHandle.limits`) whenever a review is due, never a captured value. Only chat and agent threads can turn it off (`loadRunLimits` checks the kind): a routine's run and every sub-agent are always reviewed. Off reaches only the sender's live run; on reaches any.
+- Chat and Agent share `runToolLoop` and start (retries too) through `startRunOnRow`; `chatRun.ts`/`agentRun.ts` differ only in setup and system prompt. A chat or routine run is Manual or Auto, never Planning: the send's `mode` (absent: Manual), or `routines.permission_mode` when scheduled. Put it on the run handle; record the owner's (`recordPermissionMode`).
 - Call `assertModelUsable` in every starter beside `assertAttachmentsOwned`, before any row is written — it makes the provider allowlist a spending limit.
 - `recordModelUse` only on a send, keyed to the sender; never for compaction or the literal `"default"`. One SQL statement, awaited, skipped when unchanged.
 
@@ -74,7 +74,7 @@ The stream log, run registry and conversation authorization shared by every run 
 
 ### Progress review (`runs/progress-review.ts`)
 
-- Nothing but the review bounds a run a person started: there is no step limit and no check-in, and a review never asks a person. A sub-agent and a routine are reviewed whatever `user_prefs.progress_review` says, and stop at `unattendedRunLimitMs()` of working time; never make either a user setting.
+- Nothing but the review bounds a run a person started: no step limit, no check-in, and a review never asks a person. A sub-agent and a routine are reviewed whatever `user_prefs.progress_review` says, and stop at `unattendedRunLimitMs()` of working time; never make either a user setting.
 - A review's verdict enters the run only as a persisted user row (`progressNoteText`, null author), pushed live and replayed byte for byte; never interpolate anything into it the replay cannot reproduce.
 - A review request never carries `conversationId` (it must not restore or overwrite the conversation's saved KV cache) and is shown a bounded digest, never the run's prompt.
 - A chosen reviewer (`reviewerFor`) with no slot, or that gave no answer, leaves reviews to the run's own model; its failure is never a verdict.
@@ -86,7 +86,7 @@ The stream log, run registry and conversation authorization shared by every run 
 - Count working time as wall clock less `RunSlot.parkedMs()`; model work done while the slot is lent goes through `working`.
 - Wrap every model request in `reviewer.watchRequest`: the time cadence and the ceiling must not wait for a reply to end.
 - Tell a progress note from a typed message with `isServerNote(text, authorUserId)` wherever the row is at hand; its text alone is anyone's to type.
-- Every review that ends is a `run_reviews` row (`run-reviews.ts`, through `onReview`), written before its `run.review.end` so the card's id can be read at once; the ceiling's is written too (`trigger: "limit"`, no model). A review a stop or the run's end abandoned leaves no row and no event.
+- Every review that ends is a `run_reviews` row (`run-reviews.ts`, through `onReview`), written before its `run.review.end` so the card's id can be read at once; the ceiling's too (`trigger: "limit"`, no model). One abandoned by a stop or the run's end leaves no row or event.
 - A `run_reviews` row is for people: never a `messages` row, never read by `loadHistory` or anything else that builds a prompt.
 - A review's place in the thread is the lamport of the newest row the run had written (`position`), never a value taken from `nextLamport()`.
 - Record a review's completion as `usage_records` with `purpose: "progress_review"` and a null `message_id`.
@@ -100,7 +100,7 @@ The stream log, run registry and conversation authorization shared by every run 
 - Emit `approval.resolved` the moment a person answers, inside the slot's yield; never for a timeout, a stop or a re-gate. `foldSnapshot` drops the prompt on it.
 - `check.start`/`check.end` bracket every permission check `checkOrAsk` runs, a stop included (`stopped`). `foldSnapshot` keeps `checking` between them; `ws/delivery.ts` drops it from a finished run's snapshot.
 - An approval has no deadline (no timer, no `timeout_ms`/`expires_at`) unless the run is `scheduled` (a routine's run, and its sub-agents via `SubagentParent.scheduled`); a location request always has one (`locationDeadline`).
-- Read a run's mode live (`liveMode()` / `ctx.mode()`, a child's from `getRun(parent.streamId)` as it registers), never a value captured earlier; change it only through `setRunMode`, which moves only between manual and auto (`liveModeAfter`) and re-gates every waiting approval. Prompt, tools and the planning nudge use the start mode. Whatever opens a run's producer calls `startModeLog`.
+- Read a run's mode live (`liveMode()` / `ctx.mode()`, a child's from `getRun(parent.streamId)` as it registers), never a captured value; change it only through `setRunMode`, which moves only between manual and auto (`liveModeAfter`) and re-gates every waiting approval. Prompt, tools and the planning nudge use the start mode. Whatever opens a run's producer calls `startModeLog`.
 
 ### Planning handover
 

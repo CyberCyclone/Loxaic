@@ -79,6 +79,8 @@ describe('a tool approval waits for the person', () => {
     if (p !== 'web' && p !== 'electron') this.skip();
 
     await goToSurface('chat');
+    // Chats start in Auto; this case needs one that asks.
+    await tap('chat.mode.manual');
     await sendMessage(TOOL_PROMPT);
     await waitForVisible('chat.approval.bar', 60_000);
     await waitForAbsent('chat.approval.deadline');

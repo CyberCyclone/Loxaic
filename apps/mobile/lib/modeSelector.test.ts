@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { followSelector, modeChangeNotice, ownStoredMode, type SelectorSource } from './modeSelector';
+import { followSelector, modeChangeNotice, ownStoredMode, type SelectorSource, chatModeOf, ModeReads, routineModeOf } from './modeSelector';
 
 const at = (convId: string | null, runMode: SelectorSource['runMode'], storedMode: SelectorSource['storedMode']): SelectorSource => ({
   convId,
@@ -87,5 +87,98 @@ describe('what a pick says when it does not reach the run', () => {
   it('says Planning, in or out, waits for the next message', () => {
     expect(modeChangeNotice('manual', 'planning')).toBe('Planning starts with your next message. This run stays in Manual.');
     expect(modeChangeNotice('planning', 'auto')).toBe('Auto starts with your next message. This run stays in Planning.');
+  });
+});
+
+describe('chatModeOf', () => {
+  it('is a chat’s Manual or Auto, and nothing for Planning or none', () => {
+    expect(chatModeOf('manual')).toBe('manual');
+    expect(chatModeOf('auto')).toBe('auto');
+    expect(chatModeOf('planning')).toBeNull();
+    expect(chatModeOf(null)).toBeNull();
+    expect(chatModeOf(undefined)).toBeNull();
+  });
+
+  it('follows a chat’s stored mode on opening it, and keeps the pick for a new chat', () => {
+    // A new chat (no id) keeps what the switch says: Auto to begin with.
+    expect(followSelector('auto', null, { convId: null, runMode: null, storedMode: null })).toBe('auto');
+    expect(followSelector<'manual' | 'auto'>('auto', null, { convId: 'c1', runMode: null, storedMode: 'manual' })).toBe('manual');
+  });
+});
+
+describe('a chat that exists with no mode of this person’s', () => {
+  type Chat = SelectorSource<'manual' | 'auto'>;
+  const chat = (convId: string | null, runMode: Chat['runMode'], storedMode: Chat['storedMode'], fallback?: 'manual'): Chat => ({ convId, runMode, storedMode, fallback });
+
+  it('opens in Manual, as it ran before chats had a switch', () => {
+    expect(followSelector<'manual' | 'auto'>('auto', chat(null, null, null), chat('old', null, null, 'manual'))).toBe('manual');
+  });
+
+  it('still opens in its stored mode, else its run’s, before the fallback', () => {
+    expect(followSelector<'manual' | 'auto'>('manual', null, chat('c1', null, 'auto', 'manual'))).toBe('auto');
+    expect(followSelector<'manual' | 'auto'>('manual', null, chat('c1', 'auto', null, 'manual'))).toBe('auto');
+  });
+
+  it('takes the stored mode when it is read after opening', () => {
+    const opened = chat('c1', null, null, 'manual');
+    const selector = followSelector<'manual' | 'auto'>('auto', null, opened);
+    expect(selector).toBe('manual');
+    expect(followSelector(selector, opened, chat('c1', null, 'auto', 'manual'))).toBe('auto');
+  });
+
+  it('leaves a chat not yet sent on the switch’s Auto', () => {
+    expect(followSelector<'manual' | 'auto'>('auto', chat('old', null, null, 'manual'), chat(null, null, null))).toBe('auto');
+    expect(followSelector<'manual' | 'auto'>('auto', null, chat('c-local', null, null))).toBe('auto');
+  });
+});
+
+describe('ModeReads', () => {
+  it('lets a read with no pick since apply', () => {
+    const reads = new ModeReads();
+    const token = reads.start('c1');
+    expect(reads.fresh('c1', token)).toBe(true);
+  });
+
+  it('drops a read that a pick on its thread overtook', () => {
+    const reads = new ModeReads();
+    const token = reads.start('c1');
+    reads.moved('c1');
+    expect(reads.fresh('c1', token)).toBe(false);
+    // A read started after the pick is news again.
+    expect(reads.fresh('c1', reads.start('c1'))).toBe(true);
+  });
+
+  it('keeps a read of one thread when another is picked', () => {
+    const reads = new ModeReads();
+    const token = reads.start('c1');
+    reads.moved('c2');
+    expect(reads.fresh('c1', token)).toBe(true);
+  });
+
+  it('tells a list read which rows were picked while it was out', () => {
+    const reads = new ModeReads();
+    reads.moved('c1');
+    const fresh = reads.startAll();
+    reads.moved('c2');
+    expect(fresh('c1')).toBe(true);
+    expect(fresh('c2')).toBe(false);
+    expect(fresh('c3')).toBe(true);
+  });
+});
+
+describe('routineModeOf', () => {
+  it('is Auto for a new routine', () => {
+    expect(routineModeOf(null)).toBe('auto');
+    expect(routineModeOf(undefined)).toBe('auto');
+  });
+
+  it('is the routine’s own mode', () => {
+    expect(routineModeOf({ permissionMode: 'manual' })).toBe('manual');
+    expect(routineModeOf({ permissionMode: 'auto' })).toBe('auto');
+  });
+
+  it('is Manual for a routine from a server with no mode, which runs it in Manual', () => {
+    expect(routineModeOf({})).toBe('manual');
+    expect(routineModeOf({ permissionMode: null })).toBe('manual');
   });
 });

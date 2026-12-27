@@ -141,6 +141,8 @@ describe('tool call details', () => {
   it("puts chat's request in a bar above the composer, the call in full a tap away", async function () {
     this.timeout(3 * 60_000);
     await goToSurface('chat');
+    // Chats start in Auto; this case needs one that asks.
+    await tap('chat.mode.manual');
     await sendMessage(TOOL_PROMPT);
     await waitForVisible('chat.approval.bar', 60_000);
     await waitForTextIn('chat.approval.summary', 'notes.txt');
@@ -187,6 +189,8 @@ describe('tool call details', () => {
       await goToSurface('chat');
       // A send goes into the open thread: the case before left one open.
       await startNewThread('chat');
+      // Chats start in Auto; this case needs one that asks.
+      await tap('chat.mode.manual');
       const before = new Set((await listConversations(creds)).map((c) => c.id));
       await sendMessage(SLOW_TOOL_PROMPT);
       // A keyboard left up after the send can take the next tap.

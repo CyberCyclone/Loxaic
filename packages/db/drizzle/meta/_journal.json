@@ -467,8 +467,15 @@
     {
       "idx": 66,
       "version": "7",
-      "when": 1798074135194,
-      "tag": "0066_sloppy_wildside",
+      "when": 1798338306226,
+      "tag": "0066_routine_permission_mode",
+      "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1798341793693,
+      "tag": "0067_sloppy_wildside",
       "breakpoints": true
     }
   ]

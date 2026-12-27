@@ -67,6 +67,8 @@ describe('a chat’s approval and the phone leaving the app', () => {
   async function parkOnApproval(): Promise<string> {
     await goToSurface('chat');
     await startNewThread('chat');
+    // Chats start in Auto; this one needs to ask.
+    await tap('chat.mode.manual');
     const before = new Set((await listConversations(creds)).map((c) => c.id));
     await sendMessage(TOOL_PROMPT);
     await waitForVisible('chat.approval.bar', 60_000);
