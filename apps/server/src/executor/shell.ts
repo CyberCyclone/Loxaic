@@ -118,19 +118,33 @@ export const NO_SHELL_MESSAGE = "Install Git for Windows (git-scm.com) to run co
  * `base` with `layers` over it, matching keys without regard to case on
  * Windows, where `Path` and `PATH` are one variable: setting `PATH` beside an
  * inherited `Path` gives the child two, and which one wins is not defined.
+ * A single layer that sets both spellings keeps both — `egressEnv` sets
+ * `HTTPS_PROXY` and `https_proxy` together, and MSYS2's bash reads them as
+ * different variables, so folding them into one silently drops the other.
  */
 export function mergeEnv(
   base: Record<string, string | undefined>,
   layers: (Record<string, string> | undefined)[],
   platform: string = process.platform,
 ): Record<string, string> {
-  // Keyed by the name as the OS compares it; the spelling kept is the last set.
-  const byName = new Map<string, [string, string]>();
+  // Keyed by the name as the OS compares it; the spelling kept is the last
+  // set. A layer's own second spelling is kept beside the first, and a
+  // later layer's spelling replaces every earlier spelling of the name.
+  const byName = new Map<string, [string, string, number][]>();
   const nameOf = (k: string) => (platform === "win32" ? k.toLowerCase() : k);
-  for (const [k, v] of Object.entries(base)) if (v !== undefined) byName.set(nameOf(k), [k, v]);
-  for (const layer of layers) {
-    if (!layer) continue;
-    for (const [k, v] of Object.entries(layer)) byName.set(nameOf(k), [k, v]);
-  }
-  return Object.fromEntries(byName.values());
+  const put = (layer: number, k: string, v: string) => {
+    const folded = nameOf(k);
+    const kept = byName.get(folded) ?? [];
+    // A later layer replaces every earlier spelling of the name, but keeps
+    // its own second spelling: one layer setting `HTTPS_PROXY` and
+    // `https_proxy` together must hand the child both.
+    const own = kept.filter((entry) => entry[2] === layer && entry[0] !== k);
+    byName.set(folded, [...own, [k, v, layer]]);
+  };
+  for (const [k, v] of Object.entries(base)) if (v !== undefined) put(-1, k, v);
+  layers.forEach((layer, i) => {
+    if (!layer) return;
+    for (const [k, v] of Object.entries(layer)) put(i, k, v);
+  });
+  return Object.fromEntries([...byName.values()].flatMap((entries) => entries.map(([k, v]) => [k, v])));
 }

@@ -81,4 +81,16 @@ describe("merging environments on Windows", () => {
   it("lets a later layer win", () => {
     expect(mergeEnv({}, [{ A: "1" }, undefined, { A: "2" }], "win32")).toEqual({ A: "2" });
   });
+
+  it("keeps both spellings when one layer sets them together", () => {
+    // egressEnv sets HTTPS_PROXY and https_proxy in one object; MSYS2's bash
+    // reads them as different variables, so folding them into one drops the
+    // other and the sandbox loses its proxy.
+    const out = mergeEnv(
+      { https_proxy: "http://inherited" },
+      [{ HTTPS_PROXY: "http://sbx", https_proxy: "http://sbx" }],
+      "win32",
+    );
+    expect(out).toEqual({ HTTPS_PROXY: "http://sbx", https_proxy: "http://sbx" });
+  });
 });

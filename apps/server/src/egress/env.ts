@@ -53,11 +53,18 @@ function proxyHostFor(kind: SandboxHandle["provider"], proxy: RunningEgressProxy
   return proxy.containerHost ?? "host.docker.internal";
 }
 
-const caPaths = (root: string) => ({
-  dir: `${root.replace(/\/+$/, "")}/.loxaic`,
-  bundle: `${root.replace(/\/+$/, "")}/.loxaic/ca-bundle.pem`,
-  ca: `${root.replace(/\/+$/, "")}/.loxaic/egress-ca.pem`,
-});
+const caPaths = (root: string) => {
+  // Forward slashes only: these paths are written into a `sh -c` script, and
+  // a Windows root's backslashes are consumed as escapes there, so the
+  // mkdir and writes land nowhere and the sandbox loses its proxy. Git Bash
+  // accepts `C:/...`; on POSIX this is a no-op.
+  const base = root.replace(/\\/g, "/").replace(/\/+$/, "");
+  return {
+    dir: `${base}/.loxaic`,
+    bundle: `${base}/.loxaic/ca-bundle.pem`,
+    ca: `${base}/.loxaic/egress-ca.pem`,
+  };
+};
 
 /** Sandboxes whose CA files are written, keyed by ref and CA. */
 const prepared = new Map<string, Promise<string | null>>();

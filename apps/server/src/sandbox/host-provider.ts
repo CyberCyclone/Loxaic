@@ -121,6 +121,7 @@ async function execHost(cwd: string, command: string[], options?: ExecOptions, s
     return { stdout: "", stderr: "… [stopped by the user]", exitCode: 130, truncated: false, timedOut: false };
   }
 
+  const mergedEnv = options?.env || shellEnv ? mergeEnv(process.env, [shellEnv, options?.env]) : undefined;
   const child = spawn(argv[0], argv.slice(1), {
     cwd: options?.workdir ?? cwd,
     stdio: ["ignore", "pipe", "pipe"],
@@ -134,7 +135,7 @@ async function execHost(cwd: string, command: string[], options?: ExecOptions, s
     // The host's own environment plus the shell's and whatever this one
     // command was given — a git credential, most likely (sandbox/git.ts).
     // Only set when asked, so the default stays what spawn would do alone.
-    ...(options?.env || shellEnv ? { env: mergeEnv(process.env, [shellEnv, options?.env]) } : {}),
+    ...(mergedEnv ? { env: mergedEnv } : {}),
   });
 
   if (child.pid !== undefined) liveGroups.add(child.pid);

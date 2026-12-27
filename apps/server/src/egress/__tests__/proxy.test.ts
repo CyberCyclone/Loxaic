@@ -49,6 +49,13 @@ const gitEnv = (credential: string): NodeJS.ProcessEnv => ({
   GIT_TERMINAL_PROMPT: "0",
   HTTPS_PROXY: `http://sbx:${credential}@127.0.0.1:${String(proxy.port)}`,
   GIT_SSL_CAINFO: path.join(dir, "ca.pem"),
+  // Windows git's schannel backend ignores GIT_SSL_CAINFO and only trusts
+  // roots in the certificate store, so a clone through the proxy's CA fails
+  // with "revocation status is unknown". The OpenSSL backend (Git for
+  // Windows ships it) reads the CA file, as every other platform does.
+  GIT_CONFIG_COUNT: "1",
+  GIT_CONFIG_KEY_0: "http.sslBackend",
+  GIT_CONFIG_VALUE_0: "openssl",
   GIT_AUTHOR_NAME: "t",
   GIT_AUTHOR_EMAIL: "t@e",
   GIT_COMMITTER_NAME: "t",
