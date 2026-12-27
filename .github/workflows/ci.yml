@@ -90,8 +90,11 @@ jobs:
     name: test
     runs-on: ubuntu-latest
     services:
+      # Both from Google's mirror of Docker Hub's official images: Docker Hub
+      # answers a shared runner's anonymous pull with 429 often enough to fail
+      # this job before any test runs.
       postgres:
-        image: postgres:17-alpine
+        image: mirror.gcr.io/library/postgres:17-alpine
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -104,7 +107,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
       redis:
-        image: redis:7-alpine
+        image: mirror.gcr.io/library/redis:7-alpine
         ports:
           - 6379:6379
         options: >-
