@@ -162,6 +162,36 @@ describe('notifications', () => {
     await waitForVisible(`threadList.unread.${id}`);
   });
 
+  it('opens a thread whose first run is still going without an error, and shows no dot', async () => {
+    // It has no activity yet, which the server used to answer with a 500. The
+    // app says nothing when that request fails, so the answer is read here.
+    const run = await sendOnSecondSocket(creds, 'take your time 45000 and reply with the single word: ready', 'agent');
+    try {
+      await relaunchApp();
+      await goToSurface('agent');
+      await openThreadList('agent');
+      await tap(`threadList.item.${run.conversationId}`);
+      await closeKeyboard();
+      const token = await apiToken(creds);
+      const res = await fetch(`${BASE_URL}/v1/conversations/${run.conversationId}/read`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(res.status).toBe(200);
+      expect((await conversations()).find((c) => c.id === run.conversationId)?.unread).toBe(false);
+      await openThreadList('agent');
+      await waitForVisible(`threadList.item.${run.conversationId}`);
+      await waitForAbsent(`threadList.unread.${run.conversationId}`);
+      await shot('thread-running-no-dot');
+      // On a phone the open list covers the menu button the next cases need.
+      await tap(`threadList.item.${run.conversationId}`);
+    } finally {
+      run.stop();
+      await waitForRunDone(creds, run.conversationId);
+      run.close();
+    }
+  });
+
   it('counts unread threads per surface, and drops the count when read', async () => {
     const counts = await summary();
     expect(counts.chat).toBeGreaterThanOrEqual(0);

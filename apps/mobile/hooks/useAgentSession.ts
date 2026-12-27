@@ -83,7 +83,7 @@ import type { RunNotice } from '@/lib/runWatch';
 import { isSubAgentEvent } from '@/lib/subAgents';
 import { useRunReviewState } from './useRunReviewState';
 import { useSubAgentState } from './useSubAgentState';
-import { followSelector, modeChangeNotice, ownStoredMode, type SelectorSource } from '@/lib/modeSelector';
+import { followSelector, modeChangeNotice, ModeReads, ownStoredMode, type SelectorSource } from '@/lib/modeSelector';
 
 export type { WorkspaceChoice } from '@/lib/types';
 
@@ -415,6 +415,8 @@ export function useAgentSession(
     subscribeStreams(ws, convId, tracked ? { [tracked.streamId]: cursorsRef.current[tracked.streamId] ?? 0 } : undefined);
   }, []);
 
+  /** Which reads of a thread's stored mode are older than a pick (ModeReads). */
+  const modeReadsRef = useRef(new ModeReads());
   /** A thread's last mode (#311), as the server stored it or a pick here set it. */
   const recordThreadMode = useCallback((convId: string, next: PermissionMode | null) => {
     setRuns((prev) =>
@@ -427,8 +429,12 @@ export function useAgentSession(
    * only to sockets watching it, so a device that was not, or was offline,
    * holds an old one; opening the thread, or reconnecting on it, asks. */
   const refreshThreadMode = useCallback((convId: string) => {
+    const token = modeReadsRef.current.start(convId);
     getConversation(convId)
-      .then((c) => { recordThreadMode(convId, c.permissionMode ?? null); })
+      .then((c) => {
+        // A pick made while this read was out is newer than its reply.
+        if (modeReadsRef.current.fresh(convId, token)) recordThreadMode(convId, c.permissionMode ?? null);
+      })
       .catch(() => undefined);
   }, [recordThreadMode]);
 
@@ -515,11 +521,15 @@ export function useAgentSession(
   useEffect(() => {
     if (!token || loadingRef.current) return;
     loadingRef.current = true;
+    const freshMode = modeReadsRef.current.startAll();
     getConversations()
       .then((convs) => {
         const agentConvs = convs.filter((c) => c.kind === 'agent');
         // The list is where each row's dot comes from (lib/unreadStore.ts).
         setUnreadMarks(marksFromList(agentConvs));
+        // A thread picked a mode while the list was out keeps the pick: the
+        // list's is from before it (ModeReads).
+        const pickedSince = new Set(agentConvs.filter((c) => !freshMode(c.id)).map((c) => c.id));
         if (agentConvs.length === 0) return;
         const apiRuns: Conversation[] = agentConvs.map((c) => ({
           id: c.id,
@@ -538,7 +548,7 @@ export function useAgentSession(
           const fresh = apiRuns.filter((r) => !existing.has(r.id));
           // A thread already here keeps its messages, and takes the stored
           // mode as the server has it now (#311).
-          const stored = new Map(apiRuns.map((r) => [r.id, r.permissionMode ?? null]));
+          const stored = new Map(apiRuns.filter((r) => !pickedSince.has(r.id)).map((r) => [r.id, r.permissionMode ?? null]));
           const kept = prev.map((r) => (stored.has(r.id) && stored.get(r.id) !== (r.permissionMode ?? null) ? { ...r, permissionMode: stored.get(r.id) } : r));
           return [...fresh, ...kept];
         });
@@ -840,6 +850,7 @@ export function useAgentSession(
         // comes through its log, and the thread's through `conversation.mode`.
       } else if (event.type === 'conversation.mode') {
         // The owner picked or sent on another device (or this one).
+        modeReadsRef.current.moved(event.conversation_id);
         recordThreadMode(event.conversation_id, event.mode);
       } else if (event.type === 'approval.stale') {
         // An answer that reached nothing — see useChatSession.
@@ -1016,6 +1027,7 @@ export function useAgentSession(
     }
     setModeState(next);
     if (serverConvId) {
+      modeReadsRef.current.moved(serverConvId);
       recordThreadMode(serverConvId, next);
       const notice = modeChangeNotice(runLevelOf(runLevelsRef.current, serverConvId).runMode, next);
       if (notice) showToast(notice, 5000);

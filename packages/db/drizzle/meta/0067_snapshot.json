@@ -1,6 +1,6 @@
 {
-  "id": "f4b26e7e-754d-477c-a3a2-9c9f78ad5705",
-  "prevId": "46613168-b343-4474-b6eb-8f54e05c23b6",
+  "id": "0130c246-3276-40b8-b8ec-115bd499ceb1",
+  "prevId": "fa5386d1-e2f4-4602-a7f8-ca1252f5413a",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -640,12 +640,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
-        },
-        "permission_check_choice": {
-          "name": "permission_check_choice",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
         },
         "parent_conversation_id": {
           "name": "parent_conversation_id",
@@ -2291,6 +2285,13 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
+        },
+        "permission_mode": {
+          "name": "permission_mode",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'auto'"
         },
         "created_at": {
           "name": "created_at",

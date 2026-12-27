@@ -449,6 +449,7 @@ export interface E2ERoutine {
   cron: string;
   prompt: string;
   model: string | null;
+  permissionMode?: 'manual' | 'auto';
 }
 
 async function routineFetch(
@@ -469,7 +470,7 @@ async function routineFetch(
 
 export async function createRoutine(
   creds: Pick<Credentials, 'email' | 'password'>,
-  input: { name: string; cron?: string; prompt: string; model?: string | null },
+  input: { name: string; cron?: string; prompt: string; model?: string | null; permissionMode?: 'manual' | 'auto' },
 ): Promise<E2ERoutine> {
   return (await routineFetch(creds, '/v1/routines', {
     method: 'POST',

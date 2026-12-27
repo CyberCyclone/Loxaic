@@ -1,5 +1,5 @@
 {
-  "id": "46613168-b343-4474-b6eb-8f54e05c23b6",
+  "id": "fa5386d1-e2f4-4602-a7f8-ca1252f5413a",
   "prevId": "6866e571-1186-4d63-b2e0-a8ff8909813c",
   "version": "7",
   "dialect": "postgresql",
@@ -2286,6 +2286,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "permission_mode": {
+          "name": "permission_mode",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'auto'"
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp",
@@ -3437,30 +3444,6 @@
         },
         "progress_review_prompt": {
           "name": "progress_review_prompt",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "progress_review_model": {
-          "name": "progress_review_model",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "progress_review_effort": {
-          "name": "progress_review_effort",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "permission_check_model": {
-          "name": "permission_check_model",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "permission_check_effort": {
-          "name": "permission_check_effort",
           "type": "text",
           "primaryKey": false,
           "notNull": false

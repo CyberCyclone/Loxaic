@@ -1,7 +1,8 @@
 import { v4 as uuid } from "uuid";
 import { db, eq } from "@loxaic/db";
 import { conversations, messages, routineRuns, routines } from "@loxaic/db/schema";
-import type { AttachmentRef, ContentBlock, FileRestoreReport, McpOverrides, RunLimitChoices, ThinkingLevel } from "@loxaic/types";
+import type { AttachmentRef, ChatPermissionMode, ContentBlock, FileRestoreReport, McpOverrides, RunLimitChoices, ThinkingLevel } from "@loxaic/types";
+import { recordPermissionMode } from "../../conversations/permission-mode.ts";
 import { runLimitColumns } from "../../conversations/run-limits.ts";
 import {
   assertAttachmentsOwned,
@@ -21,9 +22,10 @@ import { getSandboxMode } from "../../sandbox/provider.ts";
 /**
  * Chat is fully tool-capable: the same engine, builtins, and MCP tools as the
  * agent surface. What distinguishes it is the prompt (general assistant, not
- * a coding agent working a checked-out repo) and the approval policy — chat
- * always runs with manual-mode semantics (no mode selector): write builtins
- * and non-allowlisted MCP tools ask, read-only builtins run freely.
+ * a coding agent working a checked-out repo) and that it has no Planning: a
+ * chat (a routine's too) runs in Manual or Auto, with exactly the agent's
+ * rules for each — Auto has the permission check decide each command that is
+ * not read-only, and the sandbox contain it where it can.
  */
 /** Built at call time (not a module-load const): SANDBOX_MODE shapes what's
  * true to tell the model about where its tools actually run. */
@@ -66,6 +68,10 @@ export async function startChatRun(input: {
   /** How hard to think (inference/thinking.ts). Absent means
    * `DEFAULT_THINKING_LEVEL` — what a routine, which has no picker, gets. */
   thinkingLevel?: ThinkingLevel;
+  /** The mode the run starts in: a person's switch, or a routine's own for
+   * its scheduled run. Absent (an older client, which has no switch) means
+   * Manual, as chat always was. */
+  mode?: ChatPermissionMode;
   /** Where the message was sent from, for the model to be told when it was
    * sent: the device's zone (`chat.send`'s `local_time`), `"schedule"` for a
    * routine's run, or absent (an older client), when it carries no time. */
@@ -100,11 +106,14 @@ export async function startChatRun(input: {
   // sub-agent tool's schema would cost every chat turn its tokens for
   // something a chat rarely needs.
   let routine = false;
+  // A new chat is the sender's own; an existing one says whose it is.
+  let owner = true;
 
   if (convId) {
     // Sending is an editor action: a viewer may watch this conversation
     // stream but must not put words in it.
     const grant = await assertConversationAccess(userId, convId, "editor");
+    owner = grant.role === "owner";
     // A routine's chats run on the routine's model and only that one — a
     // follow-up typed into a run must not quietly move the conversation onto
     // whatever the composer last had selected, and an older client that names
@@ -146,6 +155,7 @@ export async function startChatRun(input: {
 
   // Claimed before anything below is written, so a rewind or a second send
   // arriving meanwhile is refused rather than interleaved (claimConversation).
+  const mode = input.mode ?? "manual";
   const claim: RunHandle = {
     streamId: uuid(),
     conversationId: convId,
@@ -153,9 +163,15 @@ export async function startChatRun(input: {
     abort: new AbortController(),
     approvals: new Map(),
     model,
+    // Live from here, as an agent run's: a switch while the run queues or
+    // works reaches it (#311).
+    mode,
   };
   claimConversation(claim);
   try {
+    // The chat's mode is the one its owner last sent in, as an agent
+    // thread's is (agentRun.ts); an editor's send never becomes it.
+    if (owner) await recordPermissionMode(convId, mode);
     // Before the user message lands: this send opens the conversation (a new
     // chat, or a routine's fresh run), so its model starts at the stage it
     // chose or at standard — see stageRun.ts.
@@ -201,7 +217,7 @@ export async function startChatRun(input: {
       row: { id: userMsgId, lamport: userLamport, parentId: input.parentId ?? null, text: content, attachments: atts },
       loop: () => ({
         model,
-        mode: "manual",
+        mode,
         basePrompt: chatSystemPrompt(),
         newConversation: opening ? { chosenStage: input.contextStage } : undefined,
         thinkingLevel: input.thinkingLevel,
@@ -235,6 +251,8 @@ export async function retryChatRun(input: {
   /** Put back the files the replaced turn's edit tools changed first: only
    * when the message is answered again (see `retryPoint`). */
   restoreFiles?: boolean;
+  /** As on `startChatRun`. */
+  mode?: ChatPermissionMode;
 }): Promise<StartChatRunResult & { restoredFiles: FileRestoreReport | null }> {
   const { userId, conversationId: convId } = input;
   const grant = await assertConversationAccess(userId, convId, "editor");
@@ -243,6 +261,7 @@ export async function retryChatRun(input: {
   const model = routine ? ((await routineModelFor(convId)) ?? input.model) : input.model;
   await assertModelUsable(model, { userId });
 
+  const mode = input.mode ?? "manual";
   const claim: RunHandle = {
     streamId: uuid(),
     conversationId: convId,
@@ -250,9 +269,11 @@ export async function retryChatRun(input: {
     abort: new AbortController(),
     approvals: new Map(),
     model,
+    mode,
   };
   claimConversation(claim);
   try {
+    if (grant.role === "owner") await recordPermissionMode(convId, mode);
     const point = await retryPoint(convId, { restoreFiles: input.restoreFiles, signal: claim.abort.signal });
     await recordModelUse(userId, model);
     const started = await startRunOnRow({
@@ -261,7 +282,7 @@ export async function retryChatRun(input: {
       row: point.row,
       loop: () => ({
         model,
-        mode: "manual",
+        mode,
         basePrompt: chatSystemPrompt(),
         thinkingLevel: input.thinkingLevel,
         ...(routine ? { subagents: { routine: true } } : {}),
