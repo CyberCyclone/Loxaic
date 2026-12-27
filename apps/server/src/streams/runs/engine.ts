@@ -2641,9 +2641,9 @@ async function runOneToolCall(
   // Before the event, so the live card reads as the reload will.
   result.output = jsonbSafe(result.output);
   // The stale-todo reminder rides on a built-in tool's result so that the live
-  // event, the stored row and every replay carry one text, and the prefix the backend has cached never changes under it. Last, since a
-  // client leaves out that many characters from the end. Never on the
-  // `todo_write` that answers it.
+  // event, the stored row and every replay carry one text, and the prefix the
+  // backend has cached never changes under it. Last, since a client leaves out
+  // that many characters from the end. Never on the `todo_write` that answers it.
   const reminder = builtinName === "todo_write" ? null : jsonbSafe(ctx.takeTodoReminder?.() ?? "");
   const reminded = reminder ? { todo_reminder: reminder.length } : {};
   if (reminder) result.output += reminder;
