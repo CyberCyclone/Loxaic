@@ -45,7 +45,7 @@ import {
   selectAffordableAttachments,
 } from "../../files/storage.ts";
 import { invalidateBackendModels, modelRunInfo, resolveWindow } from "../../inference/models.ts";
-import { isOnOthersDevice, modelSupportsImages, resolveModelRef } from "../../inference/providers.ts";
+import { assertModelUsable, isOnOthersDevice, modelSupportsImages, resolveModelRef } from "../../inference/providers.ts";
 import {
   apportion,
   estimateTallyTokens,
@@ -93,7 +93,9 @@ import { buildToolset, type Toolset } from "../../mcp/registry.ts";
 import { decideBash } from "../../permissions/bash/policy.ts";
 import type { CommandRule } from "../../permissions/bash/rules.ts";
 import { isolationFor, isSensitiveWrite, WHERE_FETCH, WHERE_HOST, type Isolation } from "../../permissions/isolation.ts";
-import { permissionCheckPrompt, runPermissionCheck, type CheckJudgement, type CheckOutcome } from "../../permissions/check.ts";
+import { checkMaxTokens, permissionCheckPrompt, runPermissionCheck, type CheckJudgement, type CheckOutcome } from "../../permissions/check.ts";
+import { chooseReviewer, LEAST_EFFORT } from "../../permissions/reviewer-choice.ts";
+import { loadReviewerPicks, reviewerTarget, type ReviewerTarget } from "../../permissions/reviewer-target.ts";
 import {
   historyText,
   cutToBytes,
@@ -917,18 +919,27 @@ export async function runToolLoop(ctx: {
       // The newest thing a person (or, for a sub-agent, its parent) asked,
       // with what it leans on: see reviewTask.
       task: reviewTask(taskEntries(history.messages)),
-      model,
-      providerId,
       // As little thinking as the model allows: a verdict, not a project.
-      thinking: thinkingFields(thinkingInfo?.thinking, "None"),
+      own: { model, providerId, thinking: thinkingFields(thinkingInfo?.thinking, LEAST_EFFORT) },
+      // What its person chose for reviews, if it can be used right now: a
+      // device that is offline, or someone else's, leaves the run's own.
+      pick: async () => {
+        const { progress } = await loadReviewerPicks(userId);
+        const choice = chooseReviewer({ runModel: model, mine: progress });
+        if (choice.model !== model) {
+          if (await isOnOthersDevice(choice.model, userId)) return null;
+          await assertModelUsable(choice.model, { userId });
+        }
+        return reviewerTarget(choice, userId);
+      },
       runSignal: abort.signal,
       workedMs: () => Date.now() - workStartedAt - heldSlot.parkedMs(),
       switchedOff: () => liveLimits().progressReviewOff,
       // Real tokens, so recorded; never mistaken for the turn (`purpose`).
-      onUsage: (result) => {
+      onUsage: (result, reviewModel) => {
         void db
           .insert(usageRecords)
-          .values(usageRecordValues({ userId, conversationId: convId, messageId: null, runId: streamId, model, result, purpose: "progress_review" }))
+          .values(usageRecordValues({ userId, conversationId: convId, messageId: null, runId: streamId, model: reviewModel, result, purpose: "progress_review" }))
           .catch((err: unknown) => {
             console.warn(`could not record a progress review's usage: ${(err as Error).message}`);
           });
@@ -938,7 +949,7 @@ export async function runToolLoop(ctx: {
       position: () => lastLamport,
       // Its record, which its card is read back from after a reload. Never
       // part of the prompt: see run-reviews.ts.
-      onReview: (record) => recordRunReview({ conversationId: convId, runId: streamId, model, record }),
+      onReview: (record) => recordRunReview({ conversationId: convId, runId: streamId, record }),
       emit: (event) => {
         producer.emit(event);
       },
@@ -1870,7 +1881,7 @@ export async function runToolLoop(ctx: {
               commandRules,
               location: { scheduled: ctx.scheduled === true, memo: locationMemo },
               isolation: runIsolation,
-              check: { model, thinking: thinkingBody, refusals: checkRefusals },
+              check: { model, refusals: checkRefusals },
             },
             call,
           );
@@ -2618,10 +2629,9 @@ async function runOneToolCall(
 
 /** What the permission check needs from the run (permissions/check.ts). */
 interface PermissionCheckContext {
-  /** The run's model, which judges unless the admin set another. */
+  /** The run's model, which judges unless its person or the admin chose
+   * another (permissions/reviewer-choice.ts). */
   model: string;
-  /** The run's thinking fields, so the judge on the run's model may reason. */
-  thinking: Record<string, unknown>;
   /** The run's count of calls in a row the check sent back to the agent. */
   refusals: { consecutive: number };
 }
@@ -2727,12 +2737,24 @@ function judgementFields(j: CheckJudgement): CheckJudgement {
   };
 }
 
+/** Which model judged a call and how hard it was asked to think, for its card. */
+function judgedBy(target: ReviewerTarget): Pick<PermissionCheckNote, "model" | "effort"> {
+  return { model: target.model, ...(target.effort ? { effort: target.effort } : {}) };
+}
+
 /** A call the check sent to the person, as its card records it: what the
  * check said and what the person did. The scripts it was shown stay on the
  * approval only: they can be large, and the history has the calls that wrote
  * them. */
 function askedPermission(check: PermissionCheckNote, answer: "allowed" | "denied" | "unanswered"): ToolPermission {
-  return { by: "asked", answer, outcome: check.outcome, ...judgementFields(check) };
+  return {
+    by: "asked",
+    answer,
+    outcome: check.outcome,
+    ...judgementFields(check),
+    ...(check.model ? { model: check.model } : {}),
+    ...(check.effort ? { effort: check.effort } : {}),
+  };
 }
 
 /** What the model is told when the check sends its call back: the check's
@@ -2871,9 +2893,61 @@ async function requestsForCheck(convId: string): Promise<string> {
 }
 
 /**
+ * Sends the check, in a slot of the model it goes to.
+ *
+ * On the run's own model that is the slot the run already holds. On another it
+ * hands that one back first and queues like any request: holding one slot
+ * while waiting for a second, two runs each checking on the other's model
+ * would wait for each other forever. The time limit covers the queue too.
+ *
+ * Throws only when the run was stopped.
+ */
+async function checkInSlot(
+  ctx: Parameters<typeof runOneToolCall>[0],
+  target: ReviewerTarget,
+  prompt: ChatMessage[],
+  timeoutMs: number,
+): Promise<CheckOutcome> {
+  const deadline = Date.now() + timeoutMs;
+  const promptChars = prompt.reduce((n, m) => n + (typeof m.content === "string" ? m.content.length : 0), 0);
+  const send = () =>
+    runPermissionCheck({
+      model: target.model,
+      userId: ctx.userId,
+      messages: prompt,
+      thinking: target.thinking,
+      maxTokens: checkMaxTokens(target.limits, promptChars),
+      signal: ctx.signal,
+      timeoutMs,
+      deadline,
+    });
+  if (target.model === ctx.check.model) return send();
+  return ctx.slot.yieldWhile(async (working): Promise<CheckOutcome> => {
+    const slot = await acquireRunSlot({
+      signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(timeoutMs)]),
+      onQueued: () => undefined,
+      providerId: target.providerId,
+      model: target.model,
+    });
+    if (!slot) {
+      if (ctx.signal.aborted) throw new RunSlotAbortedError();
+      const reason = `Its model was busy, and it was still waiting for a turn after ${String(Math.round(timeoutMs / 1000))} s.`;
+      return { allow: false, outcome: "timeout", reason, result: null };
+    }
+    try {
+      // A model at work for this run, wherever it is: only the queue is a wait.
+      return await working(send);
+    } finally {
+      slot.release();
+    }
+  });
+}
+
+/**
  * The auto-mode permission check (permissions/check.ts), and what follows
- * from it. Held under the run's own slot: it is one request, part of this
- * run's turn, on the admin's check model if one is set, else the run's own.
+ * from it. One request, on the model its person chose for checks, else the
+ * admin's default, else the run's own. On the run's own model it is held under
+ * the run's slot; on another it lends that slot back and queues for its own.
  * It is sent the action, where it runs, the person's own messages, the
  * agent's earlier tool calls and the scripts the action runs (context.ts),
  * never the agent's prose or a tool's output.
@@ -2892,7 +2966,6 @@ async function checkOrAsk(
   isolation: Isolation,
 ): Promise<Gate> {
   const settings = getInferenceSettings();
-  const override = settings.permissionCheckModel;
   // Said from the first await: a check can take a minute, and without this
   // the run looks idle to everyone watching, or its call looks to be running
   // before anything has allowed it. Every exit below says how it ended.
@@ -2911,23 +2984,23 @@ async function checkOrAsk(
     throw err;
   }
   const history = historyText(calls, scripts.map((s) => s.path));
-  const request = {
-    model: override ?? ctx.check.model,
-    messages: permissionCheckPrompt({
-      tool: what.tool,
-      action: what.action,
-      cwd: isolation.roots[0] ?? null,
-      roots: isolation.roots,
-      where: isolation.where,
-      ...(requests ? { requests } : {}),
-      ...(history ? { history } : {}),
-      scripts,
-    }),
-    // Another model's thinking fields are not the run's to choose.
-    thinking: override ? {} : ctx.check.thinking,
-  };
+  const prompt = permissionCheckPrompt({
+    tool: what.tool,
+    action: what.action,
+    cwd: isolation.roots[0] ?? null,
+    roots: isolation.roots,
+    where: isolation.where,
+    ...(requests ? { requests } : {}),
+    ...(history ? { history } : {}),
+    scripts,
+  });
   const shown = scripts.length > 0 ? { scripts: scriptsForWire(scripts) } : {};
-  if (!override && (await isOnOthersDevice(request.model, ctx.userId))) {
+  const choice = chooseReviewer({
+    runModel: ctx.check.model,
+    mine: (await loadReviewerPicks(ctx.userId)).check,
+    server: { model: settings.permissionCheckModel, effort: settings.permissionCheckEffort },
+  });
+  if (await isOnOthersDevice(choice.model, ctx.userId)) {
     ended("error");
     return {
       kind: "ask",
@@ -2935,9 +3008,25 @@ async function checkOrAsk(
       check: { by: "classifier", outcome: "error", reason: "The safety check is not sent to someone else's device.", ...shown },
     };
   }
+  let target: ReviewerTarget;
+  try {
+    // Said now rather than after the time limit, for a device that is offline.
+    // Never the run's own model instead: this person chose who checks, and is
+    // told that it could not.
+    if (choice.model !== ctx.check.model) await assertModelUsable(choice.model, { userId: ctx.userId });
+    target = await reviewerTarget(choice, ctx.userId);
+  } catch (err) {
+    // The chosen model is gone, switched off or no longer this person's.
+    ended("error");
+    return {
+      kind: "ask",
+      rules,
+      check: { by: "classifier", outcome: "error", reason: (err as Error).message.slice(0, 200), model: choice.model, ...shown },
+    };
+  }
   let outcome: CheckOutcome;
   try {
-    outcome = await runPermissionCheck({ ...request, userId: ctx.userId, signal: ctx.signal, timeoutMs: settings.permissionCheckTimeoutMs });
+    outcome = await checkInSlot(ctx, target, prompt, settings.permissionCheckTimeoutMs);
   } catch {
     // Only a stop gets here: every other failure is an outcome.
     ended("stopped");
@@ -2957,7 +3046,7 @@ async function checkOrAsk(
           conversationId: ctx.convId,
           messageId: null,
           runId: ctx.streamId,
-          model: request.model,
+          model: target.model,
           result,
           purpose: "permission_check",
         }),
@@ -2969,7 +3058,7 @@ async function checkOrAsk(
   if (outcome.allow) {
     ended("allow");
     await recordUsage();
-    return { kind: "run", permission: { by: "classifier", ...judgementFields(outcome) } };
+    return { kind: "run", permission: { by: "classifier", ...judgementFields(outcome), ...judgedBy(target) } };
   }
   const judgement = judgementFields(outcome);
   const refusals = ctx.check.refusals;
@@ -2977,7 +3066,7 @@ async function checkOrAsk(
     refusals.consecutive++;
     ended("refused");
     await recordUsage();
-    return { kind: "refused", output: checkRefusalText(judgement), permission: { by: "checked-refused", ...judgement } };
+    return { kind: "refused", output: checkRefusalText(judgement), permission: { by: "checked-refused", ...judgement, ...judgedBy(target) } };
   }
   ended(outcome.outcome);
   await recordUsage();
@@ -2992,6 +3081,7 @@ async function checkOrAsk(
       by: "classifier",
       outcome: outcome.outcome,
       ...judgement,
+      ...judgedBy(target),
       ...shown,
       ...(sentBack > 0 ? { refusals: sentBack } : {}),
     },

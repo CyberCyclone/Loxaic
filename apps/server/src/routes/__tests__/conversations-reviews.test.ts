@@ -48,6 +48,7 @@ function record(over: Partial<ReviewRecord> = {}): ReviewRecord {
       timings: { prompt_ms: 1203.667, predicted_ms: 250.4 },
       totalMs: 1480,
     } as unknown as CompletionResult,
+    model: MODEL,
     ...over,
   };
 }
@@ -55,7 +56,7 @@ function record(over: Partial<ReviewRecord> = {}): ReviewRecord {
 describe("a review's row", () => {
   it("keeps what the card and the panel show, rounded for its integer columns", () => {
     const r = record({ workedMs: 4_200.6 });
-    expect(runReviewValues({ conversationId: "c", runId: "s", model: MODEL, record: r })).toEqual({
+    expect(runReviewValues({ conversationId: "c", runId: "s", record: r })).toEqual({
       id: r.id,
       conversationId: "c",
       runId: "s",
@@ -81,16 +82,16 @@ describe("a review's row", () => {
   });
 
   it("leaves unknown what the backend never said: a request that did not finish, timings it does not report", () => {
-    const unfinished = runReviewValues({ conversationId: "c", runId: "s", model: MODEL, record: record({ result: null, verdict: null, reason: "", action: "none" }) });
+    const unfinished = runReviewValues({ conversationId: "c", runId: "s", record: record({ result: null, verdict: null, reason: "", action: "none" }) });
     expect(unfinished).toMatchObject({ inputTokens: null, outputTokens: null, promptMs: null, generationMs: null, totalMs: 1500, model: MODEL, verdict: null });
     const noTimings = record();
     (noTimings.result as { timings: unknown }).timings = null;
-    expect(runReviewValues({ conversationId: "c", runId: "s", model: MODEL, record: noTimings })).toMatchObject({ inputTokens: 812, promptMs: null, generationMs: null });
+    expect(runReviewValues({ conversationId: "c", runId: "s", record: noTimings })).toMatchObject({ inputTokens: 812, promptMs: null, generationMs: null });
   });
 
   it("names no model for the ceiling, which asked none", () => {
-    const limit = record({ mode: null, trigger: "limit", forced: true, verdict: null, action: "answer", digest: "", result: null, endedAt: 1_700_000_000_000 });
-    expect(runReviewValues({ conversationId: "c", runId: "s", model: MODEL, record: limit })).toMatchObject({ model: null, mode: null, trigger: "limit", forced: true, totalMs: 0, digest: "" });
+    const limit = record({ mode: null, trigger: "limit", model: null, forced: true, verdict: null, action: "answer", digest: "", result: null, endedAt: 1_700_000_000_000 });
+    expect(runReviewValues({ conversationId: "c", runId: "s", record: limit })).toMatchObject({ model: null, mode: null, trigger: "limit", forced: true, totalMs: 0, digest: "" });
   });
 });
 
@@ -156,7 +157,7 @@ describe("GET /v1/conversations/:id/reviews", () => {
       if (authorType === "assistant") {
         const r = record({ lamport: clock, startedAt: clock + 1, endedAt: clock + 3, digest: `## The task\n${text} SECRET-DIGEST` });
         reviewIds.push(r.id);
-        await recordRunReview({ conversationId: conv.id, runId, model: MODEL, record: r });
+        await recordRunReview({ conversationId: conv.id, runId, record: r });
       }
     }
     return { convId: conv.id, runId, ids, reviewIds };
@@ -171,14 +172,14 @@ describe("GET /v1/conversations/:id/reviews", () => {
     const { convId, runId, ids, reviewIds } = await thread();
     // One written later that sits earlier in the thread: order is by place.
     const early = record({ lamport: 1, startedAt: clock + 500, endedAt: clock + 501, verdict: "progressing", reason: "", action: "none" });
-    await recordRunReview({ conversationId: convId, runId, model: MODEL, record: early });
+    await recordRunReview({ conversationId: convId, runId, record: early });
 
     const res = await list(convId);
     expect(res.statusCode).toBe(200);
     const reviews = res.json<{ reviews: RunReview[] }>().reviews;
     expect(reviews.map((r) => r.id)).toEqual([early.id, ...reviewIds]);
     expect(res.body).not.toContain("SECRET-DIGEST");
-    expect(reviews.every((r) => !("digest" in r) && !("model" in r))).toBe(true);
+    expect(reviews.every((r) => !("digest" in r) && r.model === MODEL)).toBe(true);
     const rows = await db.select({ lamport: messages.lamport }).from(messages).where(eq(messages.id, ids[1]));
     expect(reviews[1]).toEqual({
       id: reviewIds[0],
@@ -186,6 +187,7 @@ describe("GET /v1/conversations/:id/reviews", () => {
       lamport: rows[0].lamport,
       step: 3,
       worked_ms: 4_200,
+      model: MODEL,
       mode: "paused",
       trigger: "steps",
       started_at: rows[0].lamport + 1,

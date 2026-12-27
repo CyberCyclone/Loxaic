@@ -85,6 +85,9 @@ import type { ResolvedProvider } from "./providers.ts";
 /** What a queued run is told about its place, so the UI can say so. */
 export type QueuedListener = (position: number) => void;
 
+/** Runs `fn`, counting its time as work rather than waiting. */
+export type CountedWork = <U>(fn: () => Promise<U>) => Promise<U>;
+
 export interface RunSlot {
   /** Give the slot back. Idempotent — the engine releases in a `finally` that
    * can run after an error path already released. */
@@ -100,11 +103,16 @@ export interface RunSlot {
    *
    * Rejects if the run is aborted while it is out of the queue, so a stopped
    * run does not resume into a slot nobody wants any more.
+   *
+   * `work` is handed `working`: what the run has a model do for it meanwhile,
+   * in another backend's slot, goes through that and still counts as the run's
+   * own working time.
    */
-  yieldWhile<T>(work: () => Promise<T>): Promise<T>;
-  /** Milliseconds spent out of the slot so far: inside every `yieldWhile`,
-   * including the wait to get back in. What the progress review subtracts to
-   * count only a run's working time (streams/runs/progress-review.ts). */
+  yieldWhile<T>(work: (working: CountedWork) => Promise<T>): Promise<T>;
+  /** Milliseconds spent waiting out of the slot so far: inside every
+   * `yieldWhile` except what went through `working`, and including the wait to
+   * get back in. What the progress review subtracts to count only a run's
+   * working time (streams/runs/progress-review.ts). */
   parkedMs(): number;
 }
 
@@ -286,23 +294,32 @@ function makeSlot(
   return {
     release: letGo,
     parkedMs: () => parked,
-    async yieldWhile<T>(work: () => Promise<T>): Promise<T> {
+    async yieldWhile<T>(work: (working: CountedWork) => Promise<T>): Promise<T> {
       const leftAt = Date.now();
+      let worked = 0;
+      const working: CountedWork = async (fn) => {
+        const at = Date.now();
+        try {
+          return await fn();
+        } finally {
+          worked += Date.now() - at;
+        }
+      };
       letGo();
       let result: T;
       try {
-        result = await work();
+        result = await work(working);
       } catch (err) {
         // Re-take the slot even when `work` failed, so the caller's `finally`
         // releases exactly one — then let the original error through, which is
         // always the more informative of the two. Deliberately not a `finally`
         // with a throw in it: that would swallow this error entirely.
         held = await enter(providerId, signal, onQueued, true, false, onAdmitted, model);
-        parked += Date.now() - leftAt;
+        parked += Date.now() - leftAt - worked;
         throw err;
       }
       held = await enter(providerId, signal, onQueued, true, false, onAdmitted, model);
-      parked += Date.now() - leftAt;
+      parked += Date.now() - leftAt - worked;
       if (!held) throw new RunSlotAbortedError();
       return result;
     },

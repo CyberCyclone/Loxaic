@@ -76,7 +76,10 @@ async function runIn(creds: { email: string; password: string }, surface: Surfac
     await startNewAgentRun();
     await chooseScratchWorkspace();
     await tap('agent.mode.auto');
-    return sendInNewRun(creds, prompt);
+    const run = await sendInNewRun(creds, prompt);
+    // On an iPhone the keyboard stays up and hides the newest lines.
+    await closeThreadKeyboard();
+    return run;
   }
   await startNewThread('chat');
   const before = new Set((await listConversations(creds)).map((c) => c.id));
@@ -89,7 +92,6 @@ async function runIn(creds: { email: string; password: string }, surface: Surfac
     },
     { timeout: 20_000, timeoutMsg: 'the new chat never reached the conversation list' },
   );
-  // On an iPhone the keyboard stays up and hides the newest lines.
   await closeThreadKeyboard();
   return id;
 }
@@ -159,7 +161,7 @@ async function expectPanel(
   want: { verdict: string; action: string; reason?: string; mode: string; trigger: string; step: string; task: string },
   shotName: string,
 ): Promise<void> {
-  await scrollTo(`review.card.${reviewId}.open`);
+  await scrollThreadBackTo(`review.card.${reviewId}.open`);
   await tap(`review.card.${reviewId}.open`);
   await waitForFreshText('review.panel.verdict', want.verdict);
   await waitForFreshText('review.panel.action', want.action);
@@ -470,8 +472,10 @@ describe('the progress review', () => {
     await expectNobodyAsked();
     // The same card, finished: what the review found.
     const [review] = await waitForRunReviews(creds, conversationId, 1, 60_000);
-    // The run carries on meanwhile, and on a phone the card is soon above
-    // the fold, where its words cannot be read: brought back by its pressable.
+    // The run carries on, and the card is soon above the fold, where its words
+    // cannot be read. Brought back once the run is over: each thing it writes
+    // takes the thread back to its end.
+    await waitForRunDone(creds, conversationId, 180_000);
     await scrollThreadBackTo(`review.card.${review.id}.open`);
     await waitForFreshText(cardTitle(review.id), 'Progress check · progressing', 30_000);
     await browser.waitUntil(async () => expectTextAbsent('Paused to check progress').then(() => true, () => false), {
@@ -479,7 +483,6 @@ describe('the progress review', () => {
       timeoutMsg: 'the card still said the review was under way after it ended',
     });
     await shot('progress-review-paused-finished');
-    await waitForRunDone(creds, conversationId, 180_000);
     await waitForTextIn('agent.run.status', 'Done', 60_000);
     expect(notesIn(await getMessageTexts(creds, conversationId))).toEqual([]);
     expect((await getMessageTexts(creds, conversationId)).some((t) => t.includes(REVIEW_LINGER_DONE))).toBe(true);

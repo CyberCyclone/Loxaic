@@ -180,9 +180,10 @@ describe('the server becoming unreachable', () => {
     if (cut.enabled.length > 0) throw new Error(`pressable while unreachable: ${cut.enabled.join(', ')}`);
     await shot('unreachable-settings');
 
+    // Settings is a panel whose backdrop covers the banner's Retry, so the
+    // monitor's own probe is what notices.
     await restoreServer();
-    await tap('shell.offlineRetry');
-    await waitForGone(BANNER, 15_000);
+    await waitForGone(BANNER, 30_000);
     const after = await allDisabled('settings.progressCheck.');
     if (after.enabled.length !== after.count) throw new Error('settings stayed disabled after the server came back');
 

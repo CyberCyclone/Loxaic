@@ -220,7 +220,8 @@ export function reviewVerdictText(review: Pick<RunReview, 'verdict' | 'forced'>)
  * second line is where in the run it was taken.
  */
 export function reviewCardView(review: RunReview): { running: boolean; title: string; meta: string } {
-  const meta = `Step ${String(review.step)} · ${formatDuration(review.worked_ms)} of work`;
+  const by = review.model ? ` · ${displayModelRef(review.model)}` : '';
+  const meta = `Step ${String(review.step)} · ${formatDuration(review.worked_ms)} of work${by}`;
   if (isReviewRunning(review)) {
     return { running: true, title: reviewStatusText(review.mode) ?? 'Checking progress…', meta };
   }
