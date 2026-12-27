@@ -8,6 +8,7 @@ import { SettingsPageHeader } from '@/components/settings/SettingsPageHeader';
 import { WaitTimeout } from '@/components/settings/WaitTimeout';
 import { AdaptiveTimeoutToggle } from '@/components/settings/AdaptiveTimeoutToggle';
 import { ProgressReviewSettings } from '@/components/settings/ProgressReviewSettings';
+import { ReviewerChoice } from '@/components/settings/ReviewerChoice';
 import { SubAgentModel } from '@/components/settings/SubAgentModel';
 import { ModelModal } from '@/components/settings/ModelModal';
 import { useModels } from '@/hooks/useModels';
@@ -15,6 +16,10 @@ import { useRecentModels } from '@/hooks/useRecentModels';
 import { useSession } from '@/lib/session';
 import { useServerReachable } from '@/lib/connection';
 import { usePrefs } from '@/hooks/usePrefs';
+import { reviewerModels } from '@/lib/reviewerChoice';
+
+/** Which setting the page's one model list is open for. */
+type Picking = 'permissionCheck' | 'progressReview' | 'subagent';
 
 /**
  * Approvals & progress: how long a run waits for a person to approve a tool,
@@ -31,11 +36,11 @@ export function CheckinsPage() {
   // Every row saves on the server.
   const reachable = useServerReachable();
   const locked = busy || !reachable;
-  // For the sub-agent model: the list to pick a fixed one from.
+  // One list, opened for whichever of the three settings asked for it.
   const { token } = useSession();
   const { models, loading: modelsLoading, error: modelsError, refresh: refreshModels, getName, isKnown } = useModels(token);
   const { recentModels, refreshRecentModels } = useRecentModels(token);
-  const [pickingModel, setPickingModel] = useState(false);
+  const [picking, setPicking] = useState<Picking | null>(null);
 
   const body = () => {
     if (loading) {
@@ -81,7 +86,38 @@ export function CheckinsPage() {
           />
         )}
 
-        <ProgressReviewSettings prefs={prefs} save={save} disabled={locked} />
+        {/* Hidden against a server that has no such setting. */}
+        {prefs.permissionCheckModel !== undefined && (
+          <VStack testID="checkins.permissionCheck" space="sm" className="border-t border-border pt-4">
+            <Text size="sm" className="font-medium text-foreground">
+              Permission check
+            </Text>
+            <Text size="xs" className="text-muted-foreground">
+              In auto mode, a model checks each command that is not read-only before it runs, and asks you when it is
+              risky. This chooses the model that makes the check. A change applies from the next command.
+            </Text>
+            <ReviewerChoice
+              model={prefs.permissionCheckModel}
+              effort={prefs.permissionCheckEffort}
+              models={models}
+              serverModel={prefs.serverDefaults?.permissionCheckModel}
+              serverEffort={prefs.serverDefaults?.permissionCheckEffort}
+              onUseDefault={() => { save({ permissionCheckModel: null }); }}
+              onPickModel={() => { setPicking('permissionCheck'); }}
+              onEffort={(effort) => { save({ permissionCheckEffort: effort }); }}
+              disabled={locked}
+              testIDPrefix="settings.permissionCheck"
+            />
+          </VStack>
+        )}
+
+        <ProgressReviewSettings
+          prefs={prefs}
+          save={save}
+          disabled={locked}
+          models={models}
+          onPickModel={() => { setPicking('progressReview'); }}
+        />
 
         {/* Hidden against a server that predates sub-agents, like every row
             above against one that predates its field. */}
@@ -100,7 +136,7 @@ export function CheckinsPage() {
               model={prefs.subagentModel ?? null}
               modelName={prefs.subagentModel && isKnown(prefs.subagentModel) ? getName(prefs.subagentModel) : null}
               onChooseMode={(mode) => { save({ subagentModelMode: mode }); }}
-              onPickModel={() => { setPickingModel(true); }}
+              onPickModel={() => { setPicking('subagent'); }}
               disabled={locked}
             />
           </VStack>
@@ -116,22 +152,30 @@ export function CheckinsPage() {
         {body()}
       </ScrollView>
       <ModelModal
-        open={pickingModel}
-        onClose={() => { setPickingModel(false); }}
-        models={models}
+        open={picking !== null}
+        onClose={() => { setPicking(null); }}
+        models={picking === 'subagent' ? models : reviewerModels(models, 'person')}
         loading={modelsLoading}
         error={modelsError}
         onRefresh={() => {
           void refreshModels();
           void refreshRecentModels();
         }}
-        selectedModel={prefs?.subagentModel ?? ''}
+        selectedModel={
+          (picking === 'permissionCheck'
+            ? prefs?.permissionCheckModel
+            : picking === 'progressReview'
+              ? prefs?.progressReviewModel
+              : prefs?.subagentModel) ?? ''
+        }
         recentModels={recentModels}
         onSelect={(id) => {
+          if (picking === 'permissionCheck') save({ permissionCheckModel: id });
+          else if (picking === 'progressReview') save({ progressReviewModel: id });
           // Both at once: the server refuses `fixed` without a model, and a
           // model saved without the mode would change nothing a person can see.
-          save({ subagentModelMode: 'fixed', subagentModel: id });
-          setPickingModel(false);
+          else save({ subagentModelMode: 'fixed', subagentModel: id });
+          setPicking(null);
         }}
       />
     </VStack>

@@ -81,6 +81,10 @@ async function callsOf(creds: Credentials, conversationId: string, tool: string,
   return ids.slice(0, count);
 }
 
+/** How long the slot is held: a phone can take the mock's usual eight seconds
+ * just to start a chat and send, and the queue is gone before it is read. */
+const HOLD_MS = 25_000;
+
 /** Holds the only inference slot with a slow chat of the same person's, from
  * a socket of its own — see queued-after-approval.spec.ts. */
 async function holdTheSlot(creds: Credentials): Promise<() => void> {
@@ -100,7 +104,7 @@ async function holdTheSlot(creds: Credentials): Promise<() => void> {
       }
     });
   });
-  ws.send(JSON.stringify({ type: 'chat.send', content: SLOW_PROMPT, model: MODEL }));
+  ws.send(JSON.stringify({ type: 'chat.send', content: `take your time ${String(HOLD_MS)}`, model: MODEL }));
   await Promise.race([
     admitted,
     new Promise<never>((_, reject) => setTimeout(() => { reject(new Error('[e2e] the slot holder was never admitted')); }, 20_000)),

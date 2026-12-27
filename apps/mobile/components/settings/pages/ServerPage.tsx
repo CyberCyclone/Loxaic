@@ -20,6 +20,7 @@ import { useRecentModels } from '@/hooks/useRecentModels';
 import { useInferenceSettings } from '@/hooks/useInferenceSettings';
 import { useSession } from '@/lib/session';
 import { useServerReachable } from '@/lib/connection';
+import { reviewerModels } from '@/lib/reviewerChoice';
 import { serverScreenView } from '@/lib/serverScreen';
 
 /**
@@ -44,7 +45,7 @@ export function ServerPage() {
   // Here rather than on the Admin screen: it is a host setting like the rest.
   const { settings: retention, update: updateRetention } = useConversationRetention(isAdmin ? token : null);
   // The permission check's model, picked from the same list a chat uses.
-  const { models, loading: modelsLoading, error: modelsError, refresh: refreshModels, getName, isKnown } = useModels(isAdmin ? token : null);
+  const { models, loading: modelsLoading, error: modelsError, refresh: refreshModels } = useModels(isAdmin ? token : null);
   const { recentModels, refreshRecentModels } = useRecentModels(isAdmin ? token : null);
   const [pickingCheckModel, setPickingCheckModel] = useState(false);
 
@@ -113,9 +114,10 @@ export function ServerPage() {
         {inference.permissionCheckTimeoutMs !== undefined && (
           <PermissionCheckSettings
             settings={inference}
-            modelName={inference.permissionCheckModel && isKnown(inference.permissionCheckModel) ? getName(inference.permissionCheckModel) : null}
+            models={models}
             onUseRunModel={() => { void updateInference({ permissionCheckModel: null }); }}
             onPickModel={() => { setPickingCheckModel(true); }}
+            onEffort={(effort) => { void updateInference({ permissionCheckEffort: effort }); }}
             onTimeout={(ms) => { void updateInference({ permissionCheckTimeoutMs: ms }); }}
             unavailable={!reachable}
           />
@@ -135,7 +137,7 @@ export function ServerPage() {
       <ModelModal
         open={pickingCheckModel}
         onClose={() => { setPickingCheckModel(false); }}
-        models={models}
+        models={reviewerModels(models, 'server')}
         loading={modelsLoading}
         error={modelsError}
         onRefresh={() => {

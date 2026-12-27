@@ -22,7 +22,8 @@ import {
   THINKING_LEVELS,
   type ThinkingLevel,
 } from "@loxaic/types";
-import { assertModelResolvable } from "../inference/providers.ts";
+import { assertModelResolvable, isOnOthersDevice } from "../inference/providers.ts";
+import { getInferenceSettings } from "../settings.ts";
 import { authenticate } from "../auth/middleware";
 import {
   FavouriteQuestionError,
@@ -66,6 +67,10 @@ function toApi(row: {
   progressCheckMs?: number | null;
   progressCheckSteps?: number | null;
   progressReviewPrompt?: string | null;
+  progressReviewModel?: string | null;
+  progressReviewEffort?: string | null;
+  permissionCheckModel?: string | null;
+  permissionCheckEffort?: string | null;
   subagentModelMode?: string;
   locationSharing?: string;
   subagentModel?: string | null;
@@ -106,6 +111,12 @@ function toApi(row: {
     progressCheckMs: clampProgressCheckMs(row.progressCheckMs),
     progressCheckSteps: clampProgressCheckSteps(row.progressCheckSteps),
     progressReviewPrompt: usableReviewPrompt(row.progressReviewPrompt),
+    // What each review runs on (permissions/reviewer-choice.ts). Null, never
+    // absent: the client hides a control whose key the server does not send.
+    progressReviewModel: row.progressReviewModel ?? null,
+    progressReviewEffort: isThinkingLevel(row.progressReviewEffort) ? row.progressReviewEffort : null,
+    permissionCheckModel: row.permissionCheckModel ?? null,
+    permissionCheckEffort: isThinkingLevel(row.permissionCheckEffort) ? row.permissionCheckEffort : null,
     // Which model a sub-agent runs on (streams/runs/subagent-policy.ts). The
     // model is sent even when the mode is not `fixed`: it is what the screen
     // offers back if the person returns to that choice, and null — not an
@@ -139,6 +150,8 @@ function toApi(row: {
       progressCheckMs: serverDefaultProgressCheckMs(),
       progressCheckSteps: serverDefaultProgressCheckSteps(),
       progressReviewPrompt: DEFAULT_REVIEW_PROMPT,
+      permissionCheckModel: getInferenceSettings().permissionCheckModel,
+      permissionCheckEffort: getInferenceSettings().permissionCheckEffort,
     },
   };
 }
@@ -189,6 +202,10 @@ export function prefsRoutes(app: FastifyInstance) {
       progressCheckMs?: unknown;
       progressCheckSteps?: unknown;
       progressReviewPrompt?: unknown;
+      progressReviewModel?: unknown;
+      progressReviewEffort?: unknown;
+      permissionCheckModel?: unknown;
+      permissionCheckEffort?: unknown;
       serverDefaults?: unknown;
       subagentModelMode?: unknown;
       locationSharing?: unknown;
@@ -239,6 +256,10 @@ export function prefsRoutes(app: FastifyInstance) {
       progressCheckMs?: number | null;
       progressCheckSteps?: number | null;
       progressReviewPrompt?: string | null;
+      progressReviewModel?: string | null;
+      progressReviewEffort?: ThinkingLevel | null;
+      permissionCheckModel?: string | null;
+      permissionCheckEffort?: ThinkingLevel | null;
       subagentModelMode?: SubAgentModelMode;
       locationSharing?: LocationSharing;
       subagentModel?: string | null;
@@ -376,6 +397,38 @@ export function prefsRoutes(app: FastifyInstance) {
         };
       }
       patch.progressReviewPrompt = text;
+    }
+    for (const field of ["progressReviewEffort", "permissionCheckEffort"] as const) {
+      const level = body[field];
+      if (level === undefined) continue;
+      if (level !== null && !isThinkingLevel(level)) {
+        reply.code(400);
+        return { error: `${field} must be one of ${THINKING_LEVELS.join(", ")}, or null for the least the model allows` };
+      }
+      patch[field] = level;
+    }
+    for (const field of ["progressReviewModel", "permissionCheckModel"] as const) {
+      const model = body[field];
+      if (model === undefined) continue;
+      if (model !== null) {
+        if (typeof model !== "string" || !model || model === "default") {
+          reply.code(400);
+          return { error: `${field} must be a model reference, or null` };
+        }
+        try {
+          await assertModelResolvable(model, { userId });
+        } catch (err) {
+          reply.code(400);
+          return { error: (err as Error).message };
+        }
+        // A device someone shares may run this person's chats, but not judge
+        // them: its owner's model would be deciding what runs here.
+        if (await isOnOthersDevice(model, userId)) {
+          reply.code(400);
+          return { error: "A review can't run on someone else's device. Pick a model on this server, a provider or your own device." };
+        }
+      }
+      patch[field] = model;
     }
     if (body.subagentModel !== undefined) {
       if (body.subagentModel !== null) {

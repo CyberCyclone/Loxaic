@@ -51,6 +51,13 @@ describe("updateInferenceSettings", () => {
     expect(getInferenceSettings().permissionCheckModel).toBeNull();
   });
 
+  it("stores the default effort for the check, clears it, and refuses one it does not know", async () => {
+    await expect(updateInferenceSettings({ permissionCheckEffort: "Low" })).resolves.toMatchObject({ permissionCheckEffort: "Low" });
+    expect(await storedRow()).toMatchObject({ permissionCheckEffort: "Low", maxConcurrentRuns: 3 });
+    await expect(updateInferenceSettings({ permissionCheckEffort: "low" })).rejects.toBeInstanceOf(SettingsError);
+    await expect(updateInferenceSettings({ permissionCheckEffort: null })).resolves.toMatchObject({ permissionCheckEffort: null });
+  });
+
   it("refuses a timeout pinned by PERMISSION_CHECK_TIMEOUT_MS, and says it is pinned", async () => {
     process.env.PERMISSION_CHECK_TIMEOUT_MS = "20000";
     expect(getInferenceSettings()).toMatchObject({

@@ -111,7 +111,8 @@ describe('the auto-mode permission check', () => {
     await tap('agent.permission.details');
     await waitForTextIn('agent.permission.sheet.scripts', 'made-script.sh · run by bash');
     await waitForTextIn('agent.permission.sheet.scripts', 'Written by the agent in this conversation (bash)');
-    await waitForTextIn('agent.permission.sheet.scripts', 'echo written-by-the-agent');
+    // By its own id: the call that wrote the script, behind the sheet, says it too.
+    await waitForFreshText('agent.permission.sheet.scripts.0.content', 'echo written-by-the-agent');
     await shot('classifier-script');
     await tap('agent.permission.sheet.deny');
     await waitForRunDone(creds, conversationId);
