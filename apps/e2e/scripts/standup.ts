@@ -29,7 +29,7 @@ import { startMockRegistry } from './mock-registry.ts';
 import { startMockHf, type MockHf } from './mock-hf.ts';
 import { startMockLlamaReleases, type MockLlamaReleases } from './mock-llama-releases.ts';
 import { startGitServer, type GitServer } from './git-server.ts';
-import { longHistoryScenario } from './long-history.ts';
+import { longHistoryScenario, todoIgnoredScenario } from './long-history.ts';
 import { startMockWeb, webFetchScenarios } from './mock-web.ts';
 import { homedir } from 'node:os';
 import { SevereServiceError } from 'webdriverio';
@@ -278,7 +278,7 @@ const SCENARIOS_FILE = path.join(RUN_DIR, 'scenarios.json');
 function writeScenarios(extra: unknown[] = []): string {
   const fixture = JSON.parse(readFileSync(SCENARIOS_FIXTURE, 'utf8')) as unknown[];
   mkdirSync(RUN_DIR, { recursive: true });
-  writeFileSync(SCENARIOS_FILE, JSON.stringify([...fixture, longHistoryScenario(), ...extra]), 'utf8');
+  writeFileSync(SCENARIOS_FILE, JSON.stringify([...fixture, longHistoryScenario(), todoIgnoredScenario(), ...extra]), 'utf8');
   return SCENARIOS_FILE;
 }
 

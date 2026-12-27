@@ -22,3 +22,26 @@ export function longHistoryScenario(): { match: string; steps: unknown[]; finalT
     finalText: `[Mock] ${LONG_HISTORY_DONE}\n`,
   };
 }
+
+/**
+ * A run that writes its todo list once and never again, for the thirty-odd
+ * steps it takes the server to stop asking and make it update the list. The
+ * same list as TODO_STALE_PROMPT's; the update is the mock's own, one item on.
+ */
+export const TODO_IGNORED_PROMPT = 'Write a list and never look at it again.';
+
+export function todoIgnoredScenario(): { match: string; steps: unknown[]; finalText: string } {
+  const todos = [
+    { id: '1', text: 'Schema', status: 'completed' },
+    { id: '2', text: 'Routes', status: 'in_progress' },
+    { id: '3', text: 'Client', status: 'pending' },
+  ];
+  return {
+    match: 'write a list and never look at it again',
+    steps: [
+      { tool: 'todo_write', args: { todos } },
+      ...Array.from({ length: 33 }, (_, i) => ({ tool: 'web_fetch', args: { url: `http://127.0.0.1:1/ignored-${String(i)}` } })),
+    ],
+    finalText: '[Mock] Finished without the list.\n',
+  };
+}

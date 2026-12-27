@@ -55,6 +55,11 @@ Model requests, providers, the run scheduler, prompt-reuse and progress figures,
 - Progress uses `return_progress: true` on the completion stream, never a `/slots` poll. Request it only from a backend that identified itself (`modelRunInfo`'s `nativeRuntime`); `liveStream` refuses it for any preset (OpenAI 400s).
 - LM Studio reports no progress or cache figures over HTTP; do not re-probe.
 
+## Tool choice
+
+- Send a `tool_choice` that names a tool only through `streamForcingTool` (`streams/runs/forced-tool.ts`): some backends refuse one, and that must not fail the run.
+- To a local backend, send `prompt_hints: false` with any `tool_choice` but `auto`: newer llama.cpp otherwise writes a hint into the last user message, and the whole prompt after it is read again.
+
 ## Mock backend
 
 - Keyword triggers (`MOCK_QUESTIONS`, `MOCK_PROGRESS_MATCH`, `classifier-*`, "fill/overflow/exceed the context") live in `provider.ts`.
