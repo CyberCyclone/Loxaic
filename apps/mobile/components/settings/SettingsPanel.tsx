@@ -32,6 +32,7 @@ import { SkillsPage } from './pages/SkillsPage';
 import { DeviceStoragePage } from './pages/DeviceStoragePage';
 import { ImageManager } from '@/components/images/ImageManager';
 import { ShellBridge, type ShellState } from '@/components/shell/AppShell';
+import { ConnectionBanner } from '@/components/shell/ConnectionBanner';
 
 function PageView({ page }: { page: SettingsPage }) {
   switch (page) {
@@ -188,13 +189,19 @@ export function SettingsPanel({
         />
         <Box
           testID="settings.panel"
-          className={
+          // A drag region works through whatever is drawn over it, so on macOS
+          // the header under the panel would take its clicks as window drags.
+          // Not the scrim: the window could not be moved with Settings open.
+          className={`web:app-no-drag ${
             narrow
               ? 'h-full w-full bg-background'
               : 'h-[90%] w-[94%] max-w-[1100px] overflow-hidden rounded-xl border border-border bg-background shadow-lg'
-          }
+          }`}
           style={narrow ? { paddingTop: insets.top, paddingBottom: insets.bottom } : undefined}
         >
+          {/* The shell's own is under this panel: hidden on a phone, and out
+              of reach behind the scrim on a wide window. */}
+          <ConnectionBanner area="settings" atWindowTop={narrow} />
           <SettingsMenu
             opening={opening}
             hidden={entry !== null}

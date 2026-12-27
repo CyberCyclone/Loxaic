@@ -15,7 +15,7 @@
  */
 import { browser } from '@wdio/globals';
 import { uniqueCreds } from '../../helpers/auth.ts';
-import { mockEcho, sendAndAwaitReply, signUp } from '../../helpers/app.ts';
+import { closeSettingsPanel, mockEcho, openSettings, sendAndAwaitReply, signUp } from '../../helpers/app.ts';
 import { shot } from '../../helpers/screenshot.ts';
 import { isVisible, platform, waitForGone, waitForTextIn, waitForVisible } from '../../helpers/selectors.ts';
 import { pauseServer, resumeServer } from '../../helpers/server.ts';
@@ -150,6 +150,19 @@ describe('the server and the phone leaving the app', () => {
     resumeServer();
     await expectRecovered();
     await say('back while open');
+  });
+
+  it('says so inside Settings, which covers the whole screen', async () => {
+    await openSettings();
+    pauseServer();
+    // As above, only the heartbeat can notice.
+    await waitForVisible('settings.offlineBanner', 60_000);
+    await shot('native-settings-server-gone');
+    resumeServer();
+    await waitForGone('settings.offlineBanner', 30_000);
+    await closeSettingsPanel();
+    await expectRecovered();
+    await say('back after Settings');
   });
 
   it('opens from cold on a hung server with what was saved, and catches up', async () => {
