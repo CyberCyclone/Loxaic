@@ -105,6 +105,10 @@ function withShell(command: string[], shell: Shell | null | undefined): { argv: 
   return { argv: [shell.path, ...command.slice(1)], env: shell.env };
 }
 
+/** How long a finished command's output is waited for when something it left
+ * running still holds its stdout or stderr. */
+const DRAIN_AFTER_EXIT_MS = 500;
+
 async function execHost(cwd: string, command: string[], options?: ExecOptions, shell?: Shell | null): Promise<ExecResult> {
   if (command.length === 0) throw new Error("exec requires a non-empty command");
   const { argv, env: shellEnv } = withShell(command, shell);
@@ -179,7 +183,21 @@ async function execHost(cwd: string, command: string[], options?: ExecOptions, s
     });
     child.on("exit", (code, sig) => {
       if (child.pid !== undefined) liveGroups.delete(child.pid);
-      settle({ exitCode: code ?? (sig ? 128 : -1), timedOut: false, cancelled: false });
+      // The command is over: neither its budget nor a Stop applies to the
+      // wait for its output below.
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      const done = () => {
+        clearTimeout(drain);
+        settle({ exitCode: code ?? (sig ? 128 : -1), timedOut: false, cancelled: false });
+      };
+      // `exit` can come before the output has been read: on Linux one child's
+      // SIGCHLD reaps every child that has finished, so of two commands run
+      // together one could return exit 0 with nothing on stdout. `close` is
+      // when both pipes are drained. Capped, because a process the command
+      // left in the background (`npm run dev &`) holds them open.
+      const drain = setTimeout(done, DRAIN_AFTER_EXIT_MS);
+      child.once("close", done);
     });
     signal?.addEventListener("abort", onAbort, { once: true });
   });
