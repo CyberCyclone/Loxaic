@@ -19,6 +19,16 @@ export type ApprovalResolver = (approved: boolean, answer?: { userId: string; al
  * device's answer. */
 export type DeviceRequestResolver = (answer: DeviceAnswer) => void;
 
+/** What a person can do about a call auto mode's permission check is judging,
+ * or has sent to them without a verdict. */
+export interface RunCheck {
+  /** Decides the call. Absent once the check is over: the approval takes the
+   * answer then. */
+  answer?: (approved: boolean, by?: { userId: string }) => void;
+  /** Checks the call again. */
+  retry: () => void;
+}
+
 export interface RunHandle {
   streamId: string;
   conversationId: string;
@@ -31,6 +41,10 @@ export interface RunHandle {
   /** call_id -> resolver. Approvals are run-scoped, not connection-scoped: a
    * different device/socket than the one that started the run can approve. */
   approvals: Map<string, ApprovalResolver>;
+  /** call_id -> its permission check. Apart from `approvals`, which say the run
+   * waits on a person: during a check it does not. Written only by
+   * `setRunCheck` and `clearRunCheck`. */
+  checks?: Map<string, RunCheck>;
   /** call_id -> a request waiting on the sender's device (`get_location`).
    * `ask`: the device is asking the person, which makes the run wait on a
    * person as an approval does. Written only by `setRunDeviceRequest` and
@@ -189,6 +203,16 @@ export function setRunApproval(handle: RunHandle, callId: string, resolver: Appr
 export function clearRunApproval(handle: RunHandle, callId: string): void {
   if (!handle.approvals.delete(callId)) return;
   announceActivity(handle);
+}
+
+/** Offer what a person can do about one call's permission check. It changes
+ * nothing a thread list says: the run is still working. */
+export function setRunCheck(handle: RunHandle, callId: string, check: RunCheck): void {
+  (handle.checks ??= new Map()).set(callId, check);
+}
+
+export function clearRunCheck(handle: RunHandle, callId: string): void {
+  handle.checks?.delete(callId);
 }
 
 /** Wait for the sender's device to answer one call. */
@@ -366,7 +390,8 @@ export function isConversationBusy(conversationId: string): boolean {
 }
 
 /**
- * Every run with a pending approval for `callId`.
+ * Every run in which `callId` can be answered: an approval is pending, or its
+ * permission check is still working.
  *
  * Approve/deny carry only a call_id, so this locates; it does **not**
  * authorize — callers check the caller's role on each `conversationId` (see
@@ -379,6 +404,9 @@ export function isConversationBusy(conversationId: string): boolean {
  * different run that happened to hold the same id — and, across two users,
  * silently swallow the legitimate one. Handing back all candidates lets the
  * caller pick the run they are actually allowed to answer for.
+ *
+ * Questions only, never a call still under its permission check: nobody was
+ * asked about that one, so an answer has to name its run to mean it.
  */
 export function findRunsByApprovalCallId(callId: string): RunHandle[] {
   const out: RunHandle[] = [];
@@ -386,4 +414,10 @@ export function findRunsByApprovalCallId(callId: string): RunHandle[] {
     if (handle.approvals.has(callId)) out.push(handle);
   }
   return out;
+}
+
+/** Whether an Allow or Deny for `callId` that names this run would reach
+ * something here: its question, or its check. */
+export function canAnswerCall(handle: RunHandle, callId: string): boolean {
+  return handle.approvals.has(callId) || handle.checks?.get(callId)?.answer !== undefined;
 }

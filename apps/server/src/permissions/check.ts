@@ -3,7 +3,7 @@
  * person's rules and the read-only set do not settle — a command
  * (bash/policy.ts's `classify`), a write outside the workspace, a web fetch —
  * and says whether it may run unasked. Anything short of a clear ALLOW does
- * not run unasked: a refusal, a tool call, garbage, a timeout, an error, or a
+ * not run unasked: a refusal, a tool call, garbage, an error, being stopped, or a
  * HIGH risk whatever the verdict. The engine decides whether that goes back to
  * the agent or to the person (engine.ts's `checkOrAsk`).
  *
@@ -32,8 +32,6 @@ import { PERMISSION_CHECK_MARKER } from "./marker.ts";
 import { provenanceText, SCRIPT_MAX_BYTES, type ScriptFile } from "./context.ts";
 
 export { PERMISSION_CHECK_MARKER };
-
-export const DEFAULT_CHECK_TIMEOUT_MS = 90_000;
 
 export type CheckRisk = "low" | "medium" | "high";
 
@@ -121,6 +119,21 @@ export function permissionCheckPrompt(facts: CheckFacts, nonce: string = randomB
     "RECOMMEND: ALLOW or DENY, then a dash and one sentence telling the person what to do and why",
   ].join("\n");
   return [{ role: "user", content }];
+}
+
+/**
+ * The check's request, and the copy of it that is kept: the same but for the
+ * scripts' contents. The copy is stored as the check's own conversation, which
+ * everyone who can see the thread can read, for as long as it lasts, and a
+ * workspace's files are otherwise its owner's alone. It says what was left out.
+ */
+export function permissionCheckRequest(facts: CheckFacts): { messages: ChatMessage[]; kept: string } {
+  const nonce = randomBytes(8).toString("hex");
+  const scripts = facts.scripts?.map((s) =>
+    s.content === null ? s : { ...s, content: `[${String(s.content.length)} characters, shown to the check and left out of this copy]` },
+  );
+  const [copy] = permissionCheckPrompt({ ...facts, ...(scripts ? { scripts } : {}) }, nonce);
+  return { messages: permissionCheckPrompt(facts, nonce), kept: copy.content as string };
 }
 
 export interface CheckRecommendation {
@@ -248,7 +261,7 @@ export function parseVerdict(text: string): Verdict | null {
 
 export type CheckOutcome =
   | ({ allow: true; result: CompletionResult | null } & CheckJudgement)
-  | ({ allow: false; outcome: "ask" | "timeout" | "unparseable" | "error"; result: CompletionResult | null } & CheckJudgement);
+  | ({ allow: false; outcome: "ask" | "unparseable" | "error" | "cancelled"; result: CompletionResult | null } & CheckJudgement);
 
 /** The most a check may write, thinking included. A model that thinks whatever
  * it is told spends its budget there first, and at a few hundred tokens never
@@ -278,26 +291,17 @@ export async function runPermissionCheck(input: {
   userId: string;
   messages: ChatMessage[];
   thinking: Record<string, unknown>;
-  /** The run's own: a Stop ends the check too. */
+  /** Ends the check, as `cancelled`. Nothing else here cuts it short: it has
+   * no time limit of its own. `maxTokens` bounds what it can write, and a
+   * backend that goes silent ends it as an error, as it does any request
+   * (`INFERENCE_TIMEOUT_CEILING_MS`; a device asks through the same path). */
   signal: AbortSignal;
   /** See `checkMaxTokens`. */
   maxTokens: number;
-  /** The whole time a check may take. */
-  timeoutMs: number;
-  /** When that runs out: any wait for its model has already used some. */
-  deadline: number;
+  /** Its reply and its thinking as they are written, for whoever watches. */
+  onText?: (text: string) => void;
+  onThinking?: (text: string) => void;
 }): Promise<CheckOutcome> {
-  const controller = new AbortController();
-  const onAbort = () => {
-    controller.abort();
-  };
-  input.signal.addEventListener("abort", onAbort, { once: true });
-  if (input.signal.aborted) controller.abort();
-  const timer$ = { timedOut: false };
-  const timer = setTimeout(() => {
-    timer$.timedOut = true;
-    controller.abort();
-  }, Math.max(0, input.deadline - Date.now()));
   let text = "";
   let result: CompletionResult | null = null;
   // An object, so the type checker sees the loop below can change it.
@@ -307,25 +311,21 @@ export async function runPermissionCheck(input: {
       toolChoice: "none",
       thinking: input.thinking,
       maxTokens: input.maxTokens,
-      signal: controller.signal,
+      signal: input.signal,
       userId: input.userId,
     })) {
-      if (event.type === "delta") text += event.content;
+      if (event.type === "delta") {
+        text += event.content;
+        input.onText?.(event.content);
+      } else if (event.type === "thinking") input.onThinking?.(event.content);
       else if (event.type === "done") {
         result = event.result;
         seen.toolCall = event.result.toolCalls.length > 0;
       }
     }
   } catch (err) {
-    if (timer$.timedOut) {
-      const seconds = input.timeoutMs >= 10_000 ? String(Math.round(input.timeoutMs / 1000)) : (input.timeoutMs / 1000).toFixed(1);
-      return { allow: false, outcome: "timeout", reason: `It gave no answer within ${seconds} s.`, result };
-    }
-    if (input.signal.aborted) throw err;
+    if (input.signal.aborted) return { allow: false, outcome: "cancelled", result };
     return { allow: false, outcome: "error", reason: (err as Error).message.slice(0, 200), result };
-  } finally {
-    clearTimeout(timer);
-    input.signal.removeEventListener("abort", onAbort);
   }
   // A backend that ignores tool_choice and calls a tool has not answered.
   if (seen.toolCall) return { allow: false, outcome: "unparseable", reason: "It called a tool instead of answering.", result };

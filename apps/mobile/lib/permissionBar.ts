@@ -204,6 +204,8 @@ export function permissionCheckNote(check: PermissionCheckNote | undefined): str
       return `Auto mode's permission check gave no clear answer, so it is asking you, with no recommendation.${because}`;
     case 'error':
       return `Auto mode's permission check could not run, so it is asking you, with no recommendation.${because}`;
+    case 'cancelled':
+      return "Auto mode's permission check was stopped, so it is asking you, with no recommendation.";
   }
 }
 
@@ -333,7 +335,11 @@ export function permissionBadge(permission: ToolPermission | undefined): string 
       const lead =
         permission.outcome === 'ask' || permission.outcome === undefined
           ? "Auto mode's check asked you"
-          : "Auto mode's check could not decide";
+          : permission.outcome === 'answered'
+            ? "Answered before auto mode's check had decided"
+            : permission.outcome === 'cancelled'
+              ? "Auto mode's check was stopped"
+              : "Auto mode's check could not decide";
       return [lead + said, answer].filter((p): p is string => p !== null).join(' · ');
     }
     case 'denied':
@@ -350,11 +356,18 @@ export function permissionBadge(permission: ToolPermission | undefined): string 
  * Qwen4 35B · Low effort". Null when no model was asked, or the server did
  * not say.
  */
-export function checkedBy(check: { model?: string; effort?: string } | undefined): string | null {
+export function checkedBy(check: { model?: string; effort?: string; outcome?: string } | undefined): string | null {
+  const who = checkModelName(check);
+  if (!who) return null;
+  return check?.outcome === 'cancelled' ? `It was checking with ${who}` : `Checked by ${who}`;
+}
+
+/** A check's model and effort, as people read them. */
+export function checkModelName(check: { model?: string; effort?: string } | undefined): string | null {
   if (!check?.model) return null;
   const word = check.effort?.toLowerCase();
   const effort = !word ? '' : word === 'off' || word === 'on' ? ` · thinking ${word}` : ` · ${check.effort ?? ''} effort`;
-  return `Checked by ${displayModelRef(check.model)}${effort}`;
+  return `${displayModelRef(check.model)}${effort}`;
 }
 
 /** The check's prediction under a call it judged, when it gave one. */

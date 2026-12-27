@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, eq } from "@loxaic/db";
 import { serverSettings } from "@loxaic/db/schema";
 import { getInferenceSettings, SettingsError, updateInferenceSettings } from "../settings.ts";
@@ -15,10 +15,6 @@ let original: unknown;
 
 beforeAll(async () => {
   original = (await db.query.serverSettings.findFirst({ where: eq(serverSettings.key, KEY) }))?.value;
-});
-
-afterEach(() => {
-  Reflect.deleteProperty(process.env, "PERMISSION_CHECK_TIMEOUT_MS");
 });
 
 afterAll(async () => {
@@ -38,16 +34,16 @@ describe("updateInferenceSettings", () => {
       .values({ key: KEY, value: { maxConcurrentRuns: 3, permissionCheckModel: "some-model" } })
       .onConflictDoUpdate({ target: serverSettings.key, set: { value: { maxConcurrentRuns: 3, permissionCheckModel: "some-model" } } });
 
-    const view = await updateInferenceSettings({ permissionCheckTimeoutMs: 60_000 });
+    const view = await updateInferenceSettings({ permissionCheckEffort: "Low" });
 
-    expect(await storedRow()).toEqual({ maxConcurrentRuns: 3, permissionCheckModel: "some-model", permissionCheckTimeoutMs: 60_000 });
+    expect(await storedRow()).toEqual({ maxConcurrentRuns: 3, permissionCheckModel: "some-model", permissionCheckEffort: "Low" });
     // And the cache now holds what is stored, not just the patch.
-    expect(view).toMatchObject({ maxConcurrentRuns: 3, permissionCheckModel: "some-model", permissionCheckTimeoutMs: 60_000 });
+    expect(view).toMatchObject({ maxConcurrentRuns: 3, permissionCheckModel: "some-model", permissionCheckEffort: "Low" });
   });
 
   it("clears a field only when asked to", async () => {
     await updateInferenceSettings({ permissionCheckModel: null });
-    expect(await storedRow()).toMatchObject({ maxConcurrentRuns: 3, permissionCheckModel: null, permissionCheckTimeoutMs: 60_000 });
+    expect(await storedRow()).toMatchObject({ maxConcurrentRuns: 3, permissionCheckModel: null, permissionCheckEffort: "Low" });
     expect(getInferenceSettings().permissionCheckModel).toBeNull();
   });
 
@@ -58,21 +54,14 @@ describe("updateInferenceSettings", () => {
     await expect(updateInferenceSettings({ permissionCheckEffort: null })).resolves.toMatchObject({ permissionCheckEffort: null });
   });
 
-  it("refuses a timeout pinned by PERMISSION_CHECK_TIMEOUT_MS, and says it is pinned", async () => {
-    process.env.PERMISSION_CHECK_TIMEOUT_MS = "20000";
-    expect(getInferenceSettings()).toMatchObject({
-      permissionCheckTimeoutMs: 20_000,
-      envOverrides: { permissionCheckTimeoutMs: true },
-    });
-    const refused = await updateInferenceSettings({ permissionCheckTimeoutMs: 300_000 }).catch((e: unknown) => e);
-    expect(refused).toBeInstanceOf(SettingsError);
-    expect(refused).toMatchObject({ code: "envOverride" });
-    expect(await storedRow()).toMatchObject({ permissionCheckTimeoutMs: 60_000 });
-    // The other fields are still the admin's.
-    await expect(updateInferenceSettings({ maxConcurrentRuns: 2 })).resolves.toMatchObject({ maxConcurrentRuns: 2 });
-  });
-
-  it("reports the timeout as the admin's own when nothing pins it", () => {
-    expect(getInferenceSettings().envOverrides).toEqual({ maxConcurrentRuns: false, permissionCheckTimeoutMs: false });
+  it("neither reports nor stores a time limit on the check, and ignores one an older server stored", async () => {
+    await db
+      .update(serverSettings)
+      .set({ value: { maxConcurrentRuns: 3, permissionCheckTimeoutMs: 60_000 } })
+      .where(eq(serverSettings.key, KEY));
+    await expect(updateInferenceSettings({ permissionCheckTimeoutMs: 30_000 })).rejects.toBeInstanceOf(SettingsError);
+    const view = await updateInferenceSettings({ maxConcurrentRuns: 2 });
+    expect(view).toMatchObject({ maxConcurrentRuns: 2, envOverrides: { maxConcurrentRuns: false } });
+    expect(view).not.toHaveProperty("permissionCheckTimeoutMs");
   });
 });

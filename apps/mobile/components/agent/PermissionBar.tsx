@@ -5,6 +5,7 @@ import { Text } from '@/components/ui/text';
 import { Button, ButtonText } from '@/components/ui/button';
 import { ApprovalActions, offersAllowAlways } from '@/components/agent/ApprovalActions';
 import { ApprovalNotes, ApprovalRequestLine } from '@/components/agent/ApprovalNotes';
+import { CheckAgainActions } from '@/components/agent/CheckAgainActions';
 import { ToolApprovalSheet } from '@/components/agent/ToolApprovalSheet';
 import type { WaitDeadline } from '@/lib/pendingWaits';
 import { permissionBarView } from '@/lib/permissionBar';
@@ -52,6 +53,10 @@ interface PermissionBarProps {
   reason?: string;
   /** An answer was sent and the server has not confirmed it yet. */
   answering?: boolean;
+  /** For a check that gave no verdict: check the call again, or choose the
+   * model and effort first (`usePermissionChecks`). */
+  onRetry?: () => void;
+  onChange?: () => void;
 }
 
 export function PermissionBar({
@@ -73,6 +78,8 @@ export function PermissionBar({
   denyLabel,
   reason,
   answering = false,
+  onRetry,
+  onChange,
 }: PermissionBarProps) {
   const { user } = useSession();
   const view = permissionBarView({ tool, mode, granterUserId, rules, check }, user?.id, selectorMode);
@@ -117,6 +124,7 @@ export function PermissionBar({
         summary={summary === '{}' ? undefined : summary}
       />
       <ApprovalNotes view={view} offerAlways={offerAlways} deadline={deadline} testIDBase={testIDBase} />
+      <CheckAgainActions onRetry={onRetry} onChange={onChange} disabled={answering} testIDBase={testIDBase} />
       {answering ? (
         <Text testID={`${testIDBase}.answering`} size="xs" className="text-muted-foreground">
           Sending your answer…

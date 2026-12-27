@@ -274,9 +274,19 @@ what it recommends.
 A clear yes runs the command. A no at low or medium risk goes back to the agent
 with the reason, so it can find another way; the third in a row asks the user,
 and the count starts again after that.
-A high risk, or no clear answer in time, asks the user at once. Every call the
-check judged keeps its verdict and reason on its card, including what the user
+A high risk, or no clear answer, asks the user at once. Every call the check
+judged keeps its verdict and reason on its card, including what the user
 answered.
+
+A check has no time limit. While one runs, the chat shows which command it is
+about and which model it is on, and the user can open it to watch it work, allow
+or deny the command themselves, stop the check (which asks them), or change its
+model and effort and check again. That change lasts for that chat, for the person
+who made it. A check that failed or was stopped offers a retry beside the usual
+answers. In a routine, the "Wait when nobody is there" setting covers the check
+and the question after it together: when it runs out the command does not run and
+the routine carries on. Each check is kept with the chat's sub-agents, under
+**Permission checks**.
 
 The check is a separate prompt of its own, a few thousand tokens with the
 conversation's messages and calls in it. By default it runs on the run's own
@@ -284,8 +294,7 @@ model, asked to think as little as that model allows whatever the run itself
 is set to. Each person can choose another model and effort for their own runs in
 **Settings → Approvals & progress → Permission check**, including a model on
 their own device, never one on someone else's. An admin sets the default for
-everyone else, and the time a check may take, in **Settings → Server → Auto mode
-permission check**; `PERMISSION_CHECK_TIMEOUT_MS` pins the time. Another model
+everyone else in **Settings → Server → Auto mode permission check**. Another model
 on a single-GPU llama.cpp host can unload the model the run is using.
 
 ### Hosting for others requires a container engine

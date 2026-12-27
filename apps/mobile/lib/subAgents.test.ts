@@ -9,7 +9,9 @@ import {
   withoutChildAnswering,
   childConversationIds,
   firstChildApproval,
+  firstChildChecking,
   formatDuration,
+  isPermissionCheck,
   listedSubAgents,
   mergeListedSubAgents,
   runningCount,
@@ -396,5 +398,34 @@ describe('a child’s question answered here', () => {
     expect(back.parents).toEqual([PARENT]);
     expect(back.state[PARENT]?.[0].approval).toMatchObject({ callId: 'c1', streamId: 'stream-a' });
     expect(back.state[PARENT]?.[0].approval?.answeringAt).toBeUndefined();
+  });
+});
+
+describe('auto mode’s permission checks among the sub-agents', () => {
+  const checking = (over = {}) => ({ stream_id: 'stream-a', call_id: 'c1', tool: 'bash', args: { command: 'curl x' }, ...over });
+  const progress = (value: ReturnType<typeof checking> | null): SubAgentEvent => ({ kind: 'subagent.progress', conversation_id: 'a', checking: value });
+
+  it('are not counted as sub-agents at work, nor taken for the one a call started', () => {
+    const state = fold([started('a'), started('k', { role: 'check', call_id: 'call-a', effort: 'Low' })]);
+    const list = state[PARENT];
+    expect(list?.map(isPermissionCheck)).toEqual([false, true]);
+    expect(list?.[1]).toMatchObject({ role: 'check', effort: 'Low' });
+    expect(runningCount(list)).toBe(1);
+    expect(subAgentForCall(list, 'call-a', 'm1')?.conversation_id).toBe('a');
+    expect(subAgentForCall(list, 'call-a', undefined)?.conversation_id).toBe('a');
+  });
+
+  it('show on the child whose call is judged, until the check or the child is over', () => {
+    let state = fold([started('a'), progress(checking())]);
+    expect(firstChildChecking(state[PARENT])?.checkingCall).toEqual({ callId: 'c1', tool: 'bash', streamId: 'stream-a', args: { command: 'curl x' } });
+    state = withChildAnswering(state, 'a', 'c1', NOW + 5);
+    // Said again once it can be opened: the answer is still on its way.
+    state = fold([progress(checking({ conversation_id: 'k' }))], NOW, state);
+    expect(state[PARENT]?.[0].checkingCall).toMatchObject({ answeringAt: NOW + 5, conversationId: 'k' });
+    expect(childAnsweringKey(state)).toBe(`${PARENT}:stream-a:c1:${String(NOW + 5)}`);
+    expect(fold([progress(null)], NOW, state)[PARENT]?.[0].checkingCall).toBeUndefined();
+    const over = fold([{ kind: 'subagent.ended', conversation_id: 'a', status: 'cancelled', ended_at: 9 }], NOW, state);
+    expect(over[PARENT]?.[0].checkingCall).toBeUndefined();
+    expect(firstChildChecking(over[PARENT])).toBeUndefined();
   });
 });

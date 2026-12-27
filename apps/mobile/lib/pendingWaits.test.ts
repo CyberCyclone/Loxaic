@@ -93,6 +93,9 @@ describe('an answer, until the server confirms it', () => {
     expect(settlesApproval(asked, { kind: 'approval.resolved', call_id: 'c1', answer: 'allowed' })).toBe(true);
     expect(settlesApproval(asked, { kind: 'tool.result', message_id: 'm', call_id: 'c1', tool: 'bash', output: '', ok: true })).toBe(true);
     expect(settlesApproval(asked, { kind: 'approval.resolved', call_id: 'c2', answer: 'denied' })).toBe(false);
+    // Checked again: the question is withdrawn.
+    expect(settlesApproval(asked, { kind: 'check.start', call_id: 'c1', tool: 'bash' })).toBe(true);
+    expect(settlesApproval(asked, { kind: 'check.start', call_id: 'c2', tool: 'bash' })).toBe(false);
     expect(settlesApproval(asked, { kind: 'check.end', call_id: 'c1', outcome: 'ask' })).toBe(false);
     expect(settlesApproval(null, { kind: 'approval.resolved', call_id: 'c1', answer: 'allowed' })).toBe(false);
   });

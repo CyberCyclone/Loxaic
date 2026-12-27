@@ -28,23 +28,21 @@ describe('server settings', () => {
     this.timeout(60_000);
     await provisionAdmin();
     await provisionUser(creds);
-    await patchInferenceSettings({ permissionCheckModel: CHECK_MODEL, permissionCheckTimeoutMs: 60_000 });
+    await patchInferenceSettings({ permissionCheckModel: CHECK_MODEL });
   });
 
   after(async () => {
-    await patchInferenceSettings({ permissionCheckModel: null, permissionCheckEffort: null, permissionCheckTimeoutMs: 90_000 });
+    await patchInferenceSettings({ permissionCheckModel: null, permissionCheckEffort: null });
   });
 
   it('shows an admin the run queue and the permission check as they are set, and changes them', async () => {
     await signIn(adminCreds());
     await openServerSettings();
     await waitForVisible('inference.concurrency.auto');
-    await scrollTo('inference.permissionCheck.timeoutSummary');
+    await scrollTo('inference.permissionCheck.effort.default');
     await waitForFreshText('inference.permissionCheck.model', CHECK_MODEL);
-    await waitForFreshText('inference.permissionCheck.timeoutSummary', 'longer than 1 min');
     await shot('server-settings');
-    await tap('inference.permissionCheck.timeout.30000');
-    await waitForFreshText('inference.permissionCheck.timeoutSummary', 'longer than 30 s');
+    await scrollTo('inference.permissionCheck.runModel');
     await tap('inference.permissionCheck.runModel');
     await waitForFreshText('inference.permissionCheck.model', 'Another model…');
     // The picker it opens offers no way to Settings: from inside the panel

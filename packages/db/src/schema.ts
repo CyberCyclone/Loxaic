@@ -154,6 +154,11 @@ export const conversations = pgTable("conversations", {
    * packages/types. Chat and agent threads only; a routine's run and a
    * sub-agent's are always reviewed. */
   progressReviewOff: boolean("progress_review_off").notNull().default(false),
+  /** What each person chose for auto mode's permission checks in this one
+   * thread, `{[userId]: {model, effort}}`, ahead of their saved setting
+   * (permissions/reviewer-target.ts). Never sent with the row: it names other
+   * people's ids and models. */
+  permissionCheckChoice: jsonb("permission_check_choice"),
   /**
    * Set only on a `subagent` conversation: the conversation whose run spawned
    * it. No foreign key, like `messages.conversation_id` — erasing a parent

@@ -2,6 +2,7 @@ import { isChatPermissionMode, normalizeDeviceAnswer, type PermissionMode } from
 import { recordPermissionMode } from "../conversations/permission-mode.ts";
 import { actingRole, atLeast, resolveAccess } from "../streams/authz.ts";
 import {
+  canAnswerCall,
   clearRunApproval,
   clearRunDeviceRequest,
   findRunsByApprovalCallId,
@@ -36,8 +37,15 @@ export async function mayActOnRun(userId: string, conversationId: string): Promi
   return !!grant && atLeast(actingRole(grant), "editor");
 }
 
+/** An action on a call that found nothing to act on, said only to someone who
+ * could have acted. */
+export interface StaleCall {
+  stale: { callId: string; streamId: string; conversationId: string };
+}
+
 /**
- * Answers a pending tool approval. Shared by both sockets, word for word: chat
+ * Answers a pending tool approval, or a call auto mode is still checking,
+ * which ends the check. Shared by both sockets, word for word: chat
  * is tool-capable, and the routine screen answers over the chat socket.
  *
  * Approvals are run-scoped (registry), so any of the user's sockets — either
@@ -52,7 +60,9 @@ export async function mayActOnRun(userId: string, conversationId: string): Promi
  *
  * Without a stream id, several runs can hold the call id (see the registry):
  * the first one this user is allowed to act on is answered, not the first one
- * found.
+ * found. Only one that is asking: a call still being checked takes an answer
+ * only by name, or an answer meant for one thread's `call_0` would allow
+ * another's that nobody was shown.
  *
  * Otherwise it changes nothing. For an answer naming a run (`streamId`) that
  * no longer holds the call — answered elsewhere, withdrawn, timed out, or the
@@ -69,12 +79,13 @@ export async function answerApproval(
   /** "Allow always". Passed on with who answered; the engine decides whether
    * that person may grant it. */
   always = false,
-): Promise<{ stale: { callId: string; streamId: string; conversationId: string } } | null> {
+): Promise<StaleCall | null> {
   if (typeof callId !== "string") return null;
+  const byName = typeof streamId === "string";
   let candidates: RunHandle[];
-  if (typeof streamId === "string") {
+  if (byName) {
     const named = getRun(streamId);
-    candidates = named?.approvals.has(callId) ? [named] : [];
+    candidates = named && canAnswerCall(named, callId) ? [named] : [];
   } else {
     candidates = findRunsByApprovalCallId(callId);
   }
@@ -90,8 +101,48 @@ export async function answerApproval(
       resolve(approved, { userId, always: approved && always });
       return null;
     }
+    // Still being checked: this one call is decided, and nothing is granted
+    // by it ("Allow always" needs the rules only an approval proposes).
+    const answer = byName ? run.checks?.get(callId)?.answer : undefined;
+    if (answer) {
+      answer(approved, { userId });
+      return null;
+    }
     break;
   }
+  return staleCall(userId, streamId, callId, (run) => canAnswerCall(run, callId));
+}
+
+/**
+ * Has a call's permission check done again: the one under way is dropped, or
+ * the question a failed one left is withdrawn (engine.ts). From anyone who may
+ * answer the call, and only for the run named. `stale` as for an answer.
+ */
+export async function retryCheck(userId: string, msg: unknown): Promise<StaleCall | null> {
+  if (!msg || typeof msg !== "object") return null;
+  const { stream_id: streamId, call_id: callId } = msg as { stream_id?: unknown; call_id?: unknown };
+  if (typeof streamId !== "string" || typeof callId !== "string") return null;
+  const before = getRun(streamId);
+  if (before?.checks?.has(callId)) {
+    if (!(await mayActOnRun(userId, before.conversationId))) return null;
+    // Read again after the await: it may have been decided meanwhile.
+    const check = getRun(streamId)?.checks?.get(callId);
+    if (check) {
+      check.retry();
+      return null;
+    }
+  }
+  return staleCall(userId, streamId, callId, (run) => run.checks?.has(callId) === true);
+}
+
+/** What to say of an action on `callId` that reached nothing: that it is
+ * stale, to someone who may act on the run named, and nothing otherwise. */
+async function staleCall(
+  userId: string,
+  streamId: unknown,
+  callId: string,
+  waitsAfterAll: (run: RunHandle) => boolean,
+): Promise<StaleCall | null> {
   // Only a run id can name a run: anything else is not read for at all, so a
   // junk id costs no lookup. A real id takes longer to refuse than a made-up
   // one, as a live run's always has; the id is a random UUID, known only to
@@ -104,7 +155,8 @@ export async function answerApproval(
   if (!conversationId || !(await mayActOnRun(userId, conversationId))) return null;
   // Re-read after the awaits: the call may have been asked again meanwhile
   // (a mode switch re-gates it), and then the answer is not stale, only late.
-  if (getRun(streamId)?.approvals.has(callId)) return null;
+  const run = getRun(streamId);
+  if (run && waitsAfterAll(run)) return null;
   return { stale: { callId, streamId, conversationId } };
 }
 

@@ -12,7 +12,7 @@ import type {
   ThinkingLevel,
   Workspace,
 } from "@loxaic/types";
-import { LIMITS_ON, SUBAGENT_LOST_ERROR, parseProgressNote } from "@loxaic/types";
+import { LIMITS_ON, lostChildError, parseProgressNote } from "@loxaic/types";
 import type { PermissionMode } from "@loxaic/agent";
 import type { SubagentOutcome } from "./subagent-policy.ts";
 import { stripControl } from "../../mcp/sanitize.ts";
@@ -109,13 +109,17 @@ export function parseSubagentArgs(
   const raw = typeof args.description === "string" ? stripControl(args.description).replace(/\s+/g, " ").trim() : "";
   // A missing label is not worth refusing the call over; the task itself is
   // what matters, and its first words name it well enough.
-  const label = raw || prompt.replace(/\s+/g, " ");
+  return { description: subagentLabel(raw || prompt), prompt, model: args.model };
+}
+
+/** A child's label: one line, no longer than its card has room for. */
+export function subagentLabel(text: string): string {
+  const label = stripControl(text).replace(/\s+/g, " ").trim();
   // Cut by code point, never by UTF-16 unit: `slice` can leave half an emoji,
   // and Postgres refuses a lone surrogate in the jsonb this is stored in — the
   // child's insert fails and a valid task is answered "something went wrong".
   const points = Array.from(label);
-  const description = points.length > MAX_DESCRIPTION_CHARS ? `${points.slice(0, MAX_DESCRIPTION_CHARS - 1).join("")}…` : label;
-  return { description, prompt, model: args.model };
+  return points.length > MAX_DESCRIPTION_CHARS ? `${points.slice(0, MAX_DESCRIPTION_CHARS - 1).join("")}…` : label;
 }
 
 /**
@@ -198,10 +202,35 @@ const starting = new Set<string>();
  * Where each running child of this process is in the run queue, by stream id:
  * whether it is waiting for a slot, and when it first got one. Held here, not
  * in its row, because both change while it runs and a write per change is not
- * worth it — the admission time is written once, with the end (`markEnded`).
+ * worth it — the admission time is written once, with the end
+ * (`markSubagentEnded`).
  * What lets a reload tell "Queued" from "Running" and time each correctly.
  */
 const childClock = new Map<string, { queued: boolean; admittedAt?: number }>();
+
+/** Keeps one child's place in the run queue, in `childClock` and `info`, from
+ * the `hooks` of its `mirrorProgress`, until `forget`. */
+export function subagentClock(
+  streamId: string,
+  info: SubAgentInfo,
+): { hooks: { onQueued: () => void; onAdmitted: (at: number) => void; onRunning: () => void }; forget: () => void } {
+  return {
+    hooks: {
+      onQueued: () => {
+        childClock.set(streamId, { ...childClock.get(streamId), queued: true });
+      },
+      onAdmitted: (at) => {
+        info.admittedAt = at;
+        childClock.set(streamId, { queued: false, admittedAt: at });
+      },
+      onRunning: () => {
+        const clock = childClock.get(streamId);
+        if (clock?.queued) childClock.set(streamId, { ...clock, queued: false });
+      },
+    },
+    forget: () => { childClock.delete(streamId); },
+  };
+}
 
 /** Whether a child's run is between its row and its registration. */
 export function isSubagentStarting(streamId: string): boolean {
@@ -319,7 +348,7 @@ export async function runSubagent(
   } catch (err) {
     starting.delete(streamId);
     console.error(`starting a sub-agent for ${parent.convId} failed:`, err);
-    await markEnded(childId, info, "error", "The sub-agent could not be started.").catch(() => undefined);
+    await markSubagentEnded(childId, info, "error", "The sub-agent could not be started.").catch(() => undefined);
     return failed("something went wrong on the server.");
   }
 
@@ -344,19 +373,10 @@ export async function runSubagent(
   if (hasFired(parent.signal)) abort.abort();
 
   // The child's own log, with its progress mirrored onto the parent's card.
+  const clock = subagentClock(streamId, info);
   const childProducer = mirrorProgress(producer, parent.producer, childId, streamId, {
     onInLine: hooks?.onInLine,
-    onQueued: () => {
-      childClock.set(streamId, { ...childClock.get(streamId), queued: true });
-    },
-    onAdmitted: (at) => {
-      info.admittedAt = at;
-      childClock.set(streamId, { queued: false, admittedAt: at });
-    },
-    onRunning: () => {
-      const clock = childClock.get(streamId);
-      if (clock?.queued) childClock.set(streamId, { ...clock, queued: false });
-    },
+    ...clock.hooks,
   });
 
   // The parent's mode as it is at this moment, not as it was when the batch
@@ -437,7 +457,7 @@ export async function runSubagent(
     parent.signal.removeEventListener("abort", onParentAbort);
     // One run long: nothing will ever measure reuse against this again.
     forgetPromptTrace(childId);
-    childClock.delete(streamId);
+    clock.forget();
   }
   if (!ending.end) {
     // Every deliberate exit of the loop ends the stream; this is the backstop
@@ -454,7 +474,7 @@ export async function runSubagent(
     console.warn(`could not read sub-agent ${childId}'s reply: ${(err as Error).message}`);
     return null;
   });
-  await markEnded(childId, info, end.status, end.error).catch((err: unknown) => {
+  await markSubagentEnded(childId, info, end.status, end.error).catch((err: unknown) => {
     console.warn(`could not record how sub-agent ${childId} ended: ${(err as Error).message}`);
   });
   parent.producer.emit({
@@ -555,6 +575,17 @@ export function mirrorProgress(
         report({ state: "awaiting_approval", pending_approval: { stream_id: childStreamId, ...request } });
         break;
       }
+      case "check.start": {
+        // Asked for again: the question the last check left is withdrawn.
+        const { kind: _kind, ...call } = event;
+        const again = pendingCallId === event.call_id;
+        if (again) pendingCallId = null;
+        report({ checking: { stream_id: childStreamId, ...call }, ...(again ? { state: "running", pending_approval: null } : {}) });
+        break;
+      }
+      case "check.end":
+        report({ checking: null });
+        break;
       case "run.mode":
         // A switch between Manual and Auto has the waiting call decided again
         // (#311): the question is withdrawn, and either asked afresh in the
@@ -584,6 +615,12 @@ export function mirrorProgress(
   };
   return {
     emit: (event) => {
+      // A permission check of this child's call is the thread's child, listed
+      // and opened there: its events are not part of this child's own log.
+      if (event.kind === "subagent.started" || event.kind === "subagent.progress" || event.kind === "subagent.ended") {
+        parent.emit(event);
+        return;
+      }
       child.emit(event);
       observe(event);
     },
@@ -629,7 +666,7 @@ async function finalText(childConvId: string): Promise<{ text: string; unanswere
   return { text: textOf(rows.at(0)?.content) };
 }
 
-async function markEnded(
+export async function markSubagentEnded(
   childConvId: string,
   info: SubAgentInfo,
   status: Exclude<SubAgentStatus, "running">,
@@ -670,10 +707,14 @@ export async function reconcileOrphanedSubagents(ownerId?: string): Promise<numb
     );
   for (const row of rows) {
     const info = row.subagent as SubAgentInfo;
-    await markEnded(row.id, info, "error", SUBAGENT_LOST_ERROR);
+    await markSubagentEnded(row.id, info, "error", lostChildError(info.role));
   }
   return rows.length;
 }
+
+/** How many of each a listing holds, newest first. */
+const MAX_LISTED_SUBAGENTS = 200;
+const MAX_LISTED_CHECKS = 50;
 
 /**
  * A thread's sub-agents, as `SubAgentLive` rows, from what is stored.
@@ -684,12 +725,16 @@ export async function reconcileOrphanedSubagents(ownerId?: string): Promise<numb
  * A child this process is not running cannot be `running`, whatever its row
  * says — the caller passes what the registry knows — unless it is one this
  * process is in the middle of starting (`starting`).
+ *
+ * Its permission checks come in the same list, counted apart: a run makes one
+ * for every command, and they must not push its sub-agents off the end.
  */
 export async function listSubagents(
   parentConvId: string,
   isRunning: (streamId: string) => boolean,
 ): Promise<SubAgentLive[]> {
-  const rows = await db
+  const isCheck = sql`${conversations.subagent}->>'role' = 'check'`;
+  const newest = (which: ReturnType<typeof eq>, limit: number) => db
     .select({
       id: conversations.id,
       subagent: conversations.subagent,
@@ -731,10 +776,14 @@ export async function listSubagents(
         // A rewind on an audit-retaining deployment stamps the children of
         // what it removed (conversations/rewind.ts).
         isNull(conversations.deletedAt),
+        which,
       ),
     )
     .orderBy(desc(conversations.createdAt))
-    .limit(200);
+    .limit(limit);
+  const rows = (
+    await Promise.all([newest(sql`(${isCheck}) IS NOT TRUE`, MAX_LISTED_SUBAGENTS), newest(isCheck, MAX_LISTED_CHECKS)])
+  ).flat();
 
   const out: SubAgentLive[] = [];
   for (const row of rows) {
@@ -752,6 +801,8 @@ export async function listSubagents(
       call_id: row.parentCallId,
       description: info.description,
       model: info.model,
+      ...(info.role ? { role: info.role } : {}),
+      ...(info.effort ? { effort: info.effort } : {}),
       started_at: info.startedAt,
       ...(admittedAt === undefined ? {} : { admitted_at: admittedAt }),
       status,
@@ -761,7 +812,7 @@ export async function listSubagents(
       // "Queued" without a number until the next report.
       ...(status === "running" ? { state: clock?.queued ? ("queued" as const) : ("running" as const) } : {}),
       ...(info.endedAt !== undefined ? { ended_at: info.endedAt } : {}),
-      ...(lost ? { error: SUBAGENT_LOST_ERROR } : info.error ? { error: info.error } : {}),
+      ...(lost ? { error: lostChildError(info.role) } : info.error ? { error: info.error } : {}),
       context_used: used,
       window_tokens: row.last?.window ?? null,
       last_gen_tps: row.last?.gen ?? null,

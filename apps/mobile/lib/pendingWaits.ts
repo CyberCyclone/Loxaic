@@ -1,4 +1,11 @@
-import type { PermissionCheckNote, PermissionMode, StreamEventKind, TimeoutBasis, WaitDeadlineFields } from '@loxaic/api-client';
+import type {
+  PermissionCheckNote,
+  PermissionChecking,
+  PermissionMode,
+  StreamEventKind,
+  TimeoutBasis,
+  WaitDeadlineFields,
+} from '@loxaic/api-client';
 
 /**
  * When a parked run stops waiting for an approval, on *this device's* clock.
@@ -38,6 +45,49 @@ export interface PendingApproval {
   answeringAt?: number;
 }
 
+/**
+ * A call auto mode's permission check is judging. A person can answer it
+ * while the check works, exactly as they answer an approval, so it carries
+ * what an answer needs and is confirmed the same way.
+ */
+export interface CheckingCall {
+  callId: string;
+  tool: string;
+  /** The run that made the call, which an answer has to name. */
+  streamId: string;
+  /** Absent from an older server, which takes no answer during a check. */
+  args?: Record<string, unknown>;
+  mode?: PermissionMode;
+  granterUserId?: string;
+  /** The check's own conversation, once it can be opened. */
+  conversationId?: string;
+  model?: string;
+  effort?: string;
+  /** As `PendingApproval.answeringAt`. */
+  answeringAt?: number;
+}
+
+export function toCheckingCall(src: PermissionChecking, streamId: string): CheckingCall {
+  return {
+    callId: src.call_id,
+    tool: src.tool,
+    streamId,
+    ...(src.args ? { args: src.args } : {}),
+    ...(src.mode ? { mode: src.mode } : {}),
+    ...(src.granter_user_id ? { granterUserId: src.granter_user_id } : {}),
+    ...(src.conversation_id ? { conversationId: src.conversation_id } : {}),
+    ...(src.model ? { model: src.model } : {}),
+    ...(src.effort ? { effort: src.effort } : {}),
+  };
+}
+
+/** Anything a person's answer can be on its way for. */
+export interface Answerable {
+  callId: string;
+  streamId?: string;
+  answeringAt?: number;
+}
+
 /** `serverNow` present means "from a snapshot"; absent means "live, just now". */
 export function localDeadline(src: WaitDeadlineFields, now: number, serverNow?: number): WaitDeadline | undefined {
   if (src.timeout_ms == null) return undefined;
@@ -56,7 +106,7 @@ export function localDeadline(src: WaitDeadlineFields, now: number, serverNow?: 
  * question keeps the key, so it does not take the keyboard from someone
  * typing ahead each time the socket reconnects.
  */
-export function approvalKey(pending: PendingApproval): string {
+export function approvalKey(pending: Answerable): string {
   return `${pending.streamId ?? ''}:${pending.callId}`;
 }
 
@@ -101,7 +151,7 @@ export function toPendingApproval(
  * when neither is known, which sends the answer as an older client would.
  */
 export function approvalStreamId(
-  pending: PendingApproval | null | undefined,
+  pending: Answerable | null | undefined,
   callId: string,
   trackedStreamId: string | undefined,
 ): string | undefined {
@@ -125,16 +175,20 @@ export const ANSWER_CONFIRM_MS = 10_000;
  * server says it was answered (`approval.resolved`, the call's `tool.result`,
  * or the run's end). Null in, null out; a different call is left alone.
  */
-export function withAnswering(pending: PendingApproval | null | undefined, callId: string, now: number): PendingApproval | null {
+export function withAnswering<T extends Answerable>(pending: T | null | undefined, callId: string, now: number): T | null {
   if (!pending) return null;
   if (pending.callId !== callId) return pending;
   return { ...pending, answeringAt: now };
 }
 
-/** Whether this live event says the prompt has been answered or is over. */
+/** Whether this live event says the prompt has been answered or is over. A
+ * new check of the same call is one: someone asked for a retry. */
 export function settlesApproval(pending: PendingApproval | null | undefined, event: StreamEventKind): boolean {
   if (!pending) return false;
-  return (event.kind === 'approval.resolved' || event.kind === 'tool.result') && event.call_id === pending.callId;
+  return (
+    (event.kind === 'approval.resolved' || event.kind === 'tool.result' || event.kind === 'check.start') &&
+    event.call_id === pending.callId
+  );
 }
 
 /**
@@ -143,10 +197,7 @@ export function settlesApproval(pending: PendingApproval | null | undefined, eve
  * offering the buttons again would invite a second one. Anything else is the
  * snapshot's word.
  */
-export function pendingAfterSnapshot(
-  have: PendingApproval | null | undefined,
-  incoming: PendingApproval | null,
-): PendingApproval | null {
+export function pendingAfterSnapshot<T extends Answerable>(have: T | null | undefined, incoming: T | null): T | null {
   if (!incoming) return null;
   if (have?.answeringAt !== undefined && approvalKey(have) === approvalKey(incoming)) {
     return { ...incoming, answeringAt: have.answeringAt };
@@ -155,7 +206,7 @@ export function pendingAfterSnapshot(
 }
 
 /** An answer sent long enough ago, with no word from the server, to ask again. */
-export function answerOverdue(pending: PendingApproval | null | undefined, now: number): boolean {
+export function answerOverdue(pending: Answerable | null | undefined, now: number): boolean {
   return pending?.answeringAt !== undefined && now - pending.answeringAt >= ANSWER_CONFIRM_MS;
 }
 
@@ -164,15 +215,16 @@ export function answerOverdue(pending: PendingApproval | null | undefined, now: 
  * landed (`approval.stale`, or overdue). The fresh snapshot asked for at the
  * same time then either confirms the prompt or removes it.
  */
-export function withoutAnswering(pending: PendingApproval | null | undefined): PendingApproval | null {
+export function withoutAnswering<T extends Answerable>(pending: T | null | undefined): T | null {
   if (!pending) return null;
   if (pending.answeringAt === undefined) return pending;
-  const { answeringAt: _answeringAt, ...rest } = pending;
+  const rest = { ...pending };
+  delete rest.answeringAt;
   return rest;
 }
 
 /** Whether an `approval.stale` reply is about this prompt. */
-export function staleFor(pending: PendingApproval | null | undefined, callId: string, streamId: string | undefined): boolean {
+export function staleFor(pending: Answerable | null | undefined, callId: string, streamId: string | undefined): boolean {
   if (pending?.callId !== callId) return false;
   return !streamId || !pending.streamId || pending.streamId === streamId;
 }

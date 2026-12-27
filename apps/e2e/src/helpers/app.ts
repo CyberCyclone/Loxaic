@@ -574,7 +574,7 @@ export async function getMessageTexts(
 export async function getToolResults(
   creds: Pick<Credentials, 'email' | 'password'>,
   conversationId: string,
-): Promise<{ call_id: string; output: string; ok?: boolean; permission?: { by: string; rule?: string; reason?: string; answer?: string; risk?: string } }[]> {
+): Promise<{ call_id: string; output: string; ok?: boolean; permission?: { by: string; rule?: string; reason?: string; answer?: string; outcome?: string; model?: string; risk?: string } }[]> {
   const token = await apiToken(creds);
   const res = await fetch(`${BASE_URL}/v1/conversations/${conversationId}/messages`, {
     headers: { authorization: `Bearer ${token}` },
@@ -587,7 +587,7 @@ export async function getToolResults(
         call_id?: string;
         output?: string;
         ok?: boolean;
-        permission?: { by: string; rule?: string; reason?: string; answer?: string; risk?: string };
+        permission?: { by: string; rule?: string; reason?: string; answer?: string; outcome?: string; model?: string; risk?: string };
       }[];
     }[];
   };
@@ -657,6 +657,8 @@ export const LONG_TURN_PROMPT = 'Please take your time and survey in passes.';
 
 export interface E2ESubAgent {
   conversation_id: string;
+  /** Absent on a sub-agent; `check` is a permission check of one call. */
+  role?: 'check';
   stream_id: string;
   call_id: string;
   description: string;
@@ -758,6 +760,18 @@ export function elapsedSeconds(label: string): number {
   if (!match) return Number.NaN;
   const minutes = (match[1] as string | undefined) ? Number(match[1]) : 0;
   return minutes * 60 + Number(match[2]);
+}
+
+/** Opens the list of the agent thread's sub-agents and checks. */
+export async function openSubAgentList(): Promise<void> {
+  // Twice, as in subagents.spec.ts: an iPhone's keyboard takes the first tap.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (!(await isVisible('agent.header.subAgents').catch(() => false))) await tap('agent.header.menu');
+    await browser.pause(platform() === 'ios' ? 1_000 : 0);
+    await tap('agent.header.subAgents');
+    if (await byTestId('subagent.list.panel').waitForDisplayed({ timeout: 5_000 }).then(() => true, () => false)) return;
+  }
+  await waitForVisible('subagent.list.panel');
 }
 
 /**

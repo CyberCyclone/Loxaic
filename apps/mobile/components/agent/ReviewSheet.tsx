@@ -136,7 +136,7 @@ export function ReviewSheet({
           <HStack space="sm" className={`min-w-0 items-center border-b border-border px-4 pb-3 ${onClose ? '' : 'pt-4'}`}>
             <Icon as={icon} size="sm" className="text-primary" />
             <VStack className="min-w-0 flex-1">
-              <Text size="2xs" className="uppercase text-muted-foreground">
+              <Text testID={`${testIDBase}.eyebrow`} size="2xs" className="uppercase text-muted-foreground">
                 {eyebrow}
               </Text>
               <Text size="sm" className="font-semibold text-foreground" numberOfLines={1} style={TRUNCATE_TEXT}>

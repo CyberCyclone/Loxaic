@@ -5,7 +5,7 @@ import {
   type SubAgentEvent,
   type SubAgentLive,
 } from '@loxaic/types';
-import { localDeadline, withAnswering, withoutAnswering, type PendingApproval } from '@/lib/pendingWaits';
+import { localDeadline, toCheckingCall, withAnswering, withoutAnswering, type CheckingCall, type PendingApproval } from '@/lib/pendingWaits';
 import { localRunStart } from '@/lib/runStart';
 
 /**
@@ -41,6 +41,15 @@ export interface SubAgentView extends SubAgentLive {
   /** Its pending approval with the deadline on this device's clock, ready for
    * the same components the parent's approval uses. */
   approval?: ChildApproval;
+  /** Its call under auto mode's permission check, which a person can answer
+   * as they would an approval. */
+  checkingCall?: CheckingCall;
+}
+
+/** Whether a row is a permission check rather than a sub-agent: a child
+ * conversation like one, but nothing the agent handed work to. */
+export function isPermissionCheck(s: Pick<SubAgentLive, 'role'>): boolean {
+  return s.role === 'check';
 }
 
 /** A sub-agent's tool call waiting on a person. `streamId` is the child's
@@ -109,13 +118,28 @@ function toView(live: SubAgentLive, previous: SubAgentView | undefined, now: num
     live.pending_approval?.call_id === previous.approval.callId &&
     live.pending_approval.stream_id === previous.approval.streamId;
   const approval = sameQuestion ? previous.approval : approvalOf(live, now, serverNow);
-  const { approval: _dropped, ...rest } = {
+  const checkingCall = checkingCallOf(live, previous);
+  const view: SubAgentView = {
     ...live,
     startedLocal,
     ...(runningLocal === undefined ? {} : { runningLocal }),
-    approval,
   };
-  return approval ? { ...rest, approval } : rest;
+  // `live` can be a view already (the fold spreads what it is given), so
+  // what it held is dropped rather than carried over.
+  delete view.approval;
+  delete view.checkingCall;
+  return { ...view, ...(approval ? { approval } : {}), ...(checkingCall ? { checkingCall } : {}) };
+}
+
+/** The call a child has under the permission check. An answer on its way to
+ * the same one is still on its way. */
+function checkingCallOf(live: SubAgentLive, previous: SubAgentView | undefined): CheckingCall | undefined {
+  if (!live.checking) return undefined;
+  const next = toCheckingCall(live.checking, live.checking.stream_id);
+  const had = previous?.checkingCall;
+  return had?.callId === next.callId && had.streamId === next.streamId && had.answeringAt !== undefined
+    ? { ...next, answeringAt: had.answeringAt }
+    : next;
 }
 
 /** A live `subagent.*` event on a parent's stream. */
@@ -206,7 +230,15 @@ export function mergeListedSubAgents(
     if (previous.status === 'running' && row.status !== 'running') {
       // Ended while this device was not listening. It keeps what it measured
       // live and loses what only a running child has.
-      const { state: _state, queue_position: _queue, pending_approval: _pending, approval: _approval, ...kept } = previous;
+      const {
+        state: _state,
+        queue_position: _queue,
+        pending_approval: _pending,
+        approval: _approval,
+        checking: _checking,
+        checkingCall: _checkingCall,
+        ...kept
+      } = previous;
       next[at] = {
         ...kept,
         ...(kept.admitted_at === undefined && row.admitted_at !== undefined ? { admitted_at: row.admitted_at } : {}),
@@ -241,7 +273,8 @@ export function subAgentForCall(
   messageId: string | undefined,
 ): SubAgentView | undefined {
   if (!list || !callId) return undefined;
-  const sameCall = list.filter((s) => s.call_id === callId);
+  // A check names the call it judges, not one that started it.
+  const sameCall = list.filter((s) => s.call_id === callId && !isPermissionCheck(s));
   // A known message is matched exactly or not at all. Call ids are the
   // model's and restart every message, so falling back here bound a new
   // turn's card to an earlier turn's child — for good, when the new call was
@@ -263,13 +296,24 @@ export function firstChildApproval(list: readonly SubAgentView[] | undefined): S
     .at(0);
 }
 
+/** As `firstChildApproval`, for a child's call under the permission check. */
+export function firstChildChecking(list: readonly SubAgentView[] | undefined): SubAgentView | undefined {
+  if (!list) return undefined;
+  return [...list]
+    .filter((s) => s.status === 'running' && s.checkingCall)
+    .sort((a, b) => a.started_at - b.started_at)
+    .at(0);
+}
+
 /** Running first, then finished, newest first in each — the Sub-agents list. */
 export function listedSubAgents(list: readonly SubAgentView[] | undefined): SubAgentView[] {
   return sortSubAgents(list ?? []) as SubAgentView[];
 }
 
+/** Sub-agents still working. A check is not one: the run waits for it as
+ * "Checking…", never as a sub-agent. */
 export function runningCount(list: readonly SubAgentView[] | undefined): number {
-  return (list ?? []).filter((s) => s.status === 'running').length;
+  return (list ?? []).filter((s) => s.status === 'running' && !isPermissionCheck(s)).length;
 }
 
 /** Every child conversation the state knows, for telling a child's own stream
@@ -288,11 +332,12 @@ export function findSubAgent(state: SubAgentsByParent, childConvId: string): Sub
   return undefined;
 }
 
-/** `state` with each child's approval passed through `update`; `state`
- * itself when none changes. */
-function mapChildApprovals(
+/** `state` with everything a person could answer for a child, its approval and
+ * its call under the permission check, passed through `update`; `state` itself
+ * when none changes. */
+function mapChildWaits(
   state: SubAgentsByParent,
-  update: (child: SubAgentView, approval: ChildApproval) => ChildApproval,
+  update: <T extends ChildApproval | CheckingCall>(child: SubAgentView, wait: T) => T,
 ): SubAgentsByParent {
   let changed = false;
   const next: SubAgentsByParent = {};
@@ -300,12 +345,13 @@ function mapChildApprovals(
     if (!list) continue;
     const updated: SubAgentView[] = [];
     for (const s of list) {
-      const approval = s.approval ? update(s, s.approval) : undefined;
-      if (approval === s.approval) {
+      const approval = s.approval && update(s, s.approval);
+      const checkingCall = s.checkingCall && update(s, s.checkingCall);
+      if (approval === s.approval && checkingCall === s.checkingCall) {
         updated.push(s);
       } else {
         changed = true;
-        updated.push({ ...s, approval });
+        updated.push({ ...s, ...(approval ? { approval } : {}), ...(checkingCall ? { checkingCall } : {}) });
       }
     }
     next[parentId] = updated;
@@ -319,21 +365,22 @@ function mapChildApprovals(
  * child's end) — the run's own prompt's rule (`withAnswering`).
  */
 export function withChildAnswering(state: SubAgentsByParent, childConvId: string, callId: string, now: number): SubAgentsByParent {
-  return mapChildApprovals(state, (child, approval) => {
-    if (child.conversation_id !== childConvId) return approval;
-    const next = withAnswering(approval, callId, now);
-    return next && next !== approval ? { ...next, streamId: approval.streamId } : approval;
-  });
+  return mapChildWaits(state, (child, wait) =>
+    child.conversation_id === childConvId ? (withAnswering(wait, callId, now) ?? wait) : wait,
+  );
 }
 
 /** The children's questions whose answer has not been confirmed: their
  * parent, and the question. */
-export function childrenAnswering(state: SubAgentsByParent): { parentConvId: string; approval: ChildApproval; sentAt: number }[] {
-  const out: { parentConvId: string; approval: ChildApproval; sentAt: number }[] = [];
+export function childrenAnswering(
+  state: SubAgentsByParent,
+): { parentConvId: string; approval: ChildApproval | CheckingCall; sentAt: number }[] {
+  const out: { parentConvId: string; approval: ChildApproval | CheckingCall; sentAt: number }[] = [];
   for (const [parentConvId, list] of Object.entries(state)) {
     for (const s of list ?? []) {
-      const sentAt = s.approval?.answeringAt;
-      if (s.approval && sentAt !== undefined) out.push({ parentConvId, approval: s.approval, sentAt });
+      for (const wait of [s.approval, s.checkingCall]) {
+        if (wait?.answeringAt !== undefined) out.push({ parentConvId, approval: wait, sentAt: wait.answeringAt });
+      }
     }
   }
   return out;
@@ -356,14 +403,13 @@ export function childAnsweringKey(state: SubAgentsByParent): string {
  */
 export function withoutChildAnswering(
   state: SubAgentsByParent,
-  matches: (approval: ChildApproval) => boolean,
+  matches: (approval: ChildApproval | CheckingCall) => boolean,
 ): { state: SubAgentsByParent; parents: string[] } {
   const parents = new Set<string>();
-  const next = mapChildApprovals(state, (child, approval) => {
-    if (approval.answeringAt === undefined || !matches(approval)) return approval;
+  const next = mapChildWaits(state, (child, wait) => {
+    if (wait.answeringAt === undefined || !matches(wait)) return wait;
     for (const [parentId, list] of Object.entries(state)) if (list?.includes(child)) parents.add(parentId);
-    const without = withoutAnswering(approval);
-    return without ? { ...without, streamId: approval.streamId } : approval;
+    return withoutAnswering(wait) ?? wait;
   });
   return { state: next, parents: [...parents] };
 }

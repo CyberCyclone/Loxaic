@@ -110,6 +110,9 @@ describe('bash approvals', () => {
     expect(note({ by: 'classifier', outcome: 'timeout', reason: 'It gave no answer within 90 s.' })).toBe(
       "Auto mode's permission check took too long, so it is asking you, with no recommendation. It gave no answer within 90 s.",
     );
+    expect(note({ by: 'classifier', outcome: 'cancelled' })).toBe(
+      "Auto mode's permission check was stopped, so it is asking you, with no recommendation.",
+    );
     expect(note({ by: 'classifier', outcome: 'unparseable' })).toBe(
       "Auto mode's permission check gave no clear answer, so it is asking you, with no recommendation.",
     );
@@ -162,6 +165,11 @@ describe('permissionBadge', () => {
       { by: 'asked' as const, answer: 'unanswered' as const, outcome: 'timeout' as const, reason: 'It gave no answer within 90 s.' },
       "Auto mode's check could not decide · It gave no answer within 90 s. · nobody answered",
     ],
+    [
+      { by: 'asked' as const, answer: 'allowed' as const, outcome: 'answered' as const },
+      "Answered before auto mode's check had decided · you allowed it",
+    ],
+    [{ by: 'asked' as const, answer: 'denied' as const, outcome: 'cancelled' as const }, "Auto mode's check was stopped · you denied it"],
     [{ by: 'denied' as const, rule: 'rm *' }, 'Denied by your rule `rm *`'],
     [{ by: 'refused' as const }, 'Refused · planning mode runs only read-only commands'],
   ])('%j', (permission, text) => {
@@ -254,6 +262,8 @@ describe('checkedBy', () => {
     expect(checkedBy({ model: 'qwen4', effort: 'On' })).toBe('Checked by qwen4 · thinking on');
     // A model that takes no level: no effort is claimed for it.
     expect(checkedBy({ model: 'qwen4' })).toBe('Checked by qwen4');
+    // One a person stopped checked nothing.
+    expect(checkedBy({ model: 'qwen4', effort: 'Low', outcome: 'cancelled' })).toBe('It was checking with qwen4 · Low effort');
   });
 
   it('says nothing when no model was asked, or an older server did not say', () => {

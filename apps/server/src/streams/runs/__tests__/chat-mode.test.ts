@@ -61,6 +61,9 @@ afterAll(async () => {
   Reflect.deleteProperty(process.env, "SANDBOX_HOST_ROOT");
   __resetMockScenariosForTest();
   if (convIds.length) {
+    // A permission check of one of their calls has a conversation of its own.
+    const checks = await db.query.conversations.findMany({ where: inArray(conversations.parentConversationId, convIds) });
+    convIds.unshift(...checks.map((c) => c.id));
     await db.delete(messages).where(inArray(messages.conversationId, convIds));
     await db.delete(usageRecords).where(inArray(usageRecords.conversationId, convIds));
     await db.delete(conversationShares).where(inArray(conversationShares.conversationId, convIds));

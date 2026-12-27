@@ -7,7 +7,7 @@ import { resolveCommandSkill } from "../skills/resolve.ts";
 import { recordSkillUse } from "../skills/usage.ts";
 import { createDelivery } from "./delivery.ts";
 import { assertConversationAccess } from "../streams/authz.ts";
-import { answerApproval, answerDeviceRequest, changeRunMode, isPermissionMode, mayActOnRun } from "./run-actions.ts";
+import { answerApproval, answerDeviceRequest, changeRunMode, isPermissionMode, mayActOnRun, retryCheck } from "./run-actions.ts";
 import { getRun } from "../streams/registry.ts";
 import { clientRefOf } from "./client-ref.ts";
 import { deviceIdFromQuery } from "../notifications/deviceId.ts";
@@ -266,16 +266,19 @@ export function agentWsHandler(app: FastifyInstance) {
           // through the run's log.
           safeSend({ type: "agent.mode_changed", mode: msg.mode });
           await changeRunMode(userId, msg.conversation_id, msg.mode);
-        } else if (msg.type === "agent.approve" || msg.type === "agent.deny") {
+        } else if (msg.type === "agent.approve" || msg.type === "agent.deny" || msg.type === "check.retry") {
           // See answerApproval: run-scoped, and a named stream is the only run
           // answered.
-          const answered = await answerApproval(
-            userId,
-            msg.call_id,
-            msg.type === "agent.approve",
-            msg.stream_id,
-            msg.type === "agent.approve" && msg.always === true,
-          );
+          const answered =
+            msg.type === "check.retry"
+              ? await retryCheck(userId, msg)
+              : await answerApproval(
+                  userId,
+                  msg.call_id,
+                  msg.type === "agent.approve",
+                  msg.stream_id,
+                  msg.type === "agent.approve" && msg.always === true,
+                );
           // The answer reached nothing: the device fetches the run afresh
           // rather than keep waiting on it.
           if (answered) {

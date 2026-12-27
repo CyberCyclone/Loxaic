@@ -15,8 +15,8 @@ The stream log, run registry and conversation authorization shared by every run 
 
 ## Run registry
 
-- Every starter claims the conversation before writing (`claimConversation`: busy check + `registerRun`, synchronously). A rewind holds a `rewind-<uuid>` claim. Both refuse with `ConversationBusyError` (409 `conversation_busy`).
-- Mutate run state only through the registry mutators (`setRunApproval`/`clearRunApproval`, `setRunQueuePosition`/`clearRunQueuePosition`, `seedRunLimits`/`setRunLimits`, `registerRun`/`unregisterRun`), never directly (e.g. `run.approvals.set`): they announce activity changes to watchers.
+- Every starter claims the conversation before writing (`claimConversation`: busy check + `registerRun`, synchronously). A rewind claims as `rewind-<uuid>`. Both refuse with `ConversationBusyError` (409 `conversation_busy`).
+- Mutate run state only through the registry mutators (`setRunApproval`/`clearRunApproval`, `setRunCheck`, `setRunQueuePosition`, `setRunLimits`, `registerRun` and their opposites), never directly (e.g. `run.approvals.set`): they announce changes to watchers.
 - `runActivityOf` owns the activity vocabulary and precedence: approval → queued → running.
 - A sub-agent counts as another conversation using a model only while running, under its parent's thread, never as the asking thread's own (`runsUsingModel`, `RunHandle.parentConversationId`; `recentUses`/`usesByThread` in `llama/`). Compare parent ids in SQL with `IS DISTINCT FROM`, never `<>` (null drops every row).
 
@@ -33,7 +33,7 @@ The stream log, run registry and conversation authorization shared by every run 
 
 ## Prompt prefix
 
-- Backends cache only a prompt prefix: each request in a conversation must be an element-wise extension of the previous one. `runs/__tests__/prompt-prefix.test.ts` alone sees this class of bug: keep it green through any change to what a request carries (system prompt, tools, replayed rows, serialization of args or text).
+- Backends cache only a prompt prefix: each request in a conversation must be an element-wise extension of the previous one. `runs/__tests__/prompt-prefix.test.ts` alone sees such bugs: keep it green through any change to what a request carries (system prompt, tools, replayed rows, serialization of args or text).
 - A positional read of `messages` (`.at(-1)`, "the last assistant row") needs `orderBy(lamport, created_at)`. Never use `Date.now()` alone as the lamport of a row a run writes (see `monotonicLamport`).
 - `loadHistory` replays rows in `(lamport, created_at)` order and ignores `parent_id`/`active_leaf_id`. Anything that creates a real in-thread branch must first make it walk parent links from `active_leaf_id`.
 
@@ -55,7 +55,7 @@ The stream log, run registry and conversation authorization shared by every run 
 
 ### Starters
 
-- A run reads its progress-review switch (`RunHandle.limits`) whenever a review is due, never a captured value. Only chat and agent threads can turn it off (`loadRunLimits` checks the kind): a routine's run and every sub-agent are always reviewed. Off reaches only the sender's live run; on reaches any.
+- A run reads its progress-review switch (`RunHandle.limits`) whenever a review is due, never a captured value. Only chat and agent threads can turn it off (`loadRunLimits` checks the kind); routines and sub-agents are always reviewed. Off reaches only the sender's live run; on reaches any.
 - Chat and Agent share `runToolLoop` and start (retries too) through `startRunOnRow`; `chatRun.ts`/`agentRun.ts` differ only in setup and system prompt. A chat or routine run is Manual or Auto, never Planning: the send's `mode` (absent: Manual), or `routines.permission_mode` when scheduled. Put it on the run handle; record the owner's (`recordPermissionMode`).
 - Call `assertModelUsable` in every starter beside `assertAttachmentsOwned`, before any row is written — it makes the provider allowlist a spending limit.
 - `recordModelUse` only on a send, keyed to the sender; never for compaction or the literal `"default"`. One SQL statement, awaited, skipped when unchanged.
@@ -98,7 +98,7 @@ The stream log, run registry and conversation authorization shared by every run 
 - A standing grant comes only from `always: true` and only from the run's sender (`always && answeredBy === userId`); an editor's "always" approves once.
 - `approval.request` carries the run's `mode` and `granter_user_id`; clients must not infer either.
 - Emit `approval.resolved` the moment a person answers, inside the slot's yield; never for a timeout, a stop or a re-gate. `foldSnapshot` drops the prompt on it.
-- `check.start`/`check.end` bracket every permission check `checkOrAsk` runs, a stop included (`stopped`). `foldSnapshot` keeps `checking` between them; `ws/delivery.ts` drops it from a finished run's snapshot.
+- `check.start` (again once it has its conversation) and `check.end` bracket a check; between them it is in `RunHandle.checks`, not `approvals`.
 - An approval has no deadline (no timer, no `timeout_ms`/`expires_at`) unless the run is `scheduled` (a routine's run, and its sub-agents via `SubagentParent.scheduled`); a location request always has one (`locationDeadline`).
 - Read a run's mode live (`liveMode()` / `ctx.mode()`, a child's from `getRun(parent.streamId)` as it registers), never a captured value; change it only through `setRunMode`, which moves only between manual and auto (`liveModeAfter`) and re-gates every waiting approval. Prompt, tools and the planning nudge use the start mode. Whatever opens a run's producer calls `startModeLog`.
 
@@ -114,6 +114,7 @@ The stream log, run registry and conversation authorization shared by every run 
 
 - Offer `subagent` on the agent surface and in routines only; never in chat or to a child.
 - A child is its own conversation row (`kind: "subagent"`), never rows in the parent's. It shares only, via `role`: the parent's sandbox (`workspaceConvId`), the parent's MCP state, the parent run's sender as `userId`, and the parent's abort signal.
+- A permission check is a child too (`role: "check"`, `checkRun.ts`), always of the thread, never counted as a sub-agent.
 - A child: no plan tools or nudge (`subagentSystemPrompt`, never `planningSystemPrompt`), told to answer on any progress review but `progressing`, no request shape, no after-turn compaction, never extends a context stage.
 
 ### Tests

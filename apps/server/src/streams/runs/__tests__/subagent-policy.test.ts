@@ -3,6 +3,7 @@ import {
   endStaleSubAgents,
   foldSubAgentEvent,
   sortSubAgents,
+  CHECK_LOST_ERROR,
   SUBAGENT_LOST_ERROR,
   type SubAgentEvent,
   type SubAgentLive,
@@ -343,5 +344,36 @@ describe("folding a thread's sub-agents from its stream", () => {
       { kind: "subagent.ended", conversation_id: "new-done", status: "error", ended_at: 6_000 },
     ]);
     expect(sortSubAgents(list).map((s) => s.conversation_id)).toEqual(["new-running", "old-running", "new-done", "old-done"]);
+  });
+});
+
+describe("a thread's permission checks, folded beside its sub-agents", () => {
+  const begun = (id: string, role?: "check"): SubAgentEvent => ({
+    kind: "subagent.started",
+    message_id: "m",
+    call_id: "c",
+    conversation_id: id,
+    stream_id: `s-${id}`,
+    description: id,
+    model: "model",
+    ...(role ? { role, effort: "Low" } : {}),
+    started_at: 1,
+  });
+  const foldAll = (events: SubAgentEvent[]) => events.reduce<SubAgentLive[]>((list, e) => foldSubAgentEvent(list, e), []);
+
+  it("keep their role and effort, and are lost in words of their own", () => {
+    const list = foldAll([begun("a"), begun("k", "check")]);
+    expect(list.map((s) => [s.role, s.effort])).toEqual([[undefined, undefined], ["check", "Low"]]);
+    expect(endStaleSubAgents(list, 5).map((s) => s.error)).toEqual([SUBAGENT_LOST_ERROR, CHECK_LOST_ERROR]);
+  });
+
+  it("show on the sub-agent whose call is judged, and leave with the check or the sub-agent", () => {
+    const checking = { stream_id: "s-a", call_id: "c", tool: "bash" };
+    const during = [begun("a"), { kind: "subagent.progress", conversation_id: "a", checking } as const];
+    expect(foldAll(during)[0].checking).toEqual(checking);
+    // A report about something else leaves it.
+    expect(foldAll([...during, { kind: "subagent.progress", conversation_id: "a", tokens_out: 3 }])[0].checking).toEqual(checking);
+    expect(foldAll([...during, { kind: "subagent.progress", conversation_id: "a", checking: null }])[0]).not.toHaveProperty("checking");
+    expect(foldAll([...during, { kind: "subagent.ended", conversation_id: "a", status: "complete", ended_at: 2 }])[0]).not.toHaveProperty("checking");
   });
 });

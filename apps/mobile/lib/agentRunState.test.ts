@@ -9,11 +9,13 @@ import {
   runLevelFromSnapshot,
   runLevelOf,
   withPromotedRunLevel,
+  withRunWaits,
   withRunLevel,
   withoutRunLevel,
   type AgentRunLevel,
   type RunLevels,
 } from './agentRunState';
+import { withAnswering } from './pendingWaits';
 
 const NOW = 1_000_000;
 
@@ -270,5 +272,38 @@ describe('answeringKeyOf', () => {
     // Another thread's answer joins it, in a fixed order.
     const both = withRunLevel(sent, 'b', (prev) => ({ ...prev, pendingApproval: { ...asked, answeringAt: 7 } }));
     expect(answeringKeyOf(both)).toBe('a:s1:c1:5|b:s1:c1:7');
+  });
+});
+
+describe('a check a person can answer', () => {
+  const facts = { call_id: 'c1', tool: 'bash', args: { command: 'curl x' }, mode: 'auto' as const, granter_user_id: 'u1' };
+  const begun = runLevelAfterEvent(IDLE_RUN, { kind: 'check.start', ...facts }, 's1', 1);
+
+  it('takes what it needs from the first word, and where to watch it from the second', () => {
+    expect(begun.checking).toEqual({ callId: 'c1', tool: 'bash', streamId: 's1', args: { command: 'curl x' }, mode: 'auto', granterUserId: 'u1' });
+    const opened = runLevelAfterEvent(begun, { kind: 'check.start', ...facts, conversation_id: 'k1', model: 'm', effort: 'Low' }, 's1', 2);
+    expect(opened.checking).toMatchObject({ callId: 'c1', conversationId: 'k1', model: 'm', effort: 'Low' });
+  });
+
+  it('keeps an answer on its way when the same check is said again, and not for another run’s call', () => {
+    const answered = withRunWaits(begun, (wait) => withAnswering(wait, 'c1', 9));
+    expect(answered.checking?.answeringAt).toBe(9);
+    const again = { kind: 'check.start' as const, ...facts, conversation_id: 'k1' };
+    expect(runLevelAfterEvent(answered, again, 's1', 10).checking).toMatchObject({ answeringAt: 9, conversationId: 'k1' });
+    expect(runLevelAfterEvent(answered, again, 's2', 10).checking?.answeringAt).toBeUndefined();
+    expect(answeringKeyOf({ a: answered })).toBe('a:s1:c1:9');
+  });
+
+  it('withdraws the question a failed check left, when the call is checked again', () => {
+    const asked = runLevelAfterEvent(IDLE_RUN, { kind: 'approval.request', call_id: 'c1', tool: 'bash', args: {} }, 's1', 1);
+    const again = runLevelAfterEvent(asked, { kind: 'check.start', ...facts }, 's1', 2);
+    expect(again).toMatchObject({ runState: 'running', pendingApproval: null, checking: { callId: 'c1' } });
+    // Another call's check says nothing about this question.
+    expect(runLevelAfterEvent(asked, { kind: 'check.start', ...facts, call_id: 'c2' }, 's1', 2).pendingApproval).toEqual(asked.pendingApproval);
+  });
+
+  it('is the same run when nothing it waits on changes', () => {
+    expect(withRunWaits(begun, (wait) => wait)).toBe(begun);
+    expect(withRunWaits(IDLE_RUN, () => null)).toBe(IDLE_RUN);
   });
 });
