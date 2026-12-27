@@ -894,6 +894,9 @@ export type StreamEventKind =
       /** web_fetch used the conversation's browser (#281). */
       browser?: true;
       notice?: ToolNotice;
+      /** How many characters at the end of `output` are the server's stale-list
+       * reminder to the model (`todoStaleReminder`), which clients leave out. */
+      todo_reminder?: number;
       /** A `get_location` call: how it ended. */
       device?: ToolDeviceInfo;
     }
@@ -954,6 +957,8 @@ export interface StreamSnapshotMessage {
     images?: AttachmentRef[];
     browser?: true;
     notice?: ToolNotice;
+    /** See the event's. */
+    todo_reminder?: number;
     device?: ToolDeviceInfo;
   }[];
   status: "streaming" | "complete" | "error" | "cancelled";

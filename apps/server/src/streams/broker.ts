@@ -323,6 +323,7 @@ export class StreamBroker {
             if (event.images) call.images = event.images;
             if (event.browser) call.browser = true;
             if (event.notice) call.notice = event.notice;
+            if (event.todo_reminder) call.todo_reminder = event.todo_reminder;
             if (event.device) call.device = event.device;
           }
           if (pendingApproval?.call_id === event.call_id) pendingApproval = undefined;

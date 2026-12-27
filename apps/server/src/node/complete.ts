@@ -124,8 +124,10 @@ export function checkCompleteParams(raw: unknown): CheckedCompletion {
   const tools = checkTools(raw.tools);
   if (tools) options.tools = tools;
   if (raw.toolChoice !== undefined) {
-    if (raw.toolChoice !== "auto" && raw.toolChoice !== "none" && raw.toolChoice !== "required") throw new NodeRefusal("Malformed request.");
-    options.toolChoice = raw.toolChoice;
+    const choice = raw.toolChoice;
+    if (choice === "auto" || choice === "none" || choice === "required") options.toolChoice = choice;
+    else if (isObject(choice) && typeof choice.name === "string" && tools?.some((t) => t.function.name === choice.name)) options.toolChoice = { name: choice.name };
+    else throw new NodeRefusal("Malformed request.");
   }
   if (raw.reportProgress !== undefined) options.reportProgress = raw.reportProgress === true;
   if (raw.maxTokens !== undefined) {

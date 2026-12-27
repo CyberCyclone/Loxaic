@@ -19,7 +19,6 @@ import {
   type TurnUsage,
   DEFAULT_THINKING_LEVEL,
   MAX_SUBAGENTS_PER_MESSAGE,
-  TODO_STALE_REMINDER,
   parseTodoList,
   type ThinkingLevel,
   type CheckEndOutcome,
@@ -39,6 +38,7 @@ import {
   type ChatMessage,
   type ToolCall,
   type CompletionResult,
+  type StreamOptions,
 } from "../../inference/provider.ts";
 import {
   attachmentContentParts,
@@ -142,6 +142,7 @@ import {
   type ReviewPrefs,
 } from "./progress-review.ts";
 import { recordRunReview } from "./run-reviews.ts";
+import { streamForcingTool } from "./forced-tool.ts";
 import { TodoStaleness } from "./todo-staleness.ts";
 import { clampWaitTimeoutMs, effectiveTimeoutMs, serverDefaultTimeoutMs } from "./timeouts.ts";
 
@@ -971,6 +972,11 @@ export async function runToolLoop(ctx: {
     // sent with `tool_choice: "required"`; prose a second time ends the turn.
     let planNudged = false;
     let requireTool = false;
+    // Reminded about its stale todo list and still ignoring it: the next
+    // request may call only `todo_write` (todo-staleness.ts). Off for good once
+    // a backend has refused such a request. An object, so the type checker sees
+    // that the callbacks below change it.
+    const todoDemand: { due: boolean; possible: boolean } = { due: false, possible: true };
     // A row the server writes into the run as a user turn: a progress note,
     // the planning nudge. Persisted, never only injected into this request:
     // the next request reads it, and so does every replay, and the prefix has
@@ -1232,6 +1238,8 @@ export async function runToolLoop(ctx: {
             hadImages = false;
             compactedThisRun = true;
             todoStaleness = TodoStaleness.fromHistory(chatMessages);
+            // The list went with the rest: nothing to be made to update.
+            todoDemand.due = false;
           } else if (compacted.stopped) {
             await producer.end("cancelled");
             return;
@@ -1361,6 +1369,8 @@ export async function runToolLoop(ctx: {
       // slot, until it planned or a progress review stopped it.
       const forceTool = requireTool;
       requireTool = false;
+      const forceTodo = todoDemand.due && !answerNow && !forceTool;
+      todoDemand.due = false;
       let restoreStartedAt: number | null = null;
       // A review beside the run that wants it to change course ends this
       // request rather than waiting out a generation that can run for many
@@ -1383,24 +1393,30 @@ export async function runToolLoop(ctx: {
         // markBackendErrors is what separates the backend's words from ours:
         // only what the stream itself throws is stored as the reason, since
         // that text is re-served to everyone who can read the thread.
+        const request: StreamOptions = {
+          tools,
+          signal: AbortSignal.any([abort.signal, interrupt.signal]),
+          // Tools stay in the request even when they may not be called —
+          // see StreamOptions.toolChoice for why dropping them would cost a
+          // full prompt re-evaluation on exactly the wrong request.
+          ...(answerNow
+            ? { toolChoice: "none" as const }
+            : forceTool
+              ? { toolChoice: "required" as const }
+              : {}),
+          thinking: lastAnswer.asked ? leastThinkingBody : thinkingBody,
+          reportProgress,
+          conversationId: convId,
+          // Whose run this is: a device's model is re-checked per request.
+          userId,
+        };
         for await (const event of markBackendErrors(
-          streamCompletion(model, chatMessages, {
-            tools,
-            signal: AbortSignal.any([abort.signal, interrupt.signal]),
-            // Tools stay in the request even when they may not be called —
-            // see StreamOptions.toolChoice for why dropping them would cost a
-            // full prompt re-evaluation on exactly the wrong request.
-            ...(answerNow
-              ? { toolChoice: "none" as const }
-              : forceTool
-                ? { toolChoice: "required" as const }
-                : {}),
-            thinking: lastAnswer.asked ? leastThinkingBody : thinkingBody,
-            reportProgress,
-            conversationId: convId,
-            // Whose run this is: a device's model is re-checked per request.
-            userId,
-          }),
+          forceTodo
+            ? streamForcingTool(model, chatMessages, request, "todo_write", (reason) => {
+                todoDemand.possible = false;
+                console.warn(`${model} would not be made to update its todo list in ${convId}: ${reason}`);
+              })
+            : streamCompletion(model, chatMessages, request),
         )) {
           if (event.type === "cache") {
             restoreStartedAt ??= Date.now();
@@ -1737,8 +1753,8 @@ export async function runToolLoop(ctx: {
       const takeTodoReminder = (): string | null => {
         if (!todoReminderDue) return null;
         todoReminderDue = false;
-        todoStaleness.reminded();
-        return TODO_STALE_REMINDER;
+        todoDemand.due = todoDemand.possible && todoStaleness.unheeded() && toolset.get("todo_write") !== undefined;
+        return todoStaleness.remind(todoDemand.due);
       };
       for (const [callIndex, call] of toolCalls.entries()) {
         // A sub-agent call whose child has already run is recorded with what
@@ -1928,6 +1944,7 @@ export async function runToolLoop(ctx: {
           ...(outcome.images && outcome.imagesSentToModel ? { images_sent_to_model: true } : {}),
           ...(outcome.browser ? { browser: true } : {}),
           ...(outcome.notice ? { notice: outcome.notice } : {}),
+          ...(outcome.todo_reminder ? { todo_reminder: outcome.todo_reminder } : {}),
           ...(outcome.device ? { device: outcome.device } : {}),
         });
         chatMessages.push(toolResultMessageForPrompt(call.id, call.function.name, outcome.output));
@@ -2300,6 +2317,8 @@ async function runOneToolCall(
   browser?: true;
   /** A failure a person can act on (#254's full allocation). */
   notice?: ToolNotice;
+  /** Characters at the end of `output` that are the stale-todo reminder. */
+  todo_reminder?: number;
   /** A `get_location` call: how it ended. */
   device?: ToolDeviceInfo;
 }> {
@@ -2597,14 +2616,6 @@ async function runOneToolCall(
       signal: ctx.signal,
     });
   }
-  // The stale-todo reminder rides on a built-in tool's result for the same
-  // reason: the live event, the stored row and every replay carry one text, so
-  // the prefix the backend has cached never changes under it. Never on the
-  // `todo_write` that answers it.
-  if (builtinName !== "todo_write") {
-    const reminder = ctx.takeTodoReminder?.();
-    if (reminder) result.output += reminder;
-  }
   // No current client reads this (the list is read from the tool call, see
   // apps/mobile/lib/todos.ts); it is kept for app builds that predate that,
   // which show the live list from it and from the snapshot's `todos`. One
@@ -2629,6 +2640,14 @@ async function runOneToolCall(
   }
   // Before the event, so the live card reads as the reload will.
   result.output = jsonbSafe(result.output);
+  // The stale-todo reminder rides on a built-in tool's result for the same
+  // reason: the live event, the stored row and every replay carry one text, so
+  // the prefix the backend has cached never changes under it. Last, since a
+  // client leaves out that many characters from the end. Never on the
+  // `todo_write` that answers it.
+  const reminder = builtinName === "todo_write" ? null : jsonbSafe(ctx.takeTodoReminder?.() ?? "");
+  const reminded = reminder ? { todo_reminder: reminder.length } : {};
+  if (reminder) result.output += reminder;
   if (result.diff) result.diff = jsonbSafe(result.diff);
   producer.emit({
     kind: "tool.result",
@@ -2642,6 +2661,7 @@ async function runOneToolCall(
     ...(images ? { images } : {}),
     ...(result.browser ? { browser: true } : {}),
     ...(result.notice ? { notice: result.notice } : {}),
+    ...reminded,
   });
   return {
     output: result.output,
@@ -2651,6 +2671,7 @@ async function runOneToolCall(
     ...(images ? { images, imagesSentToModel } : {}),
     ...(result.browser ? { browser: true } : {}),
     ...(result.notice ? { notice: result.notice } : {}),
+    ...reminded,
   };
 }
 

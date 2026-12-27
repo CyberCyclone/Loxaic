@@ -1,7 +1,7 @@
 import { PERMISSION_CHECK_MARKER } from "../permissions/marker.ts";
 import { REVIEW_OUTPUT_CONTRACT } from "../streams/runs/review-marker.ts";
-import type { PromptProgress } from "@loxaic/types";
-import { PLAN_REQUIRED_NUDGE, QUESTIONS_ANSWERED_PREFIX, parseProgressNote } from "@loxaic/types";
+import type { PromptProgress, Todo } from "@loxaic/types";
+import { PLAN_REQUIRED_NUDGE, QUESTIONS_ANSWERED_PREFIX, parseProgressNote, parseTodoList } from "@loxaic/types";
 import { scenarioDecisionFor } from "./mock-scenarios.ts";
 import { parsePromptProgress } from "./prompt-progress.ts";
 import { redactSecrets } from "./provider-secrets.ts";
@@ -158,6 +158,9 @@ export type StreamEvent =
   | { type: "cache"; cache: CacheProgress }
   | { type: "done"; result: CompletionResult };
 
+/** Which tool a request may or must call; `{ name }` is that tool and no other. */
+export type ToolChoice = "auto" | "none" | "required" | { name: string };
+
 export interface StreamOptions {
   tools?: OpenAiTool[];
   signal?: AbortSignal;
@@ -174,8 +177,11 @@ export interface StreamOptions {
    * with (#199): it must call a tool — in practice, propose_plan or
    * ask_questions. Sent on that one request only, so every other request is
    * unchanged. OpenAI, llama.cpp and vLLM honour it.
+   *
+   * `{ name }` is what a run that keeps ignoring its stale todo list is made
+   * to call. Not every backend takes it: send it through `streamForcingTool`.
    */
-  toolChoice?: "auto" | "none" | "required";
+  toolChoice?: ToolChoice;
   /**
    * Ask the backend to report prompt-evaluation progress on the stream
    * (llama.cpp's `return_progress`). The caller decides, because only it knows
@@ -543,6 +549,22 @@ function mockDeviceModel(tools: readonly OpenAiTool[]): string | null {
   return Object.keys(where).find((ref) => where[ref].startsWith("on the device ")) ?? null;
 }
 
+/** Starts the id of a call the mock made because `tool_choice` named it. */
+const MOCK_FORCED_CALL = "mock_forced_";
+/** A backend that refuses `tool_choice` naming a tool. */
+const MOCK_REFUSES_NAMED_MATCH = /refuse a named tool/i;
+
+/** The newest todo list in the prompt, one item further on: what a model made
+ * to update its list does. */
+function mockNextTodos(messages: readonly ChatMessage[]): { todos: Todo[] } {
+  const lists = messages.flatMap((m) =>
+    m.role === "assistant" ? (m.tool_calls ?? []).filter((c) => c.function.name === "todo_write").map((c) => parseTodoList(JSON.parse(c.function.arguments))) : [],
+  );
+  const todos = lists.at(-1) ?? [];
+  const next = todos.findIndex((t) => t.status === "pending");
+  return { todos: todos.map((t, i) => ({ ...t, status: i === next ? "in_progress" : t.status === "in_progress" ? "completed" : t.status })) };
+}
+
 const MOCK_TOOL_TRIGGERS: {
   match: RegExp;
   name: string;
@@ -808,7 +830,8 @@ async function* mockStream(
   // made — not gated by alreadyRanTools, since a scenario's whole point is
   // running more than one tool in a turn — and takes priority over an
   // ordinary trigger when it fires.
-  const toolStepIndex = currentTurn.filter((m) => m.role === "tool").length;
+  // Not counting a call the request forced, which is no step of a scenario's.
+  const toolStepIndex = currentTurn.filter((m) => m.role === "tool" && !m.tool_call_id.startsWith(MOCK_FORCED_CALL)).length;
   // `tool_choice: "none"` is a real constraint, not a hint, so the mock has to
   // honour it or the one path that depends on it — a run a progress review
   // told to answer — would be untestable in the mock lane. Decided before the
@@ -837,8 +860,13 @@ async function* mockStream(
   // A list, because a scenario step may carry several calls for one assistant
   // message — what a real model does routinely, and what the tool loop's
   // per-call abort check needs in order to be testable at all (#113).
+  const forced = typeof options.toolChoice === "object" ? options.toolChoice.name : null;
+  // As a backend that knows only the words does, before anything is sent.
+  if (forced !== null && MOCK_REFUSES_NAMED_MATCH.test(prompt)) throw new Error(`Invalid tool_choice: ${forced}`);
   const triggered: { name: string; args: Record<string, unknown> }[] = noTools
     ? []
+    : forced !== null
+      ? [{ name: forced, args: forced === "todo_write" ? mockNextTodos(messages) : {} }]
     : scenarioDecision?.type === "step"
       ? scenarioDecision.calls.map((c) => ({ name: c.tool, args: c.args }))
       : alreadyRanTools
@@ -925,7 +953,7 @@ async function* mockStream(
       toolCalls.push({
         // Distinct per call: ids collide otherwise when a batch is emitted
         // inside one millisecond, and the loop keys results by call id.
-        id: `mock_call_${Date.now().toString(36)}_${String(i)}`,
+        id: `${forced !== null ? MOCK_FORCED_CALL : "mock_call_"}${Date.now().toString(36)}_${String(i)}`,
         type: "function",
         function: { name: t.name, arguments: JSON.stringify(t.args) },
       });
@@ -1135,7 +1163,14 @@ async function* liveStream(
   // without tools we send no tool fields at all so plain chat is unaffected.
   if (options.tools?.length) {
     body.tools = options.tools;
-    body.tool_choice = options.toolChoice ?? "auto";
+    const choice = options.toolChoice ?? "auto";
+    body.tool_choice = typeof choice === "string" ? choice : { type: "function", function: { name: choice.name } };
+    // llama.cpp after b13562 tells the model about "none" and a named tool in
+    // the last user message, hundreds of steps back in a long run: everything
+    // after it would be read again, and once more on the next request. Builds
+    // without the field ignore it. Only to a backend known to be local, as
+    // `return_progress` is.
+    if (choice !== "auto" && (provider.isDefault || (options.reportProgress && provider.preset === null))) body.prompt_hints = false;
   }
   // The preset check is a second lock behind the caller's: a named hosted API
   // never gets a field it would refuse, whatever the caller believed.

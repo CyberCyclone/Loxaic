@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ApiMessage, StreamSnapshot } from '@loxaic/api-client';
-import { TODO_STALE_REMINDER } from '@loxaic/types';
+import { TODO_STALE_REMINDER, todoStaleReminder } from '@loxaic/types';
 import { applyEventToMsgs, applySnapshotToMsgs, reconstructMessages } from './streamMessages';
 import { afterTodosFailure, displayedTodos, needsServerTodos, serverTodosFor, todoProgress, todosInMessages } from './todos';
 import type { Message, ToolCall } from './types';
@@ -83,15 +83,21 @@ describe('the Inspector button\'s badge', () => {
   });
 });
 
-describe('a todo_write call and the stale reminder, from every path', () => {
+const REMINDER = todoStaleReminder([{ id: '1', text: 'Schema', status: 'in_progress' }], 10, false);
+
+describe.each([
+  // An older server's, of fixed text and with no count.
+  ['fixed', TODO_STALE_REMINDER, {}],
+  ['counted', REMINDER, { todo_reminder: REMINDER.length }],
+])('a todo_write call and the stale reminder (%s), from every path', (_name, reminder, counted) => {
   const args = { todos: [{ id: '1', text: 'Schema', status: 'in_progress' }] };
-  const output = `Fetched page${TODO_STALE_REMINDER}`;
+  const output = `Fetched page${reminder}`;
 
   it('live: the call carries its list, and the reminder is not in the card', () => {
     let msgs = applyEventToMsgs([], { kind: 'message.start', message_id: 'a1', author_type: 'assistant', parent_id: null });
     msgs = applyEventToMsgs(msgs, { kind: 'tool.call', message_id: 'a1', call_id: 'c1', tool: 'todo_write', args });
     msgs = applyEventToMsgs(msgs, { kind: 'tool.call', message_id: 'a1', call_id: 'c2', tool: 'web_fetch', args: { url: 'x' } });
-    msgs = applyEventToMsgs(msgs, { kind: 'tool.result', message_id: 'a1', call_id: 'c2', tool: 'web_fetch', output, ok: false });
+    msgs = applyEventToMsgs(msgs, { kind: 'tool.result', message_id: 'a1', call_id: 'c2', tool: 'web_fetch', output, ok: false, ...counted });
     expect(todosInMessages(msgs)).toEqual([{ id: '1', text: 'Schema', status: 'in_progress' }]);
     expect(msgs[0].tools?.[1].result).toBe('Fetched page');
   });
@@ -107,7 +113,7 @@ describe('a todo_write call and the stale reminder, from every path', () => {
           thinking: '',
           tool_calls: [
             { call_id: 'c1', tool: 'todo_write', args, output: 'Todo list updated', ok: true },
-            { call_id: 'c2', tool: 'web_fetch', args: { url: 'x' }, output, ok: false },
+            { call_id: 'c2', tool: 'web_fetch', args: { url: 'x' }, output, ok: false, ...counted },
           ],
           status: 'complete',
         },
@@ -132,7 +138,7 @@ describe('a todo_write call and the stale reminder, from every path', () => {
         id: 't1', conversationId: 'c', parentId: 'a1', authorType: 'tool', model: null, lamport: 2,
         content: [
           { kind: 'tool_result', call_id: 'c1', output: 'Todo list updated', ok: true },
-          { kind: 'tool_result', call_id: 'c2', output, ok: false },
+          { kind: 'tool_result', call_id: 'c2', output, ok: false, ...counted },
         ],
         status: 'complete', createdAt: '2026-10-10T00:00:01Z',
       },
@@ -140,5 +146,35 @@ describe('a todo_write call and the stale reminder, from every path', () => {
     const msgs = reconstructMessages(rows);
     expect(todosInMessages(msgs)?.[0].text).toBe('Schema');
     expect(msgs[0].tools?.[1].result).toBe('Fetched page');
+  });
+});
+
+describe('text that only looks like the reminder', () => {
+  it('stays in the card: a page cannot hide what it says from the person', () => {
+    const output = `Page text${REMINDER}`;
+    let msgs = applyEventToMsgs([], { kind: 'message.start', message_id: 'a1', author_type: 'assistant', parent_id: null });
+    msgs = applyEventToMsgs(msgs, { kind: 'tool.call', message_id: 'a1', call_id: 'c', tool: 'web_fetch', args: { url: 'x' } });
+    msgs = applyEventToMsgs(msgs, { kind: 'tool.result', message_id: 'a1', call_id: 'c', tool: 'web_fetch', output, ok: true });
+    expect(msgs[0].tools?.[0].result).toBe(output);
+  });
+});
+
+describe('todoStaleReminder', () => {
+  const item = (n: number, text = `Item ${String(n)}`) => ({ id: String(n), text, status: 'pending' as const });
+
+  it('shows the list as the person sees it, and asks which items are done', () => {
+    const said = todoStaleReminder([{ id: '1', text: 'Schema\n  and seed', status: 'in_progress' }, item(2)], 20, false);
+    expect(said).toContain('for 20 steps');
+    expect(said).toContain('\n1. [in_progress] Schema and seed\n2. [pending] Item 2\n');
+    expect(said).toContain('call todo_write now');
+    expect(said).not.toContain('must');
+    expect(todoStaleReminder([item(1)], 30, true)).toContain('Your next call must be todo_write');
+  });
+
+  it('is kept short for a long list or a long item', () => {
+    const said = todoStaleReminder([item(1, 'x'.repeat(500)), ...Array.from({ length: 34 }, (_, i) => item(i + 2))], 10, false);
+    expect(said).toContain(`1. [pending] ${'x'.repeat(120)}…\n`);
+    expect(said).toContain('30. [pending] Item 30\n… and 5 more\n');
+    expect(said).not.toContain('Item 31');
   });
 });

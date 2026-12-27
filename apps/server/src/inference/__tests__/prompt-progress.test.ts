@@ -119,6 +119,26 @@ describe("progress through a live stream", () => {
     __resetModelCachesForTest();
   });
 
+  it.each([
+    [{ name: "ls" }, { type: "function", function: { name: "ls" } }],
+    ["none", "none"],
+  ] as const)("sends tool_choice %j without letting llama.cpp write it into the prompt", async (toolChoice, sent) => {
+    const tools = [{ type: "function" as const, function: { name: "ls", description: "List", parameters: { type: "object" } } }];
+    const ask = async (model: string, options: { toolChoice?: typeof toolChoice; reportProgress: boolean }) => {
+      for await (const _ of streamCompletion(model, [{ role: "user", content: "hello" }], { tools, ...options })) { /* read to the end */ }
+    };
+    const row = await provider(llama.apiBase);
+    await ask(`${row.slug}::mock-remote-model`, { toolChoice, reportProgress: true });
+    expect(llama.completions[0].body).toMatchObject({ tool_choice: sent, prompt_hints: false });
+    // An ordinary request is as it was, and so is one to a backend not known
+    // to be local, which might refuse a field it has never heard of.
+    await ask(`${row.slug}::mock-remote-model`, { reportProgress: true });
+    await ask(`${row.slug}::mock-remote-model`, { toolChoice, reportProgress: false });
+    expect(llama.completions[1].body).toMatchObject({ tool_choice: "auto" });
+    expect(llama.completions[2].body).toMatchObject({ tool_choice: sent });
+    for (const i of [1, 2]) expect(llama.completions[i].body).not.toHaveProperty("prompt_hints");
+  });
+
   it("asks, and yields the valid reports before any output", async () => {
     const row = await provider(llama.apiBase);
     const events = await run(`${row.slug}::mock-remote-model`, true);

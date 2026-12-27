@@ -208,7 +208,7 @@ export interface CompleteParams {
   model: string;
   messages: unknown[];
   tools?: unknown[];
-  toolChoice?: "auto" | "none" | "required";
+  toolChoice?: "auto" | "none" | "required" | { name: string };
   reportProgress?: boolean;
   maxTokens?: number;
   jsonSchema?: { name: string; schema: Record<string, unknown> };
