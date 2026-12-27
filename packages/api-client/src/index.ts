@@ -2904,6 +2904,10 @@ export interface UserPrefs {
    * treat absence as "this server has no such setting", not as a value.
    */
   progressReview?: boolean;
+  /** Whether Loxaic appends its attribution line to GitHub content it writes
+   * (pull request descriptions and comments). Default true. Optional for the
+   * same reason as progressReview: an older server omits it. */
+  githubAttribution?: boolean;
   /**
    * Model references this user most recently sent with, newest first.
    * **Read-only** — the server records it when a model is actually used, and

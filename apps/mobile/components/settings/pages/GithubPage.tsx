@@ -12,6 +12,8 @@ import { Badge, BadgeText } from '@/components/ui/badge';
 import { Pressable } from '@/components/ui/pressable';
 import { SettingsPageHeader } from '@/components/settings/SettingsPageHeader';
 import { useGithubConnection } from '@/hooks/useGithubConnection';
+import { usePrefs } from '@/hooks/usePrefs';
+import { Switch } from '@/components/ui/switch';
 import { useSession } from '@/lib/session';
 import { useServerReachable } from '@/lib/connection';
 
@@ -35,6 +37,7 @@ function openLink(href: string) {
 export function GithubPage() {
   const { token: sessionToken } = useSession();
   const { connection, loading, unknown, error, connect, disconnect } = useGithubConnection(sessionToken);
+  const { prefs, save: savePrefs } = usePrefs();
   const reachable = useServerReachable();
   const [draft, setDraft] = useState('');
   const [showToken, setShowToken] = useState(false);
@@ -134,6 +137,29 @@ export function GithubPage() {
                 fine-grained token limited to the repositories you want agents in is the safer
                 choice.
               </Text>
+              {/* Hidden when the server predates the setting: absence means
+                  "no such setting", not a value the screen must guess. */}
+              {prefs?.githubAttribution !== undefined && (
+                <VStack testID="github.attribution" space="xs">
+                  <HStack space="sm" className="items-center">
+                    <Switch
+                      testID="github.attribution.toggle"
+                      value={prefs.githubAttribution}
+                      onValueChange={(value) => { savePrefs({ githubAttribution: value }); }}
+                      isDisabled={busy || !reachable}
+                    />
+                    <Text size="sm" className="flex-1 text-foreground">
+                      Sign GitHub content Loxaic writes
+                    </Text>
+                  </HStack>
+                  <Text size="xs" className="text-muted-foreground">
+                    Loxaic adds its generated-by line, naming the model that wrote it, to pull
+                    request descriptions and comments it writes — pull request and issue
+                    comments, and body edits — in any repository, whatever the repository
+                    says. A run on your own machine uses your own gh and is not signed.
+                  </Text>
+                </VStack>
+              )}
               <Button
                 testID="github.disconnect"
                 variant="outline"

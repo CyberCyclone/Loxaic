@@ -26,6 +26,12 @@ The HTTP proxy through which a GitHub workspace's sandbox reaches GitHub: it hol
 - Parse GraphQL with the linear tokenizer (`graphql.ts`, 64 KB cap) that resolves aliases; refuse a mutation with literal input, a top-level fragment or a missing variable; check every operation in the document, not only `operationName`'s.
 - Everything else (merge, close, delete, other branches or repos, settings) is a 403 with a sentence.
 
+## Attribution (`attribution.ts`, pure)
+
+- Loxaic appends the generated-by line to pull request descriptions and comments itself, after the write rules allowed the request — never by instruction to the model, so it appears in any repository. Only a `body` string is rewritten (`body.body` on REST, `variables.input.body` for `createPullRequest`/`updatePullRequest`/`addComment`), never the fields the rules judged.
+- Never sign twice (an existing attribution line, any model's, ends the check), and never sign a body over the cap: the line must not be the reason a write fails. A refused request is never rewritten.
+- The model named is resolved server-side (`getRunByConversation`, else the newest assistant row's `model`), and the line is appended only when the conversation owner's `githubAttribution` pref allows it — read per signed write, failing closed. A local workspace is not proxied, so it is not signed.
+
 ## Sandbox environment (`env.ts`)
 
 - Give the egress env per command (`withEgress`, applied in `getConversationSandbox` and `attachRunningSandbox`), never baked into the container — a paused container resumes with its old env and the port changes per server start.

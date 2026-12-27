@@ -63,6 +63,7 @@ function toApi(row: {
   approvalTimeoutMs?: number | null;
   adaptiveTimeout?: boolean;
   progressReview?: boolean;
+  githubAttribution?: boolean;
   progressCheckMs?: number | null;
   progressCheckSteps?: number | null;
   progressReviewPrompt?: string | null;
@@ -103,6 +104,7 @@ function toApi(row: {
     // one value while runs use another. A stored prompt the engine would not
     // use reads as null (the built-in one) for the same reason.
     progressReview: row.progressReview ?? true,
+    githubAttribution: row.githubAttribution ?? true,
     progressCheckMs: clampProgressCheckMs(row.progressCheckMs),
     progressCheckSteps: clampProgressCheckSteps(row.progressCheckSteps),
     progressReviewPrompt: usableReviewPrompt(row.progressReviewPrompt),
@@ -186,6 +188,7 @@ export function prefsRoutes(app: FastifyInstance) {
       approvalTimeoutMs?: unknown;
       adaptiveTimeout?: unknown;
       progressReview?: unknown;
+      githubAttribution?: unknown;
       progressCheckMs?: unknown;
       progressCheckSteps?: unknown;
       progressReviewPrompt?: unknown;
@@ -236,6 +239,7 @@ export function prefsRoutes(app: FastifyInstance) {
       approvalTimeoutMs?: number | null;
       adaptiveTimeout?: boolean;
       progressReview?: boolean;
+      githubAttribution?: boolean;
       progressCheckMs?: number | null;
       progressCheckSteps?: number | null;
       progressReviewPrompt?: string | null;
@@ -342,6 +346,13 @@ export function prefsRoutes(app: FastifyInstance) {
         return { error: "progressReview must be a boolean" };
       }
       patch.progressReview = body.progressReview;
+    }
+    if (body.githubAttribution !== undefined) {
+      if (typeof body.githubAttribution !== "boolean") {
+        reply.code(400);
+        return { error: "githubAttribution must be a boolean" };
+      }
+      patch.githubAttribution = body.githubAttribution;
     }
     if (body.progressCheckMs !== undefined) {
       const n = body.progressCheckMs;

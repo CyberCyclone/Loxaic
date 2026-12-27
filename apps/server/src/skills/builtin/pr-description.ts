@@ -46,4 +46,14 @@ Opening or editing a pull request is visible to others. If you were asked to,
 use \`gh pr create --base <base> --title … --body-file <file>\` (or
 \`gh pr edit\`) and report the URL. Otherwise, show the description for the
 person to use.
+
+## 4. Signatures are Loxaic's, not yours
+
+Never add an attribution footer to the description or a comment yourself:
+Loxaic appends its generated-by line, naming the model that wrote it, to
+pull request descriptions and comments as they leave. A line you add is a
+second one, and one that names a model you guessed. The same holds for
+\`gh pr comment\` and \`gh issue comment\`: write the content, not the sign-off.
+Commit messages carry no footer either — Loxaic signs pull requests and
+comments, not commits.
 `;

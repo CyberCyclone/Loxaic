@@ -30,6 +30,7 @@ interface PrefsBody {
   approvalTimeoutMs: number | null;
   adaptiveTimeout: boolean;
   progressReview: boolean;
+  githubAttribution: boolean;
   progressCheckMs: number | null;
   progressCheckSteps: number | null;
   progressReviewPrompt: string | null;
@@ -89,6 +90,7 @@ describe("GET /v1/prefs", () => {
       approvalTimeoutMs: null,
       adaptiveTimeout: true,
       progressReview: true,
+      githubAttribution: true,
       progressCheckMs: null,
       progressCheckSteps: null,
       progressReviewPrompt: null,
@@ -182,6 +184,16 @@ describe("PATCH /v1/prefs", () => {
       approvalTimeoutMs: 2 * 60_000,
       adaptiveTimeout: false,
     });
+  });
+
+  it("turns GitHub attribution off, reads it back, and rejects a non-boolean", async () => {
+    expect((await patch({ githubAttribution: false })).statusCode).toBe(200);
+    expect(await get()).toMatchObject({ githubAttribution: false });
+    expect((await patch({ githubAttribution: "no" })).statusCode).toBe(400);
+    // The failed patch changed nothing: it is still off.
+    expect(await get()).toMatchObject({ githubAttribution: false });
+    expect((await patch({ githubAttribution: true })).statusCode).toBe(200);
+    expect(await get()).toMatchObject({ githubAttribution: true });
   });
 
   it("turns sharing the time zone off, which also forgets the zone kept for routines", async () => {

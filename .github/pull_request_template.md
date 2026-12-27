@@ -1,7 +1,9 @@
 <!--
 Pull requests target `dev`, and every commit needs a DCO sign-off (`git commit -s`) —
 see CONTRIBUTING.md. Keep this short. The E2E and Screenshots sections are the ones reviewers rely on —
-see "Testing" in AGENTS.md and apps/e2e/AGENTS.md.
+see "Testing" in AGENTS.md and apps/e2e/AGENTS.md. A pull request opened through Loxaic is
+signed for you (apps/server/src/egress/attribution.ts appends the generated-by line
+naming the model); do not add one yourself.
 -->
 
 ## Summary

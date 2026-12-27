@@ -899,6 +899,13 @@ export const userPrefs = pgTable("user_prefs", {
   /** Whether runs get a progress review at all (streams/runs/progress-review.ts):
    * a second model call every so often that decides whether a run is stuck. */
   progressReview: boolean("progress_review").notNull().default(true),
+  /** Whether Loxaic appends its attribution line to GitHub content it writes
+   * - pull request descriptions and comments (egress/attribution.ts). On by
+   * default, and NOT NULL for the reason approvalTimeoutMs is nullable but
+   * with the opposite answer: no operator env stands in for it, so null would
+   * have nothing to mean. The egress proxy reads it per signed write and
+   * fails closed. */
+  githubAttribution: boolean("github_attribution").notNull().default(true),
   /** Working time between reviews, in ms. Null means the server's default, for
    * the reason `approvalTimeoutMs` is nullable: `PROGRESS_CHECK_MS`. */
   progressCheckMs: integer("progress_check_ms"),

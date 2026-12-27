@@ -42,4 +42,12 @@ argument-hint: "[anything the message should mention]"
 - Do not amend or rewrite commits that have already been pushed, and do not
   push, unless you were asked to.
 - Show the resulting \`git log -1 --stat\`.
+
+## 5. Signatures belong to pull requests, not commits
+
+Never add an attribution footer to a commit message: Loxaic signs pull
+request descriptions and comments, not commits. \`Signed-off-by\` is a
+person's certification under the DCO, and a generated-by line is not one —
+\`git commit -s\` still applies exactly as it did, and the footer never goes
+in place of it.
 `;

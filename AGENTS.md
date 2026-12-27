@@ -62,6 +62,7 @@ Every pull request carries unit tests and end-to-end tests for what it changes, 
 - Keep changes minimal and in the surrounding style; add a dependency only with a reason.
 - Never push a `v*` tag: releases are cut by the owner (only admins can create them).
 - Sign off every commit (`git commit -s`); the DCO check enforces it, agents included.
+- Never add an attribution footer to a description, comment or commit yourself: a pull request description or comment opened through Loxaic is signed by `apps/server/src/egress/attribution.ts`, which appends the generated-by line naming the model that wrote it. A line you add is a second one.
 - Keep the description short: what changed, what was verified, what was not.
 - End it with "What you need to do": a numbered list of actions only the owner can take, in order. Each item gives the exact command or click, what success looks like, and why it is needed; say what fails silently if it is skipped. No item may be "review this" or "consider whether"; a decision needs named options and a recommendation. If there is nothing: "Nothing. Merge when CI is green."
 - Answer each review finding on its own thread, declined ones included with the reason, and leave resolving to whoever opened it. A top-level comment is only a summary.

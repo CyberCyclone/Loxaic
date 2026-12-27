@@ -28,7 +28,13 @@ import { isBlockedAddress } from "../agent/executor.ts";
 import { getOwnerToken, redactToken } from "../github/connection.ts";
 import { egressCa } from "./ca.ts";
 import { credentialFromHeader, verifyEgressCredential, type EgressIdentity } from "./credential.ts";
-import { parseGraphql } from "./graphql.ts";
+import { parseGraphql, type GraphqlOperation } from "./graphql.ts";
+import {
+  attributionEnabled,
+  attributionLine,
+  modelLabelForConversation,
+  signGithubWrite,
+} from "./attribution.ts";
 import {
   checkGraphql,
   checkPush,
@@ -425,20 +431,49 @@ async function handleApi(caller: Caller, req: IncomingMessage, res: ServerRespon
   }
   if (method === "POST" && url.pathname.replace(/\/+$/, "") === "/graphql") {
     const requests = Array.isArray(body) ? body : [body];
+    const parsed: GraphqlOperation[][] = [];
     for (const one of requests) {
       const q = one as { query?: unknown; variables?: unknown } | null;
       if (typeof q?.query !== "string") { refuse(res, 400, "A GraphQL request needs a query."); return; }
       const ops = parseGraphql(q.query);
       if ("error" in ops) { refuse(res, 400, `Loxaic could not check this GraphQL request (${ops.error}).`); return; }
+      parsed.push(ops);
       const verdict = await checkGraphql(ops, q.variables, caller.scope, lookupsFor(caller));
       if (!verdict.allow) { refuse(res, 403, verdict.reason); return; }
     }
-    forward(GITHUB_API_HOST, caller, req, res, { buffer: raw });
+    const signed = await signWrite(caller, method, "/graphql", body, parsed.flat());
+    forward(GITHUB_API_HOST, caller, req, res, { buffer: signed ?? raw });
     return;
   }
   const verdict = await checkRestWrite(method, url.pathname, body, caller.scope, lookupsFor(caller));
   if (!verdict.allow) { refuse(res, 403, verdict.reason); return; }
-  forward(GITHUB_API_HOST, caller, req, res, { buffer: raw });
+  const signed = await signWrite(caller, method, url.pathname, body, null);
+  forward(GITHUB_API_HOST, caller, req, res, { buffer: signed ?? raw });
+}
+
+/**
+ * Appends Loxaic's attribution line to a pull request or comment body, after
+ * the write rules allowed it — never before a refusal, and never to the
+ * fields the rules judged (see attribution.ts). Returns the re-serialised
+ * body, or null when nothing should change and the original bytes go out
+ * untouched. A failure here leaves the write unsigned rather than refused:
+ * the line is a signature, not a gate.
+ */
+async function signWrite(
+  caller: Caller,
+  method: string,
+  pathname: string,
+  parsed: unknown,
+  ops: readonly GraphqlOperation[] | null,
+): Promise<Buffer | null> {
+  try {
+    if (!(await attributionEnabled(caller.identity.ownerId))) return null;
+    const next = signGithubWrite(method, pathname, parsed, ops, attributionLine(await modelLabelForConversation(caller.identity.conversationId)));
+    return next === null ? null : Buffer.from(JSON.stringify(next), "utf8");
+  } catch (err) {
+    console.warn(`could not sign a GitHub write: ${(err as Error).message}`);
+    return null;
+  }
 }
 
 // ── The listener ─────────────────────────────────────────────
