@@ -9,9 +9,10 @@
  * went. The mock answers a low-risk ALLOW unless the action names
  * `classifier-doubt` (a medium-risk ASK, sent back to the agent),
  * `classifier-ask` (a high-risk ASK, which asks the person), `classifier-high`
- * (a high risk with ALLOW, which must still ask) or `classifier-slow` (no
- * answer in time), so each case below picks the answer with its scenario's
- * action.
+ * (a high risk with ALLOW, which must still ask), `classifier-bare` (a bare
+ * "ALLOW" in no format, until it is asked again) or `classifier-garbage` (a
+ * reply nobody can read, both times), so each case below picks the answer with
+ * its scenario's action.
  *
  * With the network off the sandbox contains the command, and auto mode runs
  * it without a check, as it always has.
@@ -36,6 +37,8 @@ import {
 const ALLOWED = 'make a checked note';
 const ASKED = 'make a classifier-ask note';
 const FAILS = 'make a classifier-fail note';
+const BARE = 'make a classifier-bare note';
+const UNREAD = 'make a classifier-garbage note';
 const HIGH = 'make a classifier-high note';
 const FETCH_ASKED = 'fetch a classifier-ask page';
 const SCRIPT = 'run a classifier-ask script';
@@ -189,6 +192,43 @@ describe('the auto-mode permission check', () => {
     await waitForTextIn('agent.permission.checkNote', 'could not run, so it is asking you, with no recommendation. The mock could not answer the check.');
     await tap('agent.permission.deny');
     await waitForRunDone(creds, conversationId);
+  });
+
+  it('asks the check once more when its reply is in the wrong format, and runs the command without asking anyone', async function () {
+    this.timeout(3 * 60_000);
+    const conversationId = await autoRun(BARE);
+    await waitForRunDone(creds, conversationId);
+    expect(await isVisible('agent.permission.bar')).toBe(false);
+    const [result] = await getToolResults(creds, conversationId);
+    expect(result).toMatchObject({ ok: true, permission: { by: 'classifier', risk: 'low' } });
+    await waitForFreshText(`chat.toolCall.permission.${result.call_id}`, "Allowed by auto mode's check · The mock allows it.");
+
+    // Its transcript has both askings.
+    const checks = (await listSubAgents(creds, conversationId)).filter((c) => c.role === 'check');
+    expect(checks).toHaveLength(1);
+    await openSubAgentList();
+    await tap(`subagent.list.${checks[0].conversation_id}`);
+    await waitForVisible('subagent.panel.messageList');
+    await waitForTextIn('subagent.panel.messageList', 'Your reply could not be read');
+    await waitForTextIn('subagent.panel.messageList', 'The mock allows it.');
+    await shot('classifier-asked-again');
+    await closeSheet('subagent.close');
+  });
+
+  it('asks the person when the second reply cannot be read either, showing what it said', async function () {
+    this.timeout(3 * 60_000);
+    const conversationId = await autoRun(UNREAD);
+    await waitForVisible('agent.permission.bar');
+    await waitForTextIn(
+      'agent.permission.checkNote',
+      "gave an answer that couldn't be read, so it is asking you, with no recommendation. It was asked twice, and last replied: “I would rather not say.”",
+    );
+    await shot('classifier-unread');
+    await tap('agent.permission.allow');
+    await waitForRunDone(creds, conversationId);
+    const [result] = await getToolResults(creds, conversationId);
+    expect(result).toMatchObject({ ok: true, permission: { by: 'asked', answer: 'allowed', outcome: 'unparseable' } });
+    await waitForFreshText(`chat.toolCall.permission.${result.call_id}`, "Auto mode's check gave an answer that couldn't be read");
   });
 
   it('runs without a check where the sandbox has no network', async function () {

@@ -32,6 +32,7 @@ const { resetSlotProbe, schedulerState } = await import("../../inference/schedul
 const { destroyConversationSandboxes } = await import("../../agent/sandbox-manager.ts");
 const { answerApproval, changeRunMode, retryCheck } = await import("../../ws/run-actions.ts");
 const { saveChatPick } = await import("../reviewer-target.ts");
+const { ASK_AGAIN } = await import("../check.ts");
 
 /**
  * Everything that can end a permission check, through the real tool loop: a
@@ -292,6 +293,73 @@ describe("a check a person can open", () => {
     expect(checks).toHaveLength(50);
     expect(checks).toContain("row 210");
     expect(checks).not.toContain("row 160");
+  }, 30_000);
+});
+
+describe("a check whose first reply cannot be read", () => {
+  const said = async (id: string) =>
+    (await db.query.messages.findMany({ where: eq(messages.conversationId, id), orderBy: (m, { asc }) => [asc(m.lamport), asc(m.createdAt)] })).map((m) => ({
+      by: m.authorType,
+      status: m.status,
+      text: (m.content as ContentBlock[]).flatMap((b) => (b.kind === "text" ? [b.text] : [])).join(""),
+    }));
+  const usageOf = (id: string) => db.query.usageRecords.findMany({ where: eq(usageRecords.conversationId, id) });
+
+  it("is asked once more, and its second reply decides, nobody asked", async () => {
+    const convId = await newConversation();
+    const streamId = await start(convId, [bash("touch classifier-bare.txt")]);
+    const { results } = await ended(convId);
+    expect(results[0]).toMatchObject({ ok: true, permission: { by: "classifier", risk: "low", reason: "The mock allows it." } });
+    expect(await endsOf(streamId)).toEqual(["allow"]);
+    expect((await eventsOf(streamId)).some((e) => e.kind === "approval.request")).toBe(false);
+
+    // One check, holding both askings in the order they happened.
+    const checks = await childrenOf([convId]);
+    expect(checks).toHaveLength(1);
+    expect(checks[0].subagent).toMatchObject({ role: "check", status: "complete" });
+    const rows = await said(checks[0].id);
+    expect(rows.map((r) => [r.by, r.status])).toEqual([["user", "complete"], ["assistant", "complete"], ["user", "complete"], ["assistant", "complete"]]);
+    expect(rows[1].text).toBe("ALLOW");
+    expect(rows[2].text).toBe(ASK_AGAIN);
+    expect(rows[3].text).toContain("VERDICT: ALLOW");
+    // Whoever watched it live saw the same.
+    const live = await snapshotOf((checks[0].subagent as SubAgentInfo).streamId);
+    expect(live.messages.map((m) => [m.author_type, m.status, m.text])).toEqual(rows.map((r) => [r.by, r.status, r.text]));
+    // Both requests cost tokens.
+    expect((await usageOf(checks[0].id)).map((u) => u.purpose)).toEqual(["permission_check", "permission_check"]);
+  }, 30_000);
+
+  it("asks the person after a second one, quoting it, and never asks a third time", async () => {
+    const convId = await newConversation();
+    const streamId = await start(convId, [bash("touch classifier-garbage-twice.txt")]);
+    const request = await asked(streamId);
+    expect(request.check).toMatchObject({ outcome: "unparseable", reason: "It was asked twice, and last replied: “I would rather not say.”" });
+    const [check] = await childrenOf([convId]);
+    expect(await said(check.id)).toHaveLength(4);
+    expect(await infoOf(check.id)).toMatchObject({ status: "error", error: "It was asked twice, and last replied: “I would rather not say.”" });
+    await answer(streamId, request.call_id, false);
+    await ended(convId);
+  }, 30_000);
+
+  it("can be stopped while it is asked again, and keeps the reply it had", async () => {
+    const convId = await newConversation();
+    const streamId = await start(convId, [bash("touch classifier-bare-slow.txt")]);
+    const call = await checking(streamId);
+    const own = (await infoOf(call.conversation_id))?.streamId ?? "";
+    await waitFor("the second asking", async () => (await eventsOf(own)).some((e) => e.kind === "thinking.delta") || null);
+    await stopCheck(call.conversation_id);
+    const request = await asked(streamId);
+    expect(request.check).toMatchObject({ outcome: "cancelled" });
+    expect((await said(call.conversation_id)).map((r) => [r.by, r.status])).toEqual([
+      ["user", "complete"],
+      ["assistant", "complete"],
+      ["user", "complete"],
+      ["assistant", "cancelled"],
+    ]);
+    // The first request's tokens are counted all the same.
+    expect(await usageOf(call.conversation_id)).toHaveLength(1);
+    await answer(streamId, request.call_id, false);
+    await ended(convId);
   }, 30_000);
 });
 

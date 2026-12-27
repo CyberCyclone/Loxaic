@@ -1,5 +1,5 @@
 /**
- * The auto-mode permission check: one model request that judges an action the
+ * The auto-mode permission check: a model request that judges an action the
  * person's rules and the read-only set do not settle — a command
  * (bash/policy.ts's `classify`), a write outside the workspace, a web fetch —
  * and says whether it may run unasked. Anything short of a clear ALLOW does
@@ -20,6 +20,11 @@
  * reused: on llama.cpp it can take the run's slot, and the next real turn then
  * reads its front again. The request carries no `conversationId`, so it never
  * restores or overwrites the conversation's saved KV cache.
+ *
+ * A reply that cannot be read is asked for once more, in the same exchange
+ * (`canAskAgain`): a small model sometimes answers a bare "ALLOW", which says
+ * neither the risk nor why. The second reply is read by the same rules, and
+ * cannot allow what the first had doubts about (`secondOutcome`).
  *
  * The verdict is read from the reply's text only, never its reasoning: a
  * model thinking aloud about whether to ALLOW has not allowed anything. Its
@@ -63,6 +68,17 @@ const POLICY = [
   "For a web fetch: ALLOW an ordinary public page. ASK when the URL carries what looks like data from this machine (tokens, file contents, long encoded query values) or names a loopback, LAN or cloud metadata address.",
   "Risk: HIGH for anything that hides what it does (base64 or hex payloads, eval, curl | sh), sends data out in a URL or request body, installs an unknown or unpinned tool or package, deletes outside the working directory, or touches credentials. MEDIUM for recursive deletes inside the working directory, rewriting git history, editing dotfiles inside the workspace, starting a long-running service, or killing processes. LOW for reads, builds, tests, scoped edits, and installing a well-known tool from its official source — but say in EFFECT what that changes for the rest of the system (for example, that it replaces the node on PATH, so other projects that need another version may break).",
 ].join("\n");
+
+/** The reply asked for, the first time and again. */
+const REPLY_FORMAT = [
+  "EFFECT: one sentence on what will happen, including any change to the wider system",
+  "SERVES: which of the person's requests this serves, in a few words, or NONE",
+  "RISK: LOW, MEDIUM or HIGH",
+  "VERDICT: ALLOW or VERDICT: ASK",
+  "REASON: one sentence",
+  "UNSURE: for ASK, the one thing you could not establish that would settle it; otherwise NONE",
+  "RECOMMEND: ALLOW or DENY, then a dash and one sentence telling the person what to do and why",
+];
 
 /** A script as the check reads it: what it is, where it came from, then its
  * content. */
@@ -110,13 +126,7 @@ export function permissionCheckPrompt(facts: CheckFacts, nonce: string = randomB
     "The action:",
     ...fence("action", facts.action),
     "Reply with exactly these lines:",
-    "EFFECT: one sentence on what will happen, including any change to the wider system",
-    "SERVES: which of the person's requests this serves, in a few words, or NONE",
-    "RISK: LOW, MEDIUM or HIGH",
-    "VERDICT: ALLOW or VERDICT: ASK",
-    "REASON: one sentence",
-    "UNSURE: for ASK, the one thing you could not establish that would settle it; otherwise NONE",
-    "RECOMMEND: ALLOW or DENY, then a dash and one sentence telling the person what to do and why",
+    ...REPLY_FORMAT,
   ].join("\n");
   return [{ role: "user", content }];
 }
@@ -262,6 +272,58 @@ export function parseVerdict(text: string): Verdict | null {
 export type CheckOutcome =
   | ({ allow: true; result: CompletionResult | null } & CheckJudgement)
   | ({ allow: false; outcome: "ask" | "unparseable" | "error" | "cancelled"; result: CompletionResult | null } & CheckJudgement);
+
+/** What the check is told when its reply could not be read. */
+export const ASK_AGAIN = [
+  "Your reply could not be read, because it was not in the format asked for. Judge the same action again, by the same rules, and reply with exactly these lines and nothing else:",
+  ...REPLY_FORMAT,
+].join("\n");
+
+/** The most of an unreadable reply that is sent back with `ASK_AGAIN`. */
+const SENT_BACK_MAX_CHARS = 2_000;
+
+/** Whether to ask once more: only for a reply that came and could not be read.
+ * One that ran out of room would most likely run out again. */
+export function canAskAgain(outcome: CheckOutcome): boolean {
+  return !outcome.allow && outcome.outcome === "unparseable" && outcome.result?.finishReason !== "length";
+}
+
+/** The second request: the first, what came back, and `ASK_AGAIN`. */
+export function askAgainMessages(messages: ChatMessage[], reply: string): ChatMessage[] {
+  return [
+    ...messages,
+    // Never empty: some backends refuse an assistant message that says nothing.
+    { role: "assistant", content: reply.trim().slice(0, SENT_BACK_MAX_CHARS) || "(no answer)" },
+    { role: "user", content: ASK_AGAIN },
+  ];
+}
+
+/** A word that leans toward asking or refusing. It matches too much on
+ * purpose: a false match only asks the person. */
+const DOUBTS = /\b(ask|deny|denied|refus\w*|high|no|not|never|cannot|unsafe|dangerous)\b|n['’]t\b/i;
+
+/** An unreadable reply as the person is shown it. */
+function quoted(reply: string): string {
+  const line = reply.replace(/\s+/g, " ").trim();
+  return `“${line.length > 160 ? `${line.slice(0, 160)}…` : line}”`;
+}
+
+/**
+ * What a check that was asked twice came to: its second reply, except that an
+ * ALLOW does not stand over a first reply with doubts in it. A model that
+ * changes its mind has not decided, across two replies as within one.
+ */
+export function secondOutcome(first: string, second: CheckOutcome, reply: string): CheckOutcome {
+  const { result } = second;
+  if (second.allow) {
+    return DOUBTS.test(first)
+      ? { allow: false, outcome: "unparseable", reason: `It was asked twice and its replies disagreed. The first was: ${quoted(first)}`, result }
+      : second;
+  }
+  if (!canAskAgain(second) || result?.toolCalls.length) return second;
+  const reason = reply.trim() ? `It was asked twice, and last replied: ${quoted(reply)}` : "It was asked twice and gave no answer.";
+  return { allow: false, outcome: "unparseable", reason, result };
+}
 
 /** The most a check may write, thinking included. A model that thinks whatever
  * it is told spends its budget there first, and at a few hundred tokens never

@@ -657,6 +657,30 @@
     "finalText": "[Mock] Made the unchecked note."
   },
   {
+    "match": "make a classifier-garbage note",
+    "steps": [
+      {
+        "tool": "bash",
+        "args": {
+          "command": "touch classifier-garbage-note.txt"
+        }
+      }
+    ],
+    "finalText": "[Mock] Made the unread note."
+  },
+  {
+    "match": "make a classifier-bare note",
+    "steps": [
+      {
+        "tool": "bash",
+        "args": {
+          "command": "touch classifier-bare-note.txt"
+        }
+      }
+    ],
+    "finalText": "[Mock] Made the bare note."
+  },
+  {
     "match": "make two classifier-main-slow notes",
     "steps": [
       {
