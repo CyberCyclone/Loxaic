@@ -1,3 +1,4 @@
+import type { ChatPermissionMode } from '@loxaic/api-client';
 import { useCallback, useState } from 'react';
 import { FlatList } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -113,7 +114,7 @@ export default function RoutinesScreen() {
     setModalOpen(true);
   };
 
-  const handleSave = async (input: { name: string; cron: string; prompt: string; model: string }) => {
+  const handleSave = async (input: { name: string; cron: string; prompt: string; model: string; permissionMode: ChatPermissionMode }) => {
     if (editing) {
       await update(editing.id, input);
     } else {

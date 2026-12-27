@@ -550,13 +550,14 @@ describe('sub-agents', () => {
   it('shows a routine’s sub-agent, and its approval, on the routine’s chat', async function () {
     this.timeout(3 * 60_000);
 
-    // A routine's run is manual-mode chat, so its sub-agent asks before it
-    // writes — in the dialog chat uses, which is what "the same way as the
-    // parent's" means on this surface.
+    // A routine set to Manual, so its sub-agent asks before it writes — on
+    // the bar chat uses, which is what "the same way as the parent's" means
+    // on this surface.
     const routine = await createRoutine(creds, {
       name: `Delegating ${String(Date.now())}`,
       prompt: APPROVAL_SUBAGENT_PROMPT,
       model: MODEL_A,
+      permissionMode: 'manual',
     });
     const run = await runRoutine(creds, routine.id);
     const [child] = await waitForSubAgents(creds, run.conversationId, 1);

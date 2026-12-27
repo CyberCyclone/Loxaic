@@ -56,7 +56,7 @@ The stream log, run registry and conversation authorization shared by every run 
 ### Starters
 
 - A run reads its progress-review switch (`RunHandle.limits`) each time a review is due, never from a value captured earlier. Only chat and agent threads can turn it off (`loadRunLimits` checks the kind): a routine's run and every sub-agent are always reviewed. Turning it off reaches only the sender's live run; turning it on reaches any.
-- Chat and Agent share `runToolLoop`; `chatRun.ts`/`agentRun.ts` differ only in setup and system prompt. Chat always has manual-mode approval semantics. Chat, agent and retry all start through `startRunOnRow`.
+- Chat and Agent share `runToolLoop`; `chatRun.ts`/`agentRun.ts` differ only in setup and system prompt. A chat run (a routine's too) is Manual or Auto, never Planning: the send's `mode`, Manual when absent; a scheduled routine run takes `routines.permission_mode`. Put it on the run handle and record the owner's (`recordPermissionMode`), as agent runs do. Chat, agent and retry all start through `startRunOnRow`.
 - Call `assertModelUsable` in every starter beside `assertAttachmentsOwned`, before any row is written — it makes the provider allowlist a spending limit.
 - `recordModelUse` only on a send, keyed to the sender; never for compaction or the literal `"default"`. One SQL statement, awaited, skipped when unchanged.
 
