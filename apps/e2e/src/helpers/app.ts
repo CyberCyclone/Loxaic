@@ -679,17 +679,21 @@ export interface E2ESubAgent {
  * then has none of the sub-agents the case goes on to wait for, or (worse)
  * already holds the very result the case is about to assert on.
  */
-export async function sendInNewRun(creds: Pick<Credentials, 'email' | 'password'>, prompt: string): Promise<string> {
+export async function sendInNewRun(
+  creds: Pick<Credentials, 'email' | 'password'>,
+  prompt: string,
+  kind: 'agent' | 'chat' = 'agent',
+): Promise<string> {
   const before = new Set((await listConversations(creds)).map((c) => c.id));
   await sendMessage(prompt);
   let id = '';
   await browser.waitUntil(
     async () => {
-      const made = (await listConversations(creds)).find((c) => c.kind === 'agent' && !before.has(c.id));
+      const made = (await listConversations(creds)).find((c) => c.kind === kind && !before.has(c.id));
       id = made ? made.id : '';
       return id !== '';
     },
-    { timeout: 20_000, timeoutMsg: 'the agent run never appeared in the conversation list' },
+    { timeout: 20_000, timeoutMsg: `the new ${kind} never appeared in the conversation list` },
   );
   await closeThreadKeyboard();
   return id;

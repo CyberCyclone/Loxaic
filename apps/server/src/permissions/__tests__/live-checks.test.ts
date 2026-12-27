@@ -24,6 +24,7 @@ vi.mock("../../streams/runs/engine.ts", async (importOriginal) => {
 const { initStreamBroker, getStreamBroker } = await import("../../streams/index.ts");
 const { clearRunApproval, getRun, getRunByConversation, listChildRuns, registerRun, setRunApproval, setRunCheck, unregisterRun } = await import("../../streams/registry.ts");
 const { startAgentRun } = await import("../../streams/runs/agentRun.ts");
+const { startChatRun } = await import("../../streams/runs/chatRun.ts");
 const { listSubagents, reconcileOrphanedSubagents } = await import("../../streams/runs/subagentRun.ts");
 const { runCheck, watchCheck } = await import("../../streams/runs/checkRun.ts");
 const { __resetMockScenariosForTest } = await import("../../inference/mock-scenarios.ts");
@@ -525,6 +526,67 @@ describe("what else ends a check", () => {
       Reflect.deleteProperty(process.env, "INFERENCE_MAX_CONCURRENT_RUNS");
       resetSlotProbe();
     }
+  }, 40_000);
+});
+
+describe("in a chat, and in a routine's scheduled run", () => {
+  /** As the chat socket and the routine scheduler start one. */
+  async function startChat(steps: { tool: string; args: Record<string, unknown> }[], routine = false) {
+    const [conv] = await db.insert(conversations).values({ ownerId, title: "live checks", kind: "chat" }).returning();
+    convIds.push(conv.id);
+    const { streamId } = await startChatRun({
+      userId: ownerId,
+      content: `please ${scenario(steps)}`,
+      model: MODEL,
+      mode: "auto",
+      conversationId: conv.id,
+      ...(routine ? { localTime: "schedule" as const, recordUse: false } : {}),
+    });
+    return { convId: conv.id, streamId };
+  }
+
+  it.each([["chat", false], ["routine", true]] as const)("a %s's can be stopped, moved to another model, and is moved for its next command", async (_name, routine) => {
+    const { convId, streamId } = await startChat([bash("touch classifier-main-slow-1.txt"), bash("touch classifier-main-slow-2.txt")], routine);
+    const call = await checking(streamId);
+    expect(call).toMatchObject({ mode: "auto", granter_user_id: ownerId, model: MODEL });
+    await stopCheck(call.conversation_id);
+    expect(await asked(streamId)).toMatchObject({ check: { outcome: "cancelled" } });
+    await saveChatPick(convId, ownerId, { model: OTHER_MODEL, effort: null });
+    expect(await retry(streamId, call.call_id)).toBeNull();
+    expect((await ended(convId)).results.map((r) => [r.ok, r.permission?.model])).toEqual([[true, OTHER_MODEL], [true, OTHER_MODEL]]);
+  }, 40_000);
+
+  it.each([["chat", false], ["routine", true]] as const)("a %s's is made by the model its person picked", async (_name, routine) => {
+    await db.insert(userPrefs).values({ userId: ownerId, permissionCheckModel: OTHER_MODEL });
+    const { convId } = await startChat([bash("touch classifier-main-slow-picked.txt")], routine);
+    expect((await ended(convId)).results[0]).toMatchObject({ ok: true, permission: { by: "classifier", model: OTHER_MODEL } });
+  }, 30_000);
+
+  it("ends when a chat is switched to Manual, which asks with no word from the check", async () => {
+    const { convId, streamId } = await startChat([bash("touch classifier-slow-chat-manual.txt")]);
+    const call = await checking(streamId);
+    await changeRunMode(ownerId, convId, "manual");
+    const request = await asked(streamId);
+    expect(request).toMatchObject({ mode: "manual" });
+    expect(request).not.toHaveProperty("check");
+    expect(await endsOf(streamId)).toEqual(["cancelled"]);
+    await answer(streamId, call.call_id, false);
+    await ended(convId);
+  }, 30_000);
+
+  it("waits for good in a chat, and only as long as a routine's wait in a routine", async () => {
+    process.env.APPROVAL_TIMEOUT_MS = "1500";
+    const chat = await startChat([bash("touch classifier-slow-chat-waits.txt")]);
+    const call = await checking(chat.streamId);
+    await new Promise((r) => setTimeout(r, 2_500));
+    expect(await endsOf(chat.streamId)).toEqual([]);
+    await answer(chat.streamId, call.call_id, false);
+    await ended(chat.convId);
+
+    const routine = await startChat([bash("touch classifier-slow-routine-waits.txt")], true);
+    const { results, text } = await ended(routine.convId);
+    expect(results[0]).toMatchObject({ ok: false, permission: { answer: "unanswered", outcome: "timeout" } });
+    expect(text).toContain(FINAL);
   }, 40_000);
 });
 

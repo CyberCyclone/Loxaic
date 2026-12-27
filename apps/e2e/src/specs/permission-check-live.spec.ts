@@ -7,9 +7,7 @@
  * does. Every slow check here is the mock's `classifier-slow`, which never
  * answers, so a case passes only if what it does really ends the check.
  *
- * A routine's wait running out is held by the server's own tests
- * (permissions/__tests__/live-checks.test.ts): a routine runs in Manual and
- * makes no checks yet.
+ * Here on agent runs; permission-check-chat.spec.ts has chats and routines.
  */
 import { browser } from '@wdio/globals';
 import { provisionAdmin, provisionUser, uniqueCreds } from '../helpers/auth.ts';
