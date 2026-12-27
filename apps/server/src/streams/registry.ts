@@ -404,16 +404,20 @@ export function isConversationBusy(conversationId: string): boolean {
  * different run that happened to hold the same id — and, across two users,
  * silently swallow the legitimate one. Handing back all candidates lets the
  * caller pick the run they are actually allowed to answer for.
+ *
+ * Questions only, never a call still under its permission check: nobody was
+ * asked about that one, so an answer has to name its run to mean it.
  */
 export function findRunsByApprovalCallId(callId: string): RunHandle[] {
   const out: RunHandle[] = [];
   for (const handle of runsByStreamId.values()) {
-    if (canAnswerCall(handle, callId)) out.push(handle);
+    if (handle.approvals.has(callId)) out.push(handle);
   }
   return out;
 }
 
-/** Whether a person's Allow or Deny for `callId` would reach something here. */
+/** Whether an Allow or Deny for `callId` that names this run would reach
+ * something here: its question, or its check. */
 export function canAnswerCall(handle: RunHandle, callId: string): boolean {
   return handle.approvals.has(callId) || handle.checks?.get(callId)?.answer !== undefined;
 }

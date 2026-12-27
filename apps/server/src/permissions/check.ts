@@ -121,6 +121,21 @@ export function permissionCheckPrompt(facts: CheckFacts, nonce: string = randomB
   return [{ role: "user", content }];
 }
 
+/**
+ * The check's request, and the copy of it that is kept: the same but for the
+ * scripts' contents. The copy is stored as the check's own conversation, which
+ * everyone who can see the thread can read, for as long as it lasts, and a
+ * workspace's files are otherwise its owner's alone. It says what was left out.
+ */
+export function permissionCheckRequest(facts: CheckFacts): { messages: ChatMessage[]; kept: string } {
+  const nonce = randomBytes(8).toString("hex");
+  const scripts = facts.scripts?.map((s) =>
+    s.content === null ? s : { ...s, content: `[${String(s.content.length)} characters, shown to the check and left out of this copy]` },
+  );
+  const [copy] = permissionCheckPrompt({ ...facts, ...(scripts ? { scripts } : {}) }, nonce);
+  return { messages: permissionCheckPrompt(facts, nonce), kept: copy.content as string };
+}
+
 export interface CheckRecommendation {
   action: "allow" | "deny";
   text?: string;
@@ -276,8 +291,10 @@ export async function runPermissionCheck(input: {
   userId: string;
   messages: ChatMessage[];
   thinking: Record<string, unknown>;
-  /** Ends the check, as `cancelled`. Nothing else cuts it short: it has no
-   * time limit, and a backend that stops answering ends it as an error. */
+  /** Ends the check, as `cancelled`. Nothing else here cuts it short: it has
+   * no time limit of its own. `maxTokens` bounds what it can write, and a
+   * backend that goes silent ends it as an error, as it does any request
+   * (`INFERENCE_TIMEOUT_CEILING_MS`; a device asks through the same path). */
   signal: AbortSignal;
   /** See `checkMaxTokens`. */
   maxTokens: number;

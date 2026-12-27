@@ -191,6 +191,8 @@ export async function runCheck<T>(input: {
   /** The run's own model, whose slot it already holds. */
   runModel: string;
   prompt: ChatMessage[];
+  /** The prompt as it is stored and shown (`permissionCheckRequest`). */
+  kept: string;
   /** `CheckWatch.signal`: the run's stop, an answer, a retry. */
   signal: AbortSignal;
   slot: RunSlot;
@@ -210,7 +212,8 @@ export async function runCheck<T>(input: {
   const replyId = uuid();
   const startedAt = Date.now();
   const label = subagentLabel(subject.label);
-  const promptText = jsonbSafe(input.prompt.map((m) => (typeof m.content === "string" ? m.content : "")).join("\n\n"));
+  const promptText = jsonbSafe(input.kept);
+  const promptChars = input.prompt.reduce((n, m) => n + (typeof m.content === "string" ? m.content.length : 0), 0);
   const info: SubAgentInfo = {
     role: "check",
     description: label,
@@ -347,7 +350,7 @@ export async function runCheck<T>(input: {
       userId: subject.userId,
       messages: input.prompt,
       thinking: target.thinking,
-      maxTokens: checkMaxTokens(target.limits, promptText.length),
+      maxTokens: checkMaxTokens(target.limits, promptChars),
       signal: abort.signal,
       onText: (text) => {
         reply.text += text;

@@ -7,7 +7,7 @@ WebSocket handlers: chat/agent sockets, stream delivery (`delivery.ts`), send ou
 - Every command re-authorizes (`assertConversationAccess`); a revoke takes effect on the next command, not instantly.
 - Anything that outlives the command that created it re-authorizes per delivery: a watch, each run it announces, live `conversation.run` notices, `conversation.rewound`, and a `send.status` replay before it re-taps a run.
 - After an authz await, re-read the registry before sending — run state may have changed meanwhile.
-- Stop and approve authorize on the conversation (`mayActOnRun`, `actingRole` for sub-agents), never on the run's starter; `findRunsByApprovalCallId` only locates. Refusals are silent no-ops.
+- Stop and approve authorize on the conversation (`mayActOnRun`, `actingRole` for sub-agents), never on the run's starter; `findRunsByApprovalCallId` only locates, and only questions: an answer to a call still being checked must name its run. Refusals are silent no-ops.
 - The one reply: an answer naming a run (`stream_id`) that no longer holds the call gets `approval.stale`, and only when the answerer may act on that run's conversation (`answerApproval`); an unnamed or unauthorized answer stays silent.
 - The same answer decides a call still under its permission check (`RunHandle.checks`), and `check.retry` (`retryCheck`) follows the same rules and gets the same stale reply.
 - A mode switch (`changeRunMode`) is the exception: only the run's sender switches a live run (Auto is a standing grant, like "Allow always"), only the owner's pick or send is stored (`recordPermissionMode`), and only on a `kind: "agent"` thread, never a sub-agent's id.

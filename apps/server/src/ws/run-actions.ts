@@ -60,7 +60,9 @@ export interface StaleCall {
  *
  * Without a stream id, several runs can hold the call id (see the registry):
  * the first one this user is allowed to act on is answered, not the first one
- * found.
+ * found. Only one that is asking: a call still being checked takes an answer
+ * only by name, or an answer meant for one thread's `call_0` would allow
+ * another's that nobody was shown.
  *
  * Otherwise it changes nothing. For an answer naming a run (`streamId`) that
  * no longer holds the call — answered elsewhere, withdrawn, timed out, or the
@@ -79,8 +81,9 @@ export async function answerApproval(
   always = false,
 ): Promise<StaleCall | null> {
   if (typeof callId !== "string") return null;
+  const byName = typeof streamId === "string";
   let candidates: RunHandle[];
-  if (typeof streamId === "string") {
+  if (byName) {
     const named = getRun(streamId);
     candidates = named && canAnswerCall(named, callId) ? [named] : [];
   } else {
@@ -100,7 +103,7 @@ export async function answerApproval(
     }
     // Still being checked: this one call is decided, and nothing is granted
     // by it ("Allow always" needs the rules only an approval proposes).
-    const answer = run.checks?.get(callId)?.answer;
+    const answer = byName ? run.checks?.get(callId)?.answer : undefined;
     if (answer) {
       answer(approved, { userId });
       return null;

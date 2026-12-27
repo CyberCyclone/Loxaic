@@ -22,7 +22,7 @@ vi.mock("../../streams/runs/engine.ts", async (importOriginal) => {
 });
 
 const { initStreamBroker, getStreamBroker } = await import("../../streams/index.ts");
-const { getRun, getRunByConversation, listChildRuns, registerRun, unregisterRun } = await import("../../streams/registry.ts");
+const { clearRunApproval, getRun, getRunByConversation, listChildRuns, registerRun, setRunApproval, setRunCheck, unregisterRun } = await import("../../streams/registry.ts");
 const { startAgentRun } = await import("../../streams/runs/agentRun.ts");
 const { listSubagents, reconcileOrphanedSubagents } = await import("../../streams/runs/subagentRun.ts");
 const { runCheck, watchCheck } = await import("../../streams/runs/checkRun.ts");
@@ -207,6 +207,29 @@ describe("a check a person can open", () => {
     expect((await snapshotOf(streamId)).subagents).toEqual([expect.objectContaining({ role: "check", status: "complete" })]);
   }, 30_000);
 
+  it("keeps no script's contents in the prompt it stores and streams, though its model was shown them", async () => {
+    const convId = await newConversation();
+    // Written by a person, not the agent: nothing else in the thread has it.
+    const script = path.join(dir, `deploy-${uuid().slice(0, 8)}.sh`);
+    const body = "echo only-the-check-reads-this\n";
+    writeFileSync(script, body);
+    const streamId = await start(convId, [bash(`bash ${script} && touch classifier-ask-kept.txt`)]);
+    const request = await asked(streamId);
+    // Shown to the model (the mock counts them) and to the person asked.
+    expect(request.check?.unsure).toBe("The mock was shown 1 script.");
+    expect(JSON.stringify(request.check?.scripts)).toContain("only-the-check-reads-this");
+
+    const [child] = await childrenOf([convId]);
+    const said = await db.query.messages.findMany({ where: eq(messages.conversationId, child.id), orderBy: (m, { asc }) => [asc(m.lamport)] });
+    const kept = JSON.stringify(said[0].content);
+    expect(kept).toContain(script);
+    expect(kept).toContain(`[${String(body.length)} characters, shown to the check and left out of this copy]`);
+    const own = JSON.stringify(await eventsOf((child.subagent as SubAgentInfo).streamId));
+    for (const text of [kept, own]) expect(text).not.toContain("only-the-check-reads-this");
+    await answer(streamId, request.call_id, false);
+    await ended(convId);
+  }, 30_000);
+
   it("is in a snapshot taken while it works, with what an answer needs and its thinking so far", async () => {
     const convId = await newConversation();
     const streamId = await start(convId, [bash("touch classifier-slow-snapshot.txt")]);
@@ -302,6 +325,36 @@ describe("answering a call while it is being checked", () => {
     expect((await snapshotOf(streamId)).checking?.conversation_id).toBe(first);
     await answer(streamId, callId, true, editorId);
     expect((await ended(convId)).results[0]).toMatchObject({ ok: true, permission: { answer: "allowed" } });
+  }, 30_000);
+
+  it("is not reached by an answer that names no run, which goes to the run that asked", async () => {
+    const convId = await newConversation();
+    const streamId = await start(convId, [bash("touch classifier-slow-unnamed.txt")]);
+    const { call_id: callId, conversation_id: first } = await checking(streamId);
+    // Models repeat call ids: another of this person's runs asks about the same.
+    const other = { streamId: uuid(), conversationId: await newConversation(), userId: ownerId, abort: new AbortController(), approvals: new Map() };
+    const heard: boolean[] = [];
+    registerRun(other);
+    try {
+      expect(await answerApproval(ownerId, callId, true)).toBeNull();
+      setRunApproval(other, callId, (approved) => heard.push(approved));
+      expect(await answerApproval(ownerId, callId, true)).toBeNull();
+      expect(heard).toEqual([true]);
+
+      // Its question withdrawn for a check while the answer was on its way.
+      setRunApproval(other, callId, (approved) => heard.push(approved));
+      const late = answerApproval(ownerId, callId, true);
+      clearRunApproval(other, callId);
+      setRunCheck(other, callId, { answer: (approved) => heard.push(approved), retry: () => undefined });
+      expect(await late).toBeNull();
+      expect(heard).toEqual([true]);
+    } finally {
+      unregisterRun(other.streamId);
+    }
+    expect((await snapshotOf(streamId)).checking?.conversation_id).toBe(first);
+    expect(await endsOf(streamId)).toEqual([]);
+    await answer(streamId, callId, false);
+    expect((await ended(convId)).results[0]).toMatchObject({ ok: false, permission: { answer: "denied" } });
   }, 30_000);
 
   it("says a second answer is stale, once the first has landed", async () => {
@@ -575,6 +628,7 @@ describe("runCheck", () => {
       target: { model: MODEL, thinking: {}, providerId: "default", effort: null, limits: { hostModel: false, thinks: false, windowTokens: null } },
       runModel: MODEL,
       prompt: [{ role: "user", content: "judge this" }],
+      kept: "judge this",
       signal: new AbortController().signal,
       slot: { yieldWhile: () => Promise.reject(new Error("never lent")), release: () => undefined } as unknown as Parameters<typeof runCheck>[0]["slot"],
       producer: { emit: () => undefined } as unknown as Parameters<typeof runCheck>[0]["producer"],

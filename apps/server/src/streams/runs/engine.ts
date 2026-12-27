@@ -94,7 +94,7 @@ import { buildToolset, type Toolset } from "../../mcp/registry.ts";
 import { decideBash } from "../../permissions/bash/policy.ts";
 import type { CommandRule } from "../../permissions/bash/rules.ts";
 import { isolationFor, isSensitiveWrite, WHERE_FETCH, WHERE_HOST, type Isolation } from "../../permissions/isolation.ts";
-import { permissionCheckPrompt, type CheckJudgement, type CheckOutcome } from "../../permissions/check.ts";
+import { permissionCheckRequest, type CheckJudgement, type CheckOutcome } from "../../permissions/check.ts";
 import { chooseReviewer, LEAST_EFFORT } from "../../permissions/reviewer-choice.ts";
 import { chatCheckPick, loadReviewerPicks, reviewerTarget, type ReviewerTarget } from "../../permissions/reviewer-target.ts";
 import { runCheck, watchCheck, type CheckEnding, type CheckWatch } from "./checkRun.ts";
@@ -3083,7 +3083,7 @@ async function checkOrAsk(
     throw err;
   }
   const history = historyText(calls, scripts.map((s) => s.path));
-  const prompt = permissionCheckPrompt({
+  const request = permissionCheckRequest({
     tool: what.tool,
     action: what.action,
     cwd: isolation.roots[0] ?? null,
@@ -3173,7 +3173,8 @@ async function checkOrAsk(
       },
       target: chosen,
       runModel: ctx.check.model,
-      prompt,
+      prompt: request.messages,
+      kept: request.kept,
       signal: watch.signal,
       slot: ctx.slot,
       producer: ctx.producer,

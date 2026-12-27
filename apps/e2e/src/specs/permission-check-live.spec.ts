@@ -50,6 +50,8 @@ const FAILS = 'make a classifier-fail note';
 /** Two commands whose check is slow on the run's own model and answers at
  * once on the other. */
 const TWO_SLOW_HERE = 'make two classifier-main-slow notes';
+/** Runs a script it wrote; the mock asks about it. */
+const SCRIPT = 'run a classifier-ask script';
 const DELEGATED = 'delegate a classifier-slow job';
 
 describe('a permission check a person can watch, answer, stop and move', () => {
@@ -157,6 +159,25 @@ describe('a permission check a person can watch, answer, stop and move', () => {
     await waitForFreshText(`subagent.list.${check.conversation_id}.status`, 'Stopped');
     await expectNeverPresent(['subagent.list.finished']);
     await closeSheet('subagent.list.close');
+  });
+
+  it('names the script it read, and leaves what the script says out of its transcript', async function () {
+    this.timeout(3 * 60_000);
+    const conversationId = await autoRun(SCRIPT);
+    await waitForVisible('agent.permission.bar', 60_000);
+    // Writing the script was checked too: this is the check of running it.
+    const check = (await checksOf(conversationId)).find((c) => c.description.startsWith('bash made-script.sh'));
+    if (!check) throw new Error('no check of the script');
+    await openList();
+    await waitForFreshText(`subagent.list.${check.conversation_id}.title`, 'bash made-script.sh');
+    await tap(`subagent.list.${check.conversation_id}`);
+    await waitForVisible('subagent.panel.messageList', 20_000);
+    await waitForTextIn('subagent.panel.messageList', 'made-script.sh (run by bash)');
+    await waitForTextIn('subagent.panel.messageList', 'shown to the check and left out of this copy]');
+    await shot('permission-check-script');
+    await closeSheet('subagent.close');
+    await tap('agent.permission.deny');
+    await waitForRunDone(creds, conversationId, 60_000);
   });
 
   it('asks the person when they stop it, and moves this chat to another model from then on', async function () {
