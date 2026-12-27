@@ -679,17 +679,21 @@ export interface E2ESubAgent {
  * then has none of the sub-agents the case goes on to wait for, or (worse)
  * already holds the very result the case is about to assert on.
  */
-export async function sendInNewRun(creds: Pick<Credentials, 'email' | 'password'>, prompt: string): Promise<string> {
+export async function sendInNewRun(
+  creds: Pick<Credentials, 'email' | 'password'>,
+  prompt: string,
+  kind: 'agent' | 'chat' = 'agent',
+): Promise<string> {
   const before = new Set((await listConversations(creds)).map((c) => c.id));
   await sendMessage(prompt);
   let id = '';
   await browser.waitUntil(
     async () => {
-      const made = (await listConversations(creds)).find((c) => c.kind === 'agent' && !before.has(c.id));
+      const made = (await listConversations(creds)).find((c) => c.kind === kind && !before.has(c.id));
       id = made ? made.id : '';
       return id !== '';
     },
-    { timeout: 20_000, timeoutMsg: 'the agent run never appeared in the conversation list' },
+    { timeout: 20_000, timeoutMsg: `the new ${kind} never appeared in the conversation list` },
   );
   await closeThreadKeyboard();
   return id;
@@ -2052,6 +2056,16 @@ export async function clearConversationModel(
 
 /** The bundle and package id of the app the native lanes drive. */
 const NATIVE_APP_ID = 'com.loxaic.app';
+
+/**
+ * Brings the app back to the front after it was left. On Android it waits out
+ * the opening animation: the screen can be read while it still grows into
+ * place, and a tap made then is dropped.
+ */
+export async function returnToApp(): Promise<void> {
+  await browser.execute('mobile: activateApp', platform() === 'ios' ? { bundleId: NATIVE_APP_ID } : { appId: NATIVE_APP_ID });
+  if (platform() === 'android') await browser.pause(1_000);
+}
 
 /** A fresh start: a reload on the web and Electron, a cold start on a phone —
  * `browser.refresh()` is a browser command XCUITest and UiAutomator2 refuse.

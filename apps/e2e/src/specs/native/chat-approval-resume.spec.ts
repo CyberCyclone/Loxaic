@@ -15,7 +15,16 @@
  */
 import { browser } from '@wdio/globals';
 import { uniqueCreds } from '../../helpers/auth.ts';
-import { TOOL_PROMPT, goToSurface, listConversations, sendMessage, signUp, startNewThread, waitForRunDone } from '../../helpers/app.ts';
+import {
+  goToSurface,
+  listConversations,
+  returnToApp,
+  sendMessage,
+  signUp,
+  startNewThread,
+  TOOL_PROMPT,
+  waitForRunDone,
+} from '../../helpers/app.ts';
 import { shot } from '../../helpers/screenshot.ts';
 import { platform, tap, waitForAbsent, waitForTextIn, waitForVisible } from '../../helpers/selectors.ts';
 
@@ -40,7 +49,6 @@ async function leaveApp(): Promise<void> {
     timeoutMsg: 'the app is still in the foreground',
   });
 }
-const returnToApp = () => browser.execute('mobile: activateApp', appArg());
 const quitApp = () => browser.execute('mobile: terminateApp', appArg());
 
 describe('a chat’s approval and the phone leaving the app', () => {

@@ -13,6 +13,7 @@ import {
   goToSurface,
   patchSandboxSettings,
   resetSandboxSettings,
+  returnToApp,
   sendInNewRun,
   signIn,
   startNewAgentRun,
@@ -42,7 +43,6 @@ async function leaveApp(): Promise<void> {
     timeoutMsg: 'the app is still in the foreground',
   });
 }
-const returnToApp = () => browser.execute('mobile: activateApp', appArg());
 const quitApp = () => browser.execute('mobile: terminateApp', appArg());
 
 describe('a permission check and the phone leaving the app', () => {
