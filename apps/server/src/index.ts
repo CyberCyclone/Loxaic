@@ -49,6 +49,8 @@ import { adminUserRoutes } from "./routes/admin-users";
 import { adminLocalModelRoutes } from "./routes/admin-local-models.ts";
 import { contextStageRoutes } from "./routes/context-stage.ts";
 import { promptCacheRoutes } from "./routes/prompt-cache.ts";
+import { notificationRoutes } from "./routes/notifications.ts";
+import { loadNotificationSettings } from "./notifications/serverSettings.ts";
 import { migrateLegacyInferenceUrl } from "./inference/legacy-migration.ts";
 import { bootLocalRuntime, runtimeView, stopLocalRuntime } from "./llama/router.ts";
 import { closeAllBrowsers } from "./browser/manager.ts";
@@ -99,6 +101,10 @@ try {
 // After migrations (the table must exist) and before any route or sandbox
 // operation can read them. Env vars still win over anything stored here.
 await loadServerSettings();
+// Same ordering for the notification channels: the switches and the VAPID keys
+// live in the same table, and a route that read them before the row was loaded
+// would report web push off to an admin who turned it on.
+await loadNotificationSettings();
 // A custom image pull that was running when the last process died will never
 // finish; say so rather than show it pulling forever. Single-process, like
 // the routine reconcile: another instance's live pull would be failed too.
@@ -219,6 +225,7 @@ adminUserRoutes(app);
 adminLocalModelRoutes(app);
 contextStageRoutes(app);
 promptCacheRoutes(app);
+notificationRoutes(app);
 fileRoutes(app);
 
 // ── WebSocket ─────────────────────────────────────────────
@@ -250,6 +257,11 @@ if (existsSync(path.join(webDist, "index.html"))) {
       // Hashed bundles are immutable; index.html must always revalidate so
       // fresh exports take effect on reload.
       if (filePath.endsWith("index.html")) {
+        reply.header("Cache-Control", "no-cache");
+      } else if (filePath.endsWith("/sw.js")) {
+        // A service worker a browser holds on to outlives every deploy: it keeps
+        // running the code it cached until it is replaced, which on a phone can be
+        // never. Same reason as index.html.
         reply.header("Cache-Control", "no-cache");
       } else if (filePath.includes("/_expo/")) {
         reply.header("Cache-Control", "public, max-age=31536000, immutable");

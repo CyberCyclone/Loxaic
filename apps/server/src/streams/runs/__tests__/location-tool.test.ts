@@ -273,6 +273,7 @@ describe("answerLocationCall", () => {
     return answerLocationCall(
       {
         streamId: uuid(),
+        convId: uuid(),
         userId,
         producer: { emit: (e: StreamEventKind) => { emitted.push(e); } } as never,
         assistantMsgId: "m",

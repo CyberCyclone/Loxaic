@@ -7,7 +7,9 @@ import { Text } from '@/components/ui/text';
 import { Button, ButtonText, ButtonIcon } from '@/components/ui/button';
 import { Pressable } from '@/components/ui/pressable';
 import { Icon } from '@/components/ui/icon';
+import type { NotificationCounts } from '@loxaic/types';
 import type { SurfaceId } from '@/lib/types';
+import { badgeCount } from '@/lib/notificationCore';
 import { useInstanceState } from '@/hooks/useInstanceState';
 import { useSession } from '@/lib/session';
 import { disconnectedCopy, useSettledConnection } from '@/lib/connection';
@@ -22,6 +24,10 @@ interface SidebarProps {
   onNavigate: (surface: SurfaceId) => void;
   onOpenSettings: () => void;
   onNewChat: () => void;
+  /** Unread counts per surface, from `GET /v1/notifications/summary`
+   * (`hooks/useUnread.ts`). Null while they are unknown, which shows no badge
+   * rather than a zero. */
+  unreadCounts?: NotificationCounts | null;
 }
 
 const NAV_ITEMS: { id: SurfaceId; label: string; icon: typeof MessageSquare }[] = [
@@ -40,18 +46,40 @@ const ADMIN_NAV: { id: SurfaceId; label: string; icon: typeof MessageSquare } = 
   icon: ShieldCheck,
 };
 
+/**
+ * The badge a nav item shows, or nothing.
+ *
+ * Only the three surfaces that carry threads: Stats has none, and an admin's
+ * entry is not a thread list either. A count of zero renders nothing, and an
+ * unknown count (`null`) renders nothing too — never a "0".
+ */
+function unreadBadgeFor(counts: NotificationCounts | null | undefined, surface: SurfaceId): string | null {
+  if (!counts) return null;
+  // `routines` on the nav, `routine` in the server's counts: the nav's ids are
+  // surfaces, the counts' are conversation kinds. Anything else — Stats, an
+  // admin's entry — has no threads to be unread.
+  const kind = surface === 'routines' ? 'routine' : surface;
+  if (kind !== 'chat' && kind !== 'agent' && kind !== 'routine') return null;
+  return badgeCount(counts[kind]);
+}
+
 function NavItem({
   label,
   icon,
   active,
   onPress,
   testID,
+  badge,
 }: {
   label: string;
   icon: typeof MessageSquare;
   active?: boolean;
   onPress: () => void;
   testID?: string;
+  /** How many threads on this surface have news, already cut at 99 by
+   * `badgeCount`. Null renders nothing: a count that could not be asked for is
+   * omitted rather than shown as zero (apps/mobile/AGENTS.md). */
+  badge?: string | null;
 }) {
   return (
     <Pressable
@@ -68,15 +96,27 @@ function NavItem({
       />
       <Text
         size="sm"
-        className={active ? 'font-medium text-foreground' : 'text-secondary-foreground'}
+        className={`min-w-0 shrink ${active ? 'font-medium text-foreground' : 'text-secondary-foreground'}`}
       >
         {label}
       </Text>
+      {/* Pushed to the end of the row: `min-w-0 shrink` on the label above is
+          what keeps a long name from covering this (apps/mobile/AGENTS.md). */}
+      {badge ? (
+        <Box
+          testID={testID ? `${testID}.badge` : undefined}
+          className="ml-auto rounded-full bg-primary px-1.5 py-0.5"
+        >
+          <Text size="2xs" className="font-medium text-primary-foreground">
+            {badge}
+          </Text>
+        </Box>
+      ) : null}
     </Pressable>
   );
 }
 
-export function Sidebar({ activeSurface, onNavigate, onOpenSettings, onNewChat }: SidebarProps) {
+export function Sidebar({ activeSurface, onNavigate, onOpenSettings, onNewChat, unreadCounts }: SidebarProps) {
   const titleBarInset = useTitleBarInset();
   const instance = useInstanceState();
   // Where this app is actually talking to, by host name. On the desktop the
@@ -144,6 +184,7 @@ export function Sidebar({ activeSurface, onNavigate, onOpenSettings, onNewChat }
             icon={item.icon}
             active={activeSurface === item.id}
             onPress={() => { onNavigate(item.id); }}
+            badge={unreadBadgeFor(unreadCounts, item.id)}
           />
         ))}
         {isAdmin && (

@@ -73,6 +73,11 @@ function toApi(row: {
   shareTimeZone?: boolean;
   planAcceptMode?: string | null;
   defaultThinkingLevel?: string | null;
+  notifyEnabled?: boolean;
+  notifyRunFinished?: boolean;
+  notifyNeedsYou?: boolean;
+  notifyRoutines?: boolean;
+  notifyPreviews?: boolean;
 }) {
   // Not `bash`: its grants are command rules (GET /v1/prefs/command-rules).
   const allowlist = Array.isArray(row.toolAllowlist) ? row.toolAllowlist.filter(isAllowlistableTool) : [];
@@ -115,6 +120,16 @@ function toApi(row: {
     // the client hides the control. A stored value no longer valid reads null.
     planAcceptMode: isPlanAcceptMode(row.planAcceptMode) ? row.planAcceptMode : null,
     defaultThinkingLevel: isThinkingLevel(row.defaultThinkingLevel) ? row.defaultThinkingLevel : null,
+    // Notifications. Sent even when the operator has switched both channels off
+    // (`/v1/admin/settings/notifications`): what this person wants is still
+    // their own choice, and the settings screen says why nothing arrives.
+    notifyEnabled: row.notifyEnabled ?? true,
+    notifyRunFinished: row.notifyRunFinished ?? true,
+    notifyNeedsYou: row.notifyNeedsYou ?? true,
+    notifyRoutines: row.notifyRoutines ?? true,
+    // Off unless this person turned it on: a preview carries what the model
+    // wrote to a push service, which is a decision they should have to make.
+    notifyPreviews: row.notifyPreviews ?? false,
     // What "server default" currently means, so the settings screen can label
     // that choice with a real value — and show the built-in reviewer
     // instructions to start editing from. Read-only and live: the operator's
@@ -182,6 +197,11 @@ export function prefsRoutes(app: FastifyInstance) {
       shareTimeZone?: unknown;
       planAcceptMode?: unknown;
       defaultThinkingLevel?: unknown;
+      notifyEnabled?: unknown;
+      notifyRunFinished?: unknown;
+      notifyNeedsYou?: unknown;
+      notifyRoutines?: unknown;
+      notifyPreviews?: unknown;
     };
 
     // Named rather than ignored: silently dropping it would leave a client
@@ -227,6 +247,11 @@ export function prefsRoutes(app: FastifyInstance) {
       timeZone?: null;
       planAcceptMode?: PlanAcceptMode | null;
       defaultThinkingLevel?: ThinkingLevel | null;
+      notifyEnabled?: boolean;
+      notifyRunFinished?: boolean;
+      notifyNeedsYou?: boolean;
+      notifyRoutines?: boolean;
+      notifyPreviews?: boolean;
     } = {};
     if (body.toolAllowlist !== undefined) {
       if (!Array.isArray(body.toolAllowlist)) {
@@ -294,6 +319,22 @@ export function prefsRoutes(app: FastifyInstance) {
         return { error: `defaultThinkingLevel must be one of ${THINKING_LEVELS.join(", ")}, or null` };
       }
       patch.defaultThinkingLevel = body.defaultThinkingLevel;
+    }
+    // The five notification switches, all booleans, all optional: an absent
+    // key leaves the stored value alone, as every other field here does.
+    for (const field of [
+      "notifyEnabled",
+      "notifyRunFinished",
+      "notifyNeedsYou",
+      "notifyRoutines",
+      "notifyPreviews",
+    ] as const) {
+      if (body[field] === undefined) continue;
+      if (typeof body[field] !== "boolean") {
+        reply.code(400);
+        return { error: `${field} must be a boolean` };
+      }
+      patch[field] = body[field];
     }
     if (body.progressReview !== undefined) {
       if (typeof body.progressReview !== "boolean") {

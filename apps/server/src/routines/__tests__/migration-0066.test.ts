@@ -4,13 +4,13 @@ import { randomUUID } from "node:crypto";
 import { db, sql } from "@loxaic/db";
 
 /**
- * Migration 0065 gives routines a mode. Every routine before it ran Manual,
+ * Migration 0066 gives routines a mode. Every routine before it ran Manual,
  * so those keep Manual; only one made afterwards starts in Auto. Its
  * statements are run here as written, on a table of this suite's own shaped
  * like `routines` was before it, so the shared database's routines are left
  * alone.
  */
-const statements = readFileSync(new URL("../../../../../packages/db/drizzle/0065_routine_permission_mode.sql", import.meta.url), "utf8")
+const statements = readFileSync(new URL("../../../../../packages/db/drizzle/0066_routine_permission_mode.sql", import.meta.url), "utf8")
   .split("--> statement-breakpoint")
   .map((s) =>
     s
@@ -22,9 +22,9 @@ const statements = readFileSync(new URL("../../../../../packages/db/drizzle/0065
   )
   .filter((s) => s !== "");
 
-describe("migration 0065's routine mode", () => {
+describe("migration 0066's routine mode", () => {
   it("keeps every routine that exists in Manual, and starts a new one in Auto", async () => {
-    const table = `mig65_routines_${randomUUID().replace(/-/g, "")}`;
+    const table = `mig66_routines_${randomUUID().replace(/-/g, "")}`;
     await db.execute(sql.raw(`CREATE TABLE "${table}" ("id" integer PRIMARY KEY, "name" text NOT NULL)`));
     try {
       await db.execute(sql.raw(`INSERT INTO "${table}" ("id", "name") VALUES (1, 'from before')`));

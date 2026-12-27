@@ -9,9 +9,11 @@ import { SettingsPageHeader } from '@/components/settings/SettingsPageHeader';
 import { RunQueueSettings } from '@/components/server/RunQueueSettings';
 import { PermissionCheckSettings } from '@/components/server/PermissionCheckSettings';
 import { WebBrowsingSettings } from '@/components/server/WebBrowsingSettings';
+import { NotificationTransportSettings } from '@/components/server/NotificationTransportSettings';
 import { DeletedChatRetention } from '@/components/admin/DeletedChatRetention';
 import { useConversationRetention } from '@/hooks/useConversationRetention';
 import { useBrowserSettings } from '@/hooks/useBrowserSettings';
+import { useNotificationTransports } from '@/hooks/useNotificationTransports';
 import { ModelModal } from '@/components/settings/ModelModal';
 import { useModels } from '@/hooks/useModels';
 import { useRecentModels } from '@/hooks/useRecentModels';
@@ -36,6 +38,8 @@ export function ServerPage() {
     update: updateInference,
   } = useInferenceSettings(isAdmin ? token : null);
   const browser = useBrowserSettings(isAdmin ? token : null);
+  // Which transports may carry a notification off this server.
+  const transports = useNotificationTransports(isAdmin ? token : null);
   // Deleted conversations: how long the server keeps them, for everyone.
   // Here rather than on the Admin screen: it is a host setting like the rest.
   const { settings: retention, update: updateRetention } = useConversationRetention(isAdmin ? token : null);
@@ -87,6 +91,22 @@ export function ServerPage() {
             onEnabledChange={(enabled) => { void browser.update({ enabled }); }}
             onInstall={() => { void browser.install(); }}
           />
+        )}
+
+        {/* Hidden against a server that predates notifications: an older server
+            has no such route, and the row would only ever fail. */}
+        {transports.settings && (
+          <NotificationTransportSettings
+            settings={transports.settings}
+            busy={transports.busy}
+            onEnabledChange={(field, enabled) => { void transports.update({ [field]: enabled }); }}
+            onGenerateKeys={(regenerate) => { void transports.generateKeys(regenerate); }}
+          />
+        )}
+        {transports.unavailable && !transports.settings && (
+          <Text testID="server.notifications.unavailable" size="2xs" className="text-muted-foreground">
+            This server’s notification settings could not be loaded.
+          </Text>
         )}
 
         {/* Hidden against a server that predates the permission check. */}

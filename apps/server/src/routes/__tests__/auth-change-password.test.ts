@@ -2,7 +2,8 @@ import { afterAll, describe, expect, it } from "vitest";
 import Fastify from "fastify";
 import { v4 as uuid } from "uuid";
 import { db, eq, inArray } from "@loxaic/db";
-import { account, session, user } from "@loxaic/db/schema";
+import { account, notificationTokens, session, user } from "@loxaic/db/schema";
+import { saveToken } from "../../notifications/tokens.ts";
 import { auth } from "../../auth/index.ts";
 import { resetUserPassword } from "../../auth/password-reset.ts";
 import { authRoutes } from "../auth.ts";
@@ -91,6 +92,35 @@ describe("POST /api/auth/change-password", () => {
     const [row] = await db.select({ flag: user.mustChangePassword }).from(user).where(eq(user.id, u.id));
     expect(row.flag).toBe(false);
     expect(res.json<{ user: { id: string } }>().user.id).toBe(u.id);
+  });
+
+  it("drops the account's push registrations, as it drops every other session", async () => {
+    // Every session dies here; a device an attacker had signed into must stop
+    // being woken with this person's notifications too (review #4922885146).
+    const u = await signUp();
+    await saveToken({ userId: u.id, kind: "expo", token: `pw-change-${uuid()}`, deviceId: "attacker-install" });
+    const res = await change(u.token, { currentPassword: PASSWORD, newPassword: "new-password-1" });
+    expect(res.statusCode).toBe(200);
+    const rows = await db
+      .select({ id: notificationTokens.id })
+      .from(notificationTokens)
+      .where(eq(notificationTokens.userId, u.id));
+    expect(rows).toEqual([]);
+  });
+
+  it("leaves the registrations alone when the change fails", async () => {
+    const u = await signUp();
+    const token = `pw-keep-${uuid()}`;
+    await saveToken({ userId: u.id, kind: "expo", token, deviceId: "my-install" });
+    const res = await change(u.token, { currentPassword: "not-it-at-all", newPassword: "new-password-1" });
+    expect(res.statusCode).toBe(400);
+    const rows = await db
+      .select({ deviceId: notificationTokens.deviceId })
+      .from(notificationTokens)
+      .where(eq(notificationTokens.token, token))
+      .orderBy(notificationTokens.createdAt);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].deviceId).toBe("my-install");
   });
 });
 

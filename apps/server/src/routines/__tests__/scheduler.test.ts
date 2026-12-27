@@ -33,9 +33,12 @@ import {
  * the database is shared and `routines` is not owner-partitioned by any sweep.
  */
 process.env.MOCK_INFERENCE = "true";
-// The ntfy post is fire-and-forget; point it at a closed port so a run here
-// never reaches a real notification server someone is running in dev.
-process.env.NTFY_URL = "http://127.0.0.1:1";
+// Both push channels are off by default, so a run here notifies nobody. Pinned
+// anyway: another test file sets these in the same shared process, and a suite
+// that relied on "nobody else turned them on" would send a real notification.
+process.env.EXPO_PUSH_ENABLED = "0";
+process.env.WEB_PUSH_ENABLED = "0";
+process.env.NTFY_ENABLED = "0";
 
 const { initStreamBroker } = await import("../../streams/index.ts");
 const { getRunByConversation } = await import("../../streams/registry.ts");

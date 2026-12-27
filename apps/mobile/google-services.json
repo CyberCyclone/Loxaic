@@ -1,0 +1,67 @@
+{
+  "project_info": {
+    "project_number": "1031685012229",
+    "project_id": "loxaic-472ac",
+    "storage_bucket": "loxaic-472ac.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1031685012229:android:fb35cff515abbe2217156c",
+        "android_client_info": {
+          "package_name": "com.loxaic.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD8_m8B6YnFhiRqw06-QyVQ8mYPtF5gRiE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1031685012229:android:240a3b9c7591ab1e17156c",
+        "android_client_info": {
+          "package_name": "com.loxaic.app.beta"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD8_m8B6YnFhiRqw06-QyVQ8mYPtF5gRiE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1031685012229:android:fb70fd980f665af217156c",
+        "android_client_info": {
+          "package_name": "com.loxaic.app.dev"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD8_m8B6YnFhiRqw06-QyVQ8mYPtF5gRiE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

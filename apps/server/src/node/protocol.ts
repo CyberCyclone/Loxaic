@@ -105,10 +105,13 @@ export interface NodeHello {
   nodeId: string;
   name: string;
   platform: string;
-  /** How many requests the node serves at once, or null when it cannot say
-   * (the host then queues one at a time). */
+  /** How many requests the node serves at once across its models, or null
+   * when it cannot say. Kept for hosts that predate each model's own `slots`;
+   * a newer host reads it only for a model that has none. */
   slots: number | null;
-  /** `NodeModel`s (devices/policy.ts) — a claim; the host sanitizes it. */
+  /** `NodeModel`s (devices/policy.ts) — a claim; the host sanitizes it. Each
+   * may carry `slots`, that model's own count; absent means not told, never
+   * 0 (`deviceModelSlots`). */
   models: unknown[];
   /** Frame encodings this node reads besides JSON text. With "gzip", the
    * host may send a large call as a gzipped binary frame. Absent from an
@@ -118,6 +121,7 @@ export interface NodeHello {
 
 export interface NodeModelsMessage {
   type: "models";
+  /** As on `NodeHello`. */
   slots: number | null;
   models: unknown[];
 }

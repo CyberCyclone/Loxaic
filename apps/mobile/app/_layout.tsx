@@ -19,6 +19,7 @@ import { SessionProvider, useSession } from '@/lib/session';
 import { useThemePreference } from '@/hooks/useTheme';
 import { useLocalExecutorSync } from '@/hooks/useLocalExecutor';
 import { startUpdateChecks } from '@/lib/expo-updates';
+import { usePushSetup } from '@/hooks/usePushSetup';
 import { setMonoLoaded } from '@/lib/fonts';
 import { statusBarStyle } from '@/lib/statusBar';
 
@@ -48,6 +49,10 @@ function ThemedApp() {
   // read a stored channel preference before hydration had finished. The
   // channel is a property of the build now, so there is nothing to wait for.
   useEffect(() => startUpdateChecks(), []);
+  // Push registration, above the auth gate for the same reason the update checks
+  // are: a notification's tap has to be taken before anything else can act on it,
+  // and a cold start is signed in by the time the tap is read.
+  usePushSetup(ready ? token : null);
   useEffect(() => {
     if (ready) void SplashScreen.hideAsync().catch(() => undefined);
   }, [ready]);

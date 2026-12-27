@@ -4,8 +4,9 @@
  * database of its own, never the host's.
  *
  *   tsx test-fixtures/node-db.ts create <name>          — create it and migrate
- *   tsx test-fixtures/node-db.ts seed <name> <host> <ids-json>
- *                                                        — downloaded, enabled models
+ *   tsx test-fixtures/node-db.ts seed <name> <host> <models-json>
+ *                                                        — downloaded, enabled models: each a
+ *                                                          bare id, or `{ id, parallel }`
  *   tsx test-fixtures/node-db.ts drop <name>
  *
  * `DATABASE_URL` names the host's database; the node's lives beside it on the
@@ -34,12 +35,14 @@ if (!command || !name || !/^loxaic_e2e_node_[a-z0-9_]+$/.test(name)) {
       await migrate(drizzle(client), { migrationsFolder: path.resolve(here, "../../../packages/db/drizzle") });
       await client.end();
     } else if (command === "seed") {
-      const list = JSON.parse(ids ?? "[]") as string[];
+      const list = JSON.parse(ids ?? "[]") as (string | { id: string; parallel?: number })[];
       const client = postgres(nodeUrl.toString(), { max: 1, onnotice: () => undefined });
-      for (const id of list) {
+      for (const entry of list) {
+        const { id, parallel } = typeof entry === "string" ? { id: entry, parallel: undefined } : entry;
+        const settings = parallel === undefined ? {} : { parallel };
         await client`
-          INSERT INTO local_models (id, host_id, repo, revision, quant, files, size_bytes, status, enabled, display_name, publisher)
-          VALUES (${id}, ${host ?? ""}, 'e2e/device', ${"0".repeat(40)}, 'Q4_K_M', '[]'::jsonb, 0, 'ready', true, ${id.split("/").pop() ?? id}, 'e2e')
+          INSERT INTO local_models (id, host_id, repo, revision, quant, files, size_bytes, status, enabled, display_name, publisher, load_settings)
+          VALUES (${id}, ${host ?? ""}, 'e2e/device', ${"0".repeat(40)}, 'Q4_K_M', '[]'::jsonb, 0, 'ready', true, ${id.split("/").pop() ?? id}, 'e2e', ${client.json(settings)})
           ON CONFLICT DO NOTHING`;
       }
       await client.end();

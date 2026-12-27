@@ -50,6 +50,35 @@ export function toNodeFailure(err: unknown, signal: AbortSignal): NodeCallFailur
   return new NodeCallFailure(err instanceof Error ? err.message : String(err));
 }
 
+/**
+ * Whether the node takes one more completion on `model`, given the completions
+ * in flight by model and the counts it told the host (`slots`: null when it
+ * could not say, which the host reads as 1). The host keeps one model's runs
+ * on the device at a time (scheduler `admissible`); the node does not trust it
+ * to, so it holds:
+ * - each model to its own slots plus one: one more waits on the router;
+ * - the whole device to `ceiling` plus one, `ceiling` being the highest count
+ *   it told the host for any model, which is the most an honest host has in
+ *   flight at once;
+ * - at most two models at once: the host's, and the one before it while a
+ *   stopped run's completion is still being cancelled here after the host has
+ *   let it go. More would have the router load models side by side.
+ * Past any of these the node answers "busy".
+ */
+export function nodeAdmits(
+  running: ReadonlyMap<string, number>,
+  model: string,
+  slots: (model: string) => number | null,
+  ceiling: number,
+): boolean {
+  const own = running.get(model) ?? 0;
+  if (own >= (slots(model) ?? 1) + 1) return false;
+  if (own === 0 && running.size >= 2) return false;
+  let total = 0;
+  for (const n of running.values()) total += n;
+  return total < ceiling + 1;
+}
+
 export interface NodeService {
   handle(method: NodeMethod, params: unknown, signal: AbortSignal, onChunk: (event: unknown) => void): Promise<unknown>;
 }
@@ -57,25 +86,33 @@ export interface NodeService {
 export function createNodeService(deps: {
   admin: FastifyInstance;
   secret: string;
-  /** How many completions this node runs at once; one more waits on the
-   * router, and beyond that the node answers "busy". */
-  slots: () => number | null;
+  /** How many completions this node runs at once on a model, as it told the
+   * host; null when it could not say. */
+  slots: (model: string) => number | null;
+  /** The highest of those counts across its models (`highestSlots`): what the
+   * whole device is held to. */
+  ceiling: () => number;
 }): NodeService {
-  let running = 0;
+  /** Completions in flight, by model: each model held to its own slots, the
+   * device to the highest of them (`nodeAdmits`). */
+  const running = new Map<string, number>();
 
   async function complete(params: unknown, signal: AbortSignal, onChunk: (event: unknown) => void): Promise<null> {
     const checked = checkCompleteParams(params);
-    if (running >= (deps.slots() ?? 1) + 1) {
+    const model = checked.model;
+    if (!nodeAdmits(running, model, deps.slots, deps.ceiling())) {
       throw new NodeCallFailure("This device is answering as many requests as it can. Try again shortly.", "busy");
     }
-    running += 1;
+    running.set(model, (running.get(model) ?? 0) + 1);
     try {
-      for await (const event of streamCompletion(checked.model, checked.messages, { ...checked.options, signal })) {
+      for await (const event of streamCompletion(model, checked.messages, { ...checked.options, signal })) {
         onChunk(event);
       }
       return null;
     } finally {
-      running -= 1;
+      const left = (running.get(model) ?? 1) - 1;
+      if (left > 0) running.set(model, left);
+      else running.delete(model);
     }
   }
 

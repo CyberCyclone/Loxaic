@@ -26,11 +26,28 @@ export interface FakeRouterModel {
  */
 export async function reportBackendSlots(
   models: FakeRouterModel[],
-): Promise<{ ids: string[]; asked: (id: string) => number; undo: () => Promise<void> }> {
+  /** Also answer `/models` with each model loaded or not, as a real router
+   * does, for code that asks it first (`listLocalModelsWithSlots`). Off by
+   * default: the probes this was made for are asked without it. */
+  opts: { listModels?: boolean } = {},
+): Promise<{
+  ids: string[];
+  asked: (id: string) => number;
+  /** Loads (a count) or unloads (null) a model the router knows. */
+  setSlots: (id: string, slots: number | null) => void;
+  undo: () => Promise<void>;
+}> {
   const byName = new Map<string, { id: string; slots: number | null }>();
   const asked = new Map<string, number>();
   const server = createServer((req, res) => {
-    const name = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("model");
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (opts.listModels === true && url.pathname.endsWith("/models")) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      const data = [...byName].map(([name, m]) => ({ id: name, status: { value: m.slots === null ? "unloaded" : "loaded" } }));
+      res.end(JSON.stringify({ data }));
+      return;
+    }
+    const name = url.searchParams.get("model");
     const model = name === null ? undefined : byName.get(name);
     if (model) asked.set(model.id, (asked.get(model.id) ?? 0) + 1);
     const slots = model?.slots ?? null;
@@ -79,6 +96,9 @@ export async function reportBackendSlots(
   return {
     ids,
     asked: (id) => asked.get(id) ?? 0,
+    setSlots: (id, slots) => {
+      for (const m of byName.values()) if (m.id === id) m.slots = slots;
+    },
     undo: async () => {
       put("LLAMA_MODE", previous.mode);
       put("LLAMA_ROUTER_URL", previous.url);

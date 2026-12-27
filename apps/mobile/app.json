@@ -22,6 +22,7 @@
         "backgroundColor": "#13161a"
       },
       "package": "com.loxaic.app",
+      "googleServicesFile": "./google-services.json",
       "blockedPermissions": [
         "android.permission.ACCESS_FINE_LOCATION",
         "android.permission.ACCESS_BACKGROUND_LOCATION"
@@ -43,6 +44,13 @@
           "imageWidth": 120,
           "resizeMode": "contain",
           "backgroundColor": "#13161a"
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/images/icon.png",
+          "color": "#13161a"
         }
       ],
       [

@@ -34,6 +34,7 @@ import { clearRunDeviceRequest, getRun, setRunDeviceRequest } from "../registry.
 import type { StreamProducer } from "../broker.ts";
 import { formatLocalTime, storedTimeZone } from "./local-time.ts";
 import { jsonbSafe } from "./jsonb-safe.ts";
+import { notifyLocationAsk } from "../../notifications/runEvents.ts";
 
 /** Farther than this from the nearest listed town, the place is not named
  * as that town. */
@@ -56,6 +57,9 @@ export interface LocationMemo {
 
 export interface LocationCallContext {
   streamId: string;
+  /** The conversation the run belongs to, so a question for a person can be
+   * announced on the thread it is waiting in. */
+  convId: string;
   userId: string;
   producer: StreamProducer;
   assistantMsgId: string;
@@ -274,6 +278,9 @@ export async function answerLocationCall(
     expires_at: deadline.expiresAt,
     timeout_basis: deadline.basis,
   });
+  // Only a question a person must answer notifies: a silent location read is
+  // the setting answering, and nobody is waiting.
+  if (ask) notifyLocationAsk({ conversationId: ctx.convId, ask: reason, callId });
   const waited = await ctx.slot.yieldWhile(() => waitForDevice(ctx.streamId, callId, ctx.signal, deadline.ms, ask));
   if (waited.kind === "aborted" || ctx.signal.aborted) throw new RunSlotAbortedError();
   if (waited.kind !== "answered") return finish("no_answer", withoutPosition("no_answer"));

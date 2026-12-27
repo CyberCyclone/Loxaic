@@ -921,6 +921,7 @@ async function runCompactGeneration(ctx: {
       providerId: await resolveModelRef(model)
         .then((r) => r.provider.id)
         .catch(() => DEFAULT_PROVIDER_ID),
+      model,
     });
     if (!slot) {
       // Stopped while waiting in line. Unlike the engine's equivalent, a row

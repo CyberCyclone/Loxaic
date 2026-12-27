@@ -106,9 +106,20 @@ The one frontend (Expo + expo-router + gluestack-ui v5 + UniWind) for iOS, Andro
 
 - `useKeyboardHeight` pads sheets for the keyboard (minus the bottom inset on iOS, whole on Android); `KeyboardAvoidingView` mis-measures inside a sheet.
 
+### Notifications
+
+- Only `lib/push.ts` imports `expo-notifications`, and only `lib/webPush.ts` touches a `ServiceWorkerRegistration`; nothing else guards for a platform without push.
+- Key a push token and its `deviceId` by `currentServerKey()` (`deviceStorageKey`), and read the id only through `deviceIdentifier` (`lib/deviceId.ts`).
+- Send `notifications.focus` whenever the open thread changes and clear it when the screen closes: it is the only input to suppression. `useNotificationSocket` never sends it and connects without a `deviceId`.
+- One copy of the notice (`hooks/useNoticeState.ts`) and of unread state (`hooks/useUnread.ts`), read through `useSyncExternalStore`.
+- A notice is a `components/shell/NoticeBanner.tsx` banner, never a toast, and is never shown over its own conversation (`shouldShowNotice`).
+- A tapped notification waits in `lib/pushPayload.ts` until a screen can navigate to it.
+- An unknown unread count renders no badge, never "0". `public/sw.js` is served `no-cache` (`apps/server/src/index.ts`).
+
 ## `app/`
 
 ### Screens
 
 - Approval-wait and progress-review settings live on `CheckinsPage` ("Approvals & progress", `settings.nav.checkins`), not the settings menu; each control hides when the server omits its field.
+- Notification switches live on `NotificationsPage` (`settings.nav.notifications`), the operator's transports on `ServerPage`; the OS permission row stays enabled offline.
 - File every setting under the scope its value is stored in (`lib/settingsScopes.ts`): device storage under This device, `/v1/prefs` and other per-user routes under Your account, `/v1/admin/*` and the desktop's own server config under Host server. A row a non-admin cannot change is not offered to them.
