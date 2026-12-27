@@ -2057,6 +2057,16 @@ export async function clearConversationModel(
 /** The bundle and package id of the app the native lanes drive. */
 const NATIVE_APP_ID = 'com.loxaic.app';
 
+/**
+ * Brings the app back to the front after it was left. On Android it waits out
+ * the opening animation: the screen can be read while it still grows into
+ * place, and a tap made then is dropped.
+ */
+export async function returnToApp(): Promise<void> {
+  await browser.execute('mobile: activateApp', platform() === 'ios' ? { bundleId: NATIVE_APP_ID } : { appId: NATIVE_APP_ID });
+  if (platform() === 'android') await browser.pause(1_000);
+}
+
 /** A fresh start: a reload on the web and Electron, a cold start on a phone —
  * `browser.refresh()` is a browser command XCUITest and UiAutomator2 refuse.
  * `iosEnv`: environment variables for the app's process on iOS (ignored

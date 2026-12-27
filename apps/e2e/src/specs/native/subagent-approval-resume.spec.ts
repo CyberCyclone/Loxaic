@@ -22,9 +22,10 @@ import { browser } from '@wdio/globals';
 import { uniqueCreds } from '../../helpers/auth.ts';
 import {
   APPROVAL_SUBAGENT_PROMPT,
-  MOCK_SUBAGENT_NAME,
   getToolResults,
   goToSurface,
+  MOCK_SUBAGENT_NAME,
+  returnToApp,
   sendInNewRun,
   signUp,
   startNewAgentRun,
@@ -55,7 +56,6 @@ async function leaveApp(): Promise<void> {
     timeoutMsg: 'the app is still in the foreground',
   });
 }
-const returnToApp = () => browser.execute('mobile: activateApp', appArg());
 const quitApp = () => browser.execute('mobile: terminateApp', appArg());
 
 describe('a sub-agent’s approval and the phone leaving the app', () => {
