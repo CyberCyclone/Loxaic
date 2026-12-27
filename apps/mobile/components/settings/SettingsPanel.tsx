@@ -189,11 +189,14 @@ export function SettingsPanel({
         />
         <Box
           testID="settings.panel"
-          className={
+          // A drag region works through whatever is drawn over it, so on macOS
+          // the header under the panel would take its clicks as window drags.
+          // Not the scrim: the window could not be moved with Settings open.
+          className={`web:app-no-drag ${
             narrow
               ? 'h-full w-full bg-background'
               : 'h-[90%] w-[94%] max-w-[1100px] overflow-hidden rounded-xl border border-border bg-background shadow-lg'
-          }
+          }`}
           style={narrow ? { paddingTop: insets.top, paddingBottom: insets.bottom } : undefined}
         >
           {/* The shell's own is under this panel: hidden on a phone, and out

@@ -13,9 +13,10 @@
  */
 import { browser } from '@wdio/globals';
 import { provisionUser } from '../../helpers/auth.ts';
-import { openSidebar, signIn } from '../../helpers/app.ts';
+import { closeSettingsPanel, openSettings, openSidebar, signIn } from '../../helpers/app.ts';
+import { cutServer, restoreServer } from '../../helpers/outage.ts';
 import { shot } from '../../helpers/screenshot.ts';
-import { tap, waitForVisible } from '../../helpers/selectors.ts';
+import { tap, waitForGone, waitForVisible } from '../../helpers/selectors.ts';
 import { getWindowSize, setWindowSize } from '../../helpers/window.ts';
 
 /** Where main.js puts the buttons, and the right edge of the three of them. */
@@ -90,5 +91,31 @@ describe('the macOS window buttons', function () {
     const sidebar = await row('sidebar.header');
     expect(sidebar?.contentLeft).toBeGreaterThan(BUTTONS_RIGHT);
     await tap('shell.sidebarScrim');
+  });
+
+  it('leave Settings its own clicks, where it lies over the header the window drags from', async () => {
+    await setWindowSize(1280, 800);
+    await openSettings();
+    try {
+      // The banner over the shell pushes the header down, under the panel's.
+      await cutServer();
+      await waitForVisible('settings.offlineRetry', 30_000);
+      const over = await browser.execute(() => {
+        const rect = (id: string) => document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect();
+        const retry = rect('settings.offlineRetry');
+        const header = rect('shell.header');
+        return Boolean(retry && header && retry.top < header.bottom && retry.bottom > header.top);
+      });
+      expect(over).toBe(true);
+      expect(await region('shell.header')).toBe('drag');
+      // Read, not clicked: a driven click goes to the page whatever the region,
+      // where a person's would move the window.
+      expect(await region('settings.panel')).toBe('no-drag');
+    } finally {
+      await restoreServer();
+    }
+    await tap('settings.offlineRetry');
+    await waitForGone('settings.offlineBanner', 15_000);
+    await closeSettingsPanel();
   });
 });
