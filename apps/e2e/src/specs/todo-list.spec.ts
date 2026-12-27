@@ -213,15 +213,17 @@ describe('the todo list', () => {
     };
 
     // The first list, then two turns of sixty tool calls each: 244 rows,
-    // past the 200-row page, so a fresh open loads them and not the list.
+    // past the 200-row page, so a fresh open loads them and not the list. The
+    // backend will not be told which tool to call (the mock reads that in the
+    // words), or the server would have the list updated along the way.
     await goToSurface('agent');
     await startNewAgentRun();
     await tap('agent.mode.auto');
     await waitForTextIn('composer.model', MODEL, 30_000);
     const convId = await sendInNewRun(creds, 'Please pin the first todo list.');
     await waitForRunDone(creds, convId);
-    await turn(convId, 'Now run sixty quick lookups.');
-    await turn(convId, 'And run sixty quick lookups again.');
+    await turn(convId, 'Now run sixty quick lookups, and refuse a named tool.');
+    await turn(convId, 'And run sixty quick lookups again, and refuse a named tool.');
 
     await relaunchApp();
     await waitForVisible('composer.input', 60_000);

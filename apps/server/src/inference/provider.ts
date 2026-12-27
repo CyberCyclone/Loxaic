@@ -857,12 +857,12 @@ async function* mockStream(
     return [{ name: "propose_plan", args: { plan: mockPlan(asked) } }];
   };
 
-  // A list, because a scenario step may carry several calls for one assistant
-  // message — what a real model does routinely, and what the tool loop's
-  // per-call abort check needs in order to be testable at all (#113).
   const forced = typeof options.toolChoice === "object" ? options.toolChoice.name : null;
   // As a backend that knows only the words does, before anything is sent.
   if (forced !== null && MOCK_REFUSES_NAMED_MATCH.test(prompt)) throw new Error(`Invalid tool_choice: ${forced}`);
+  // A list, because a scenario step may carry several calls for one assistant
+  // message — what a real model does routinely, and what the tool loop's
+  // per-call abort check needs in order to be testable at all (#113).
   const triggered: { name: string; args: Record<string, unknown> }[] = noTools
     ? []
     : forced !== null
