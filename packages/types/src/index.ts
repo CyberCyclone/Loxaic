@@ -259,6 +259,9 @@ export type ContentBlock =
       browser?: true;
       /** See `ToolNotice`; written only for a failure a person can act on. */
       notice?: ToolNotice;
+      /** The server's stale-list reminder (`todoStaleReminder`), which the model
+       * reads after `output`. No part of what the tool said: never shown. */
+      todo_reminder?: string;
       /** A `get_location` call: how it ended (`ToolDeviceInfo`). */
       device?: ToolDeviceInfo;
     }

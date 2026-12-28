@@ -6,9 +6,10 @@
  * more items without touching it. Three things were wrong and each is held
  * here:
  *
- *   - Nothing reminded the model. The server now appends a fixed reminder to a
+ *   - Nothing reminded the model. The server now gives it a reminder with a
  *     tool result once the list has gone ten tool iterations without a write,
- *     and the stored result is what proves it reached the prompt.
+ *     stored in the result's `todo_reminder`. A model that ignores two is made
+ *     to update its list with the third.
  *   - The reminder is for the model: the tool card must not show it.
  *   - The Inspector's list was a run's state. It went blank on the next turn
  *     that wrote no list, and after a fresh start once the run had ended.
@@ -24,6 +25,7 @@
 import { browser } from '@wdio/globals';
 import { apiToken, uniqueCreds } from '../helpers/auth.ts';
 import { pauseServer, resumeServer } from '../helpers/server.ts';
+import { TODO_IGNORED_PROMPT } from '../../scripts/long-history.ts';
 import { BASE_URL } from '../../scripts/standup.ts';
 import { shot } from '../helpers/screenshot.ts';
 import {
@@ -120,7 +122,7 @@ describe('the todo list', () => {
 
     // The model got the reminder once, on the eleventh result after the write.
     const results = await getToolResults(creds, convId);
-    const reminded = results.filter((r) => r.output.includes('<todo-reminder>'));
+    const reminded = results.filter((r) => r.todo_reminder !== undefined);
     expect(reminded).toHaveLength(1);
     expect(results.indexOf(reminded[0])).toBe(11);
 
@@ -134,7 +136,7 @@ describe('the todo list', () => {
     const shown = await card.getText();
     expect(shown.length).toBeGreaterThan(0);
     expect(shown).not.toContain('todo-reminder');
-    expect(shown).not.toContain('todo list has not changed');
+    expect(shown).not.toContain('todo list');
     await shot('todo-reminder-hidden-in-card');
 
     // The badge counts the list: one of three done, not eleven changed files.
@@ -158,6 +160,28 @@ describe('the todo list', () => {
     await waitForFreshText('agent.inspector.toggle.progress', '1/3', 30_000);
     await expectListInInspector();
     await shot('todo-list-after-relaunch');
+    await closeInspector();
+  });
+
+  it('moves on without the model: a list it ignores is updated, and the count with it', async function () {
+    this.timeout(4 * 60_000);
+
+    await goToSurface('agent');
+    await startNewAgentRun();
+    await tap('agent.mode.auto');
+    await waitForTextIn('composer.model', MODEL, 30_000);
+    const convId = await sendInNewRun(creds, TODO_IGNORED_PROMPT);
+    await waitForRunDone(creds, convId, 3 * 60_000);
+
+    const results = await getToolResults(creds, convId);
+    const reminded = results.filter((r) => r.todo_reminder !== undefined);
+    expect(reminded.map((r) => r.todo_reminder?.includes('Your next call must be todo_write'))).toEqual([false, false, true]);
+
+    // Written as 1/3 and never touched by the scenario.
+    await putKeyboardAway();
+    await waitForFreshText('agent.inspector.toggle.progress', '2/3', 30_000);
+    await expectListInInspector();
+    await shot('todo-list-made-to-update');
     await closeInspector();
   });
 
@@ -189,15 +213,17 @@ describe('the todo list', () => {
     };
 
     // The first list, then two turns of sixty tool calls each: 244 rows,
-    // past the 200-row page, so a fresh open loads them and not the list.
+    // past the 200-row page, so a fresh open loads them and not the list. The
+    // backend will not be told which tool to call (the mock reads that in the
+    // words), or the server would have the list updated along the way.
     await goToSurface('agent');
     await startNewAgentRun();
     await tap('agent.mode.auto');
     await waitForTextIn('composer.model', MODEL, 30_000);
     const convId = await sendInNewRun(creds, 'Please pin the first todo list.');
     await waitForRunDone(creds, convId);
-    await turn(convId, 'Now run sixty quick lookups.');
-    await turn(convId, 'And run sixty quick lookups again.');
+    await turn(convId, 'Now run sixty quick lookups, and refuse a named tool.');
+    await turn(convId, 'And run sixty quick lookups again, and refuse a named tool.');
 
     await relaunchApp();
     await waitForVisible('composer.input', 60_000);

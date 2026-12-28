@@ -19,7 +19,6 @@ import {
   type TurnUsage,
   DEFAULT_THINKING_LEVEL,
   MAX_SUBAGENTS_PER_MESSAGE,
-  TODO_STALE_REMINDER,
   parseTodoList,
   type ThinkingLevel,
   type CheckEndOutcome,
@@ -39,6 +38,7 @@ import {
   type ChatMessage,
   type ToolCall,
   type CompletionResult,
+  type StreamOptions,
 } from "../../inference/provider.ts";
 import {
   attachmentContentParts,
@@ -142,6 +142,7 @@ import {
   type ReviewPrefs,
 } from "./progress-review.ts";
 import { recordRunReview } from "./run-reviews.ts";
+import { streamForcingTool } from "./forced-tool.ts";
 import { TodoStaleness } from "./todo-staleness.ts";
 import { clampWaitTimeoutMs, effectiveTimeoutMs, serverDefaultTimeoutMs } from "./timeouts.ts";
 
@@ -241,14 +242,16 @@ function toolThrowText(err: unknown, stopped: boolean, label: string): string {
   return TOOL_FAILED;
 }
 
-export function toolResultMessageForPrompt(callId: string, name: string | undefined, output: string): ChatMessage {
+/** `reminder` is the block's `todo_reminder`: only the model reads it, so this
+ * is the one place it joins the output. */
+export function toolResultMessageForPrompt(callId: string, name: string | undefined, output: string, reminder = ""): ChatMessage {
   // The live request and the replay both pass through here, so the prefix
   // stays the same whatever the tool produced.
   return {
     role: "tool",
     tool_call_id: jsonbSafe(callId),
     ...(name === undefined ? {} : { name: jsonbSafe(name) }),
-    content: jsonbSafe(output),
+    content: jsonbSafe(output + reminder),
   };
 }
 
@@ -959,7 +962,7 @@ export async function runToolLoop(ctx: {
     // Whether the todo list has gone stale — see todo-staleness.ts. Seeded from
     // the replay, so a list written in an earlier turn counts, and seeded again
     // when the run compacts: a list now only in the summary is not reminded about.
-    let todoStaleness = TodoStaleness.fromHistory(history.messages);
+    let todoStaleness = TodoStaleness.fromHistory(history.messages, history.reminded);
     // Set once a progress review asks for a final answer: every request from
     // then on goes out with `tool_choice: "none"`, and the loop ends after the
     // next one, or after one more when that wrote nothing (`answerUnwritten`).
@@ -971,6 +974,11 @@ export async function runToolLoop(ctx: {
     // sent with `tool_choice: "required"`; prose a second time ends the turn.
     let planNudged = false;
     let requireTool = false;
+    // Reminded about its stale todo list and still ignoring it: the next
+    // request may call only `todo_write` (todo-staleness.ts). Off for good once
+    // a backend has refused such a request. An object, so the type checker sees
+    // that the callbacks below change it.
+    const todoDemand: { due: boolean; possible: boolean } = { due: false, possible: true };
     // A row the server writes into the run as a user turn: a progress note,
     // the planning nudge. Persisted, never only injected into this request:
     // the next request reads it, and so does every replay, and the prefix has
@@ -1232,6 +1240,8 @@ export async function runToolLoop(ctx: {
             hadImages = false;
             compactedThisRun = true;
             todoStaleness = TodoStaleness.fromHistory(chatMessages);
+            // The list went with the rest: nothing to be made to update.
+            todoDemand.due = false;
           } else if (compacted.stopped) {
             await producer.end("cancelled");
             return;
@@ -1361,6 +1371,8 @@ export async function runToolLoop(ctx: {
       // slot, until it planned or a progress review stopped it.
       const forceTool = requireTool;
       requireTool = false;
+      const forceTodo = todoDemand.due && !answerNow && !forceTool;
+      todoDemand.due = false;
       let restoreStartedAt: number | null = null;
       // A review beside the run that wants it to change course ends this
       // request rather than waiting out a generation that can run for many
@@ -1383,24 +1395,30 @@ export async function runToolLoop(ctx: {
         // markBackendErrors is what separates the backend's words from ours:
         // only what the stream itself throws is stored as the reason, since
         // that text is re-served to everyone who can read the thread.
+        const request: StreamOptions = {
+          tools,
+          signal: AbortSignal.any([abort.signal, interrupt.signal]),
+          // Tools stay in the request even when they may not be called —
+          // see StreamOptions.toolChoice for why dropping them would cost a
+          // full prompt re-evaluation on exactly the wrong request.
+          ...(answerNow
+            ? { toolChoice: "none" as const }
+            : forceTool
+              ? { toolChoice: "required" as const }
+              : {}),
+          thinking: lastAnswer.asked ? leastThinkingBody : thinkingBody,
+          reportProgress,
+          conversationId: convId,
+          // Whose run this is: a device's model is re-checked per request.
+          userId,
+        };
         for await (const event of markBackendErrors(
-          streamCompletion(model, chatMessages, {
-            tools,
-            signal: AbortSignal.any([abort.signal, interrupt.signal]),
-            // Tools stay in the request even when they may not be called —
-            // see StreamOptions.toolChoice for why dropping them would cost a
-            // full prompt re-evaluation on exactly the wrong request.
-            ...(answerNow
-              ? { toolChoice: "none" as const }
-              : forceTool
-                ? { toolChoice: "required" as const }
-                : {}),
-            thinking: lastAnswer.asked ? leastThinkingBody : thinkingBody,
-            reportProgress,
-            conversationId: convId,
-            // Whose run this is: a device's model is re-checked per request.
-            userId,
-          }),
+          forceTodo
+            ? streamForcingTool(model, chatMessages, request, "todo_write", (reason) => {
+                todoDemand.possible = false;
+                console.warn(`${model} would not be made to update its todo list in ${convId}: ${reason}`);
+              })
+            : streamCompletion(model, chatMessages, request),
         )) {
           if (event.type === "cache") {
             restoreStartedAt ??= Date.now();
@@ -1737,8 +1755,8 @@ export async function runToolLoop(ctx: {
       const takeTodoReminder = (): string | null => {
         if (!todoReminderDue) return null;
         todoReminderDue = false;
-        todoStaleness.reminded();
-        return TODO_STALE_REMINDER;
+        todoDemand.due = todoDemand.possible && todoStaleness.unheeded() && toolset.get("todo_write") !== undefined;
+        return todoStaleness.remind(todoDemand.due);
       };
       for (const [callIndex, call] of toolCalls.entries()) {
         // A sub-agent call whose child has already run is recorded with what
@@ -1928,9 +1946,10 @@ export async function runToolLoop(ctx: {
           ...(outcome.images && outcome.imagesSentToModel ? { images_sent_to_model: true } : {}),
           ...(outcome.browser ? { browser: true } : {}),
           ...(outcome.notice ? { notice: outcome.notice } : {}),
+          ...(outcome.todo_reminder ? { todo_reminder: outcome.todo_reminder } : {}),
           ...(outcome.device ? { device: outcome.device } : {}),
         });
-        chatMessages.push(toolResultMessageForPrompt(call.id, call.function.name, outcome.output));
+        chatMessages.push(toolResultMessageForPrompt(call.id, call.function.name, outcome.output, outcome.todo_reminder));
         if (outcome.images && outcome.imagesSentToModel) screenshotTurns.push({ callId: call.id, images: outcome.images });
         if (HANDOVER_TOOL_NAMES.has(call.function.name) && outcome.ok) handedOver = true;
         if (call.function.name === "todo_write" && outcome.ok) {
@@ -2300,6 +2319,8 @@ async function runOneToolCall(
   browser?: true;
   /** A failure a person can act on (#254's full allocation). */
   notice?: ToolNotice;
+  /** The stale-todo reminder this call carries to the model. */
+  todo_reminder?: string;
   /** A `get_location` call: how it ended. */
   device?: ToolDeviceInfo;
 }> {
@@ -2597,14 +2618,6 @@ async function runOneToolCall(
       signal: ctx.signal,
     });
   }
-  // The stale-todo reminder rides on a built-in tool's result for the same
-  // reason: the live event, the stored row and every replay carry one text, so
-  // the prefix the backend has cached never changes under it. Never on the
-  // `todo_write` that answers it.
-  if (builtinName !== "todo_write") {
-    const reminder = ctx.takeTodoReminder?.();
-    if (reminder) result.output += reminder;
-  }
   // No current client reads this (the list is read from the tool call, see
   // apps/mobile/lib/todos.ts); it is kept for app builds that predate that,
   // which show the live list from it and from the snapshot's `todos`. One
@@ -2629,6 +2642,12 @@ async function runOneToolCall(
   }
   // Before the event, so the live card reads as the reload will.
   result.output = jsonbSafe(result.output);
+  // The stale-todo reminder rides on a built-in tool's result: stored with it
+  // and joined to it in the prompt alone (`toolResultMessageForPrompt`), so the
+  // prefix the backend has cached never changes under it. Not in the event:
+  // the person never asked for it, and an installed app would show it. Never on
+  // the `todo_write` that answers it.
+  const reminder = builtinName === "todo_write" ? null : ctx.takeTodoReminder?.();
   if (result.diff) result.diff = jsonbSafe(result.diff);
   producer.emit({
     kind: "tool.result",
@@ -2651,6 +2670,7 @@ async function runOneToolCall(
     ...(images ? { images, imagesSentToModel } : {}),
     ...(result.browser ? { browser: true } : {}),
     ...(result.notice ? { notice: result.notice } : {}),
+    ...(reminder ? { todo_reminder: reminder } : {}),
   };
 }
 
@@ -3461,6 +3481,9 @@ export async function loadHistory(conversationId: string): Promise<{
    * this is how the *user* gets told too — without it the thumbnail sits in
    * the transcript looking exactly like one the model can see. */
   omittedAttachments: AttachmentRef[];
+  /** The tool results among `messages` that carry a stale-todo reminder, by
+   * the stored `todo_reminder`: a tool's own output can say anything. */
+  reminded: ReadonlySet<ChatMessage>;
 }> {
   const { summaryRow, replayable } = await historyWindow(conversationId);
   const summaryText = summaryRow?.text ?? null;
@@ -3518,6 +3541,7 @@ export async function loadHistory(conversationId: string): Promise<{
     : [];
 
   const out: ChatMessage[] = [];
+  const reminded = new Set<ChatMessage>();
   for (const row of complete) {
     const blocks = (row.content ?? []) as ContentBlock[];
 
@@ -3559,13 +3583,15 @@ export async function loadHistory(conversationId: string): Promise<{
       for (const block of blocks) {
         if (block.kind !== "tool_result") continue;
         if (!presentCallIds.has(block.call_id)) continue;
-        out.push(toolResultMessageForPrompt(block.call_id, callNames.get(block.call_id), block.output));
+        const result = toolResultMessageForPrompt(block.call_id, callNames.get(block.call_id), block.output, block.todo_reminder);
+        out.push(result);
+        if (block.todo_reminder) reminded.add(result);
       }
       const shots = screenshotTurnsOf(blocks, presentCallIds);
       if (shots.length > 0) out.push(await screenshotMessage(shots));
     }
   }
-  return { messages: out, summaryText, omittedAttachments };
+  return { messages: out, summaryText, omittedAttachments, reminded };
 }
 
 /** Attachment blocks in stored order — which is the order they were sent in,

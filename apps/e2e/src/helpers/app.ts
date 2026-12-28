@@ -574,7 +574,7 @@ export async function getMessageTexts(
 export async function getToolResults(
   creds: Pick<Credentials, 'email' | 'password'>,
   conversationId: string,
-): Promise<{ call_id: string; output: string; ok?: boolean; permission?: { by: string; rule?: string; reason?: string; answer?: string; outcome?: string; model?: string; risk?: string } }[]> {
+): Promise<{ call_id: string; output: string; ok?: boolean; todo_reminder?: string; permission?: { by: string; rule?: string; reason?: string; answer?: string; outcome?: string; model?: string; risk?: string } }[]> {
   const token = await apiToken(creds);
   const res = await fetch(`${BASE_URL}/v1/conversations/${conversationId}/messages`, {
     headers: { authorization: `Bearer ${token}` },
@@ -587,6 +587,7 @@ export async function getToolResults(
         call_id?: string;
         output?: string;
         ok?: boolean;
+        todo_reminder?: string;
         permission?: { by: string; rule?: string; reason?: string; answer?: string; outcome?: string; model?: string; risk?: string };
       }[];
     }[];
@@ -594,7 +595,7 @@ export async function getToolResults(
   return body.messages.flatMap((m) =>
     m.content
       .filter((b) => b.kind === 'tool_result')
-      .map((b) => ({ call_id: b.call_id ?? '', output: b.output ?? '', ok: b.ok, ...(b.permission ? { permission: b.permission } : {}) })),
+      .map((b) => ({ call_id: b.call_id ?? '', output: b.output ?? '', ok: b.ok, ...(b.todo_reminder ? { todo_reminder: b.todo_reminder } : {}), ...(b.permission ? { permission: b.permission } : {}) })),
   );
 }
 

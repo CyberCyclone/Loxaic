@@ -40,6 +40,13 @@ describe("checkCompleteParams", () => {
     expect(checked.options).toMatchObject({ toolChoice: "auto", reportProgress: true, thinking: { chat_template_kwargs: { enable_thinking: true } } });
   });
 
+  it("takes a tool choice naming a tool it was sent, and no other", () => {
+    const tools = [{ type: "function", function: { name: "bash", description: "Run", parameters: { type: "object" } } }];
+    expect(checkCompleteParams({ ...base, tools, toolChoice: { name: "bash", extra: 1 } }).options.toolChoice).toEqual({ name: "bash" });
+    for (const toolChoice of [{ name: "rm" }, { name: 1 }, {}, "any", null]) refusal(() => checkCompleteParams({ ...base, tools, toolChoice }));
+    refusal(() => checkCompleteParams({ ...base, toolChoice: { name: "bash" } }));
+  });
+
   it("only runs this device's own models — never a provider reference, never \"default\"", () => {
     expect(refusal(() => checkCompleteParams({ ...base, model: "openrouter::gpt-4o" })).code).toBe("unavailable");
     expect(refusal(() => checkCompleteParams({ ...base, model: "default" })).code).toBe("unavailable");

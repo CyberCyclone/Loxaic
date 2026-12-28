@@ -20,11 +20,13 @@ import { REVIEW_OUTPUT_CONTRACT } from "../review-marker.ts";
  * the request made after "answer now" was watched by nobody: it thought for
  * 43 minutes and never wrote a word.
  */
+import type { ToolChoice } from "../../../inference/provider.ts";
+
 process.env.MOCK_INFERENCE = "true";
 
 /** Every request of a run (never a review's): its messages, JSON-encoded one
  * by one at call time, and what it was sent with. */
-const requests: { messages: string[]; toolChoice?: string; thinking: string }[] = [];
+const requests: { messages: string[]; toolChoice?: ToolChoice; thinking: string }[] = [];
 /** Makes the model one that cannot be told to think less. */
 const seam = vi.hoisted(() => ({ noThinkingLevels: false }));
 

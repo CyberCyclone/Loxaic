@@ -22,9 +22,11 @@ import type { ChatMessage, StreamOptions } from "../../../inference/provider.ts"
  * `streamCompletion` is wrapped to record each request's tool_choice, and —
  * for the one case that needs a model that will not comply — to force prose.
  */
+import type { ToolChoice } from "../../../inference/provider.ts";
+
 process.env.MOCK_INFERENCE = "true";
 
-const requests: { toolChoice?: string }[] = [];
+const requests: { toolChoice?: ToolChoice }[] = [];
 /** Conversations whose every request is answered in prose, required or not. */
 const stubborn = new Set<string>();
 /** Conversations whose nudged request calls a read tool instead of handing
