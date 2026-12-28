@@ -14,6 +14,7 @@ import type {
 } from "@loxaic/types";
 import { LIMITS_ON, lostChildError, parseProgressNote } from "@loxaic/types";
 import type { PermissionMode } from "@loxaic/agent";
+import { jsonbSafe } from "./jsonb-safe.ts";
 import type { SubagentOutcome } from "./subagent-policy.ts";
 import { stripControl } from "../../mcp/sanitize.ts";
 import { combinedText, renderRootInstructions, resolveDecision } from "../../agent/instructions.ts";
@@ -673,7 +674,7 @@ export async function markSubagentEnded(
   error?: string,
 ): Promise<void> {
   const ended: SubAgentInfo = { ...info, status, endedAt: Date.now(), ...(error ? { error } : {}) };
-  await db.update(conversations).set({ subagent: ended, updatedAt: new Date() }).where(eq(conversations.id, childConvId));
+  await db.update(conversations).set({ subagent: jsonbSafe(ended), updatedAt: new Date() }).where(eq(conversations.id, childConvId));
 }
 
 /**

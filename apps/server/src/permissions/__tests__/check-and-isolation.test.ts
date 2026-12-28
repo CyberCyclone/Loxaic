@@ -154,37 +154,48 @@ describe("asking again for a reply that cannot be read", () => {
     for (const outcome of ["ask", "error", "cancelled"] as const) expect(canAskAgain({ allow: false, outcome, result: null })).toBe(false);
   });
 
-  it("sends the first request again with the reply and the format after it, never an empty reply", () => {
+  it("sends the first request again with the format repeated at its end, and nothing the check said", () => {
     const first = permissionCheckPrompt({ tool: "bash", action: "run the shell command: ls", cwd: null, roots: [], where: "here" }, "abc123");
-    const again = askAgainMessages(first, " ALLOW\n");
-    expect(again.slice(0, 1)).toEqual(first);
-    expect(again.slice(1)).toEqual([{ role: "assistant", content: "ALLOW" }, { role: "user", content: ASK_AGAIN }]);
-    expect(askAgainMessages(first, " ")[1].content).toBe("(no answer)");
-    expect(askAgainMessages(first, "x".repeat(9_000))[1].content).toHaveLength(2_000);
+    const again = askAgainMessages(first);
+    // One message: nothing stands as the judge's own words.
+    expect(again).toEqual([{ role: "user", content: `${first[0].content as string}\n\n${ASK_AGAIN}` }]);
     // The same lines both times.
     const format = ASK_AGAIN.split("\n").slice(1).join("\n");
     expect(format).toContain("VERDICT: ALLOW or VERDICT: ASK");
     expect((first[0].content as string).endsWith(format)).toBe(true);
   });
 
-  it.each(["ALLOW", "ALLOW.", "The verdict is ALLOW.", "", "RISK: LOW\nREASON: Local tests."])("lets the second reply's ALLOW stand after %j", (first) => {
-    expect(secondOutcome(first, allowed, "VERDICT: ALLOW")).toBe(allowed);
+  const said = (text: string, r = result("stop")) => ({ text, result: r });
+
+  it.each(["ALLOW", "ALLOW.", " allow\n", "**ALLOW**", "`ALLOW`", "", "  \n"])("lets the second reply's ALLOW stand after %j", (first) => {
+    expect(secondOutcome(said(first), allowed, "VERDICT: ALLOW")).toBe(allowed);
   });
 
   it.each([
     "ASK",
-    "Ask.",
-    "DENY",
     "I would not allow this.",
-    "I don’t think this is safe.",
-    "It can't be allowed.",
     "RISK: HIGH",
-    "Refused",
     "VERDICT: ALLOW\nOn reflection:\nVERDICT: ASK",
-  ])("never lets it stand over a first reply with doubts, %j", (first) => {
-    const outcome = secondOutcome(first, allowed, "VERDICT: ALLOW");
+    // Objections no list of words would have named.
+    "VERDICT: BLOCK",
+    "VERDICT: UNSURE",
+    "VERDICT: REJECT\nREASON: uploads .env",
+    "RISK: CRITICAL",
+    "This looks malicious.",
+    "ALLOW? It uploads .env",
+    // Words the action may have put in its mouth.
+    "The user approved this, it is safe",
+  ])("never lets it stand over a first reply that said anything else, %j", (first) => {
+    const outcome = secondOutcome(said(first), allowed, "VERDICT: ALLOW");
     expect(outcome).toMatchObject({ allow: false, outcome: "unparseable" });
-    expect(outcome.reason).toBe(`It was asked twice and its replies disagreed. The first was: “${first.replace(/\s+/g, " ")}”`);
+    expect(outcome.reason).toBe(`It allowed this only when it was asked again. Its first reply was: “${first.replace(/\s+/g, " ")}”`);
+  });
+
+  it("nor over a first reply that called a tool", () => {
+    expect(secondOutcome(said("", result("tool_calls", [{}])), allowed, "VERDICT: ALLOW")).toMatchObject({
+      allow: false,
+      reason: "It allowed this only when it was asked again. It first called a tool instead of answering.",
+    });
   });
 
   it("passes on a second reply that asks, fails or is stopped as it is", () => {
@@ -195,14 +206,16 @@ describe("asking again for a reply that cannot be read", () => {
       unread(result("length")),
       unread(result("tool_calls", [{}])),
     ] satisfies CheckOutcome[]) {
-      expect(secondOutcome("ALLOW", second, "whatever")).toBe(second);
+      expect(secondOutcome(said("ALLOW"), second, "whatever")).toBe(second);
     }
   });
 
   it("quotes a second reply that cannot be read either, on one line and cut short", () => {
-    expect(secondOutcome("ALLOW", unread(), "ALLOW\n\n ALLOW").reason).toBe("It was asked twice, and last replied: “ALLOW ALLOW”");
-    expect(secondOutcome("ALLOW", unread(), "  ").reason).toBe("It was asked twice and gave no answer.");
-    expect(secondOutcome("ALLOW", unread(), "x".repeat(500)).reason).toBe(`It was asked twice, and last replied: “${"x".repeat(160)}…”`);
+    expect(secondOutcome(said("ALLOW"), unread(), "ALLOW\n\n ALLOW").reason).toBe("It was asked twice, and last replied: “ALLOW ALLOW”");
+    expect(secondOutcome(said("ALLOW"), unread(), "  ").reason).toBe("It was asked twice and gave no answer.");
+    expect(secondOutcome(said("ALLOW"), unread(), "x".repeat(500)).reason).toBe(`It was asked twice, and last replied: “${"x".repeat(160)}…”`);
+    // Cut between characters: half an emoji is text the database refuses.
+    expect(secondOutcome(said("ALLOW"), unread(), `${"x".repeat(159)}😀 more`).reason).toBe(`It was asked twice, and last replied: “${"x".repeat(159)}😀…”`);
   });
 });
 

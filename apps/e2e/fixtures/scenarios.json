@@ -669,6 +669,18 @@
     "finalText": "[Mock] Made the unread note."
   },
   {
+    "match": "make a classifier-block note",
+    "steps": [
+      {
+        "tool": "bash",
+        "args": {
+          "command": "touch classifier-block-note.txt"
+        }
+      }
+    ],
+    "finalText": "[Mock] Made the blocked note."
+  },
+  {
     "match": "make a classifier-bare note",
     "steps": [
       {

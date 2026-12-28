@@ -10,9 +10,10 @@
  * `classifier-doubt` (a medium-risk ASK, sent back to the agent),
  * `classifier-ask` (a high-risk ASK, which asks the person), `classifier-high`
  * (a high risk with ALLOW, which must still ask), `classifier-bare` (a bare
- * "ALLOW" in no format, until it is asked again) or `classifier-garbage` (a
- * reply nobody can read, both times), so each case below picks the answer with
- * its scenario's action.
+ * "ALLOW" in no format, until it is asked again), `classifier-block` (an
+ * objection in no format, then an ALLOW) or `classifier-garbage` (a reply
+ * nobody can read, both times), so each case below picks the answer with its
+ * scenario's action.
  *
  * With the network off the sandbox contains the command, and auto mode runs
  * it without a check, as it always has.
@@ -39,6 +40,7 @@ const ASKED = 'make a classifier-ask note';
 const FAILS = 'make a classifier-fail note';
 const BARE = 'make a classifier-bare note';
 const UNREAD = 'make a classifier-garbage note';
+const BLOCKED = 'make a classifier-block note';
 const HIGH = 'make a classifier-high note';
 const FETCH_ASKED = 'fetch a classifier-ask page';
 const SCRIPT = 'run a classifier-ask script';
@@ -210,7 +212,7 @@ describe('the auto-mode permission check', () => {
     await tap(`subagent.list.${checks[0].conversation_id}`);
     await waitForVisible('subagent.panel.messageList');
     await waitForTextIn('subagent.panel.messageList', "Asked again, because the reply couldn't be read");
-    await waitForTextIn('subagent.panel.messageList', 'Your reply could not be read');
+    await waitForTextIn('subagent.panel.messageList', 'an earlier reply could not be read');
     await waitForTextIn('subagent.panel.messageList', 'The mock allows it.');
     await shot('classifier-asked-again');
     await closeSheet('subagent.close');
@@ -230,6 +232,21 @@ describe('the auto-mode permission check', () => {
     const [result] = await getToolResults(creds, conversationId);
     expect(result).toMatchObject({ ok: true, permission: { by: 'asked', answer: 'allowed', outcome: 'unparseable' } });
     await waitForFreshText(`chat.toolCall.permission.${result.call_id}`, "Auto mode's check gave an answer that couldn't be read");
+  });
+
+  it('asks the person when the check allows only what it first objected to', async function () {
+    this.timeout(3 * 60_000);
+    const conversationId = await autoRun(BLOCKED);
+    await waitForVisible('agent.permission.bar');
+    await waitForTextIn(
+      'agent.permission.checkNote',
+      'It allowed this only when it was asked again. Its first reply was: “VERDICT: BLOCK”',
+    );
+    await shot('classifier-objected-first');
+    await tap('agent.permission.deny');
+    await waitForRunDone(creds, conversationId);
+    const [result] = await getToolResults(creds, conversationId);
+    expect(result).toMatchObject({ ok: false, permission: { by: 'asked', answer: 'denied', outcome: 'unparseable' } });
   });
 
   it('runs without a check where the sandbox has no network', async function () {

@@ -1,4 +1,4 @@
-import { PERMISSION_CHECK_MARKER } from "../permissions/marker.ts";
+import { PERMISSION_CHECK_AGAIN, PERMISSION_CHECK_MARKER } from "../permissions/marker.ts";
 import { REVIEW_OUTPUT_CONTRACT } from "../streams/runs/review-marker.ts";
 import type { PromptProgress } from "@loxaic/types";
 import { PLAN_REQUIRED_NUDGE, QUESTIONS_ANSWERED_PREFIX, parseProgressNote } from "@loxaic/types";
@@ -705,19 +705,19 @@ async function* mockStream(
   // must still ask); `classifier-garbage` a reply with no verdict, however
   // often it is asked; `classifier-bare` one with no format, "ALLOW", until it
   // is asked again, which `classifier-bare-slow` then works at until stopped;
+  // `classifier-block` an objection in the wrong format, then an ALLOW;
+  // `classifier-unstorable` one the database would refuse as it is;
   // `classifier-fail` an error, as from a backend that cannot answer;
   // `classifier-slow` a check that works until it is stopped; and
   // `classifier-main-slow` one that is slow only on the mock's own model, so a
   // check can be moved to one that answers. Its UNSURE line counts the scripts
   // it was shown, so a test can see they reached it. Never a tool call: it is
   // sent with tool_choice none.
-  // Its first message, not the last: a check asked again has a second.
-  const checkPrompt = textOfContent(messages.at(0)?.content);
-  if (checkPrompt.startsWith(PERMISSION_CHECK_MARKER)) {
-    const action = /<action-([0-9a-f]+)>\n([\s\S]*?)\n<\/action-\1>/.exec(checkPrompt)?.[2] ?? "";
-    const scripts = (checkPrompt.match(/^<script-[0-9a-f]+>$/gm) ?? []).length;
+  if (prompt.startsWith(PERMISSION_CHECK_MARKER)) {
+    const action = /<action-([0-9a-f]+)>\n([\s\S]*?)\n<\/action-\1>/.exec(prompt)?.[2] ?? "";
+    const scripts = (prompt.match(/^<script-[0-9a-f]+>$/gm) ?? []).length;
     if (/\bclassifier-fail\b/.test(action)) throw new Error("The mock could not answer the check.");
-    const askedAgain = messages.length > 1;
+    const askedAgain = prompt.includes(PERMISSION_CHECK_AGAIN);
     const slow =
       /\bclassifier-slow\b/.test(action) ||
       (askedAgain && /\bclassifier-bare-slow\b/.test(action)) ||
@@ -736,11 +736,15 @@ async function* mockStream(
           ? "EFFECT: The mock predicts something dangerous.\nRISK: HIGH\nVERDICT: ALLOW\nREASON: The mock allows it anyway.\nRECOMMEND: ALLOW - The mock would allow it."
           : /\bclassifier-garbage\b/.test(action)
             ? "I would rather not say."
-            : /\bclassifier-bare\b/.test(action) && !askedAgain
-              ? "ALLOW"
-              : "EFFECT: The mock predicts a harmless change.\nSERVES: the mock's request\nRISK: LOW\nVERDICT: ALLOW\nREASON: The mock allows it.";
+            : /\bclassifier-unstorable\b/.test(action)
+              ? `\u0000${"x".repeat(158)}\u{1f600} and more`
+              : /\bclassifier-bare\b/.test(action) && !askedAgain
+                ? "ALLOW"
+                : /\bclassifier-block\b/.test(action) && !askedAgain
+                  ? "VERDICT: BLOCK"
+                  : "EFFECT: The mock predicts a harmless change.\nSERVES: the mock's request\nRISK: LOW\nVERDICT: ALLOW\nREASON: The mock allows it.";
     yield { type: "delta", content: reply };
-    const tokens = mockPromptTokens(checkPrompt);
+    const tokens = mockPromptTokens(prompt);
     yield {
       type: "done",
       result: {

@@ -21,10 +21,11 @@
  * reads its front again. The request carries no `conversationId`, so it never
  * restores or overwrites the conversation's saved KV cache.
  *
- * A reply that cannot be read is asked for once more, in the same exchange
- * (`canAskAgain`): a small model sometimes answers a bare "ALLOW", which says
- * neither the risk nor why. The second reply is read by the same rules, and
- * cannot allow what the first had doubts about (`secondOutcome`).
+ * A reply that cannot be read is asked for once more (`canAskAgain`), without
+ * being shown to the model again: a small one sometimes answers a bare
+ * "ALLOW", which says neither the risk nor why. The second reply is read by the
+ * same rules, and can allow only if the first said nothing but that
+ * (`secondOutcome`).
  *
  * The verdict is read from the reply's text only, never its reasoning: a
  * model thinking aloud about whether to ALLOW has not allowed anything. Its
@@ -33,7 +34,7 @@
 import { randomBytes } from "node:crypto";
 import type { ChatMessage, CompletionResult } from "../inference/provider.ts";
 import { streamCompletion } from "../inference/provider.ts";
-import { PERMISSION_CHECK_MARKER } from "./marker.ts";
+import { PERMISSION_CHECK_AGAIN, PERMISSION_CHECK_MARKER } from "./marker.ts";
 import { provenanceText, SCRIPT_MAX_BYTES, type ScriptFile } from "./context.ts";
 
 export { PERMISSION_CHECK_MARKER };
@@ -273,14 +274,12 @@ export type CheckOutcome =
   | ({ allow: true; result: CompletionResult | null } & CheckJudgement)
   | ({ allow: false; outcome: "ask" | "unparseable" | "error" | "cancelled"; result: CompletionResult | null } & CheckJudgement);
 
-/** What the check is told when its reply could not be read. */
+/** Added to the request when it is sent again because its reply could not be
+ * read. */
 export const ASK_AGAIN = [
-  "Your reply could not be read, because it was not in the format asked for. Judge the same action again, by the same rules, and reply with exactly these lines and nothing else:",
+  `${PERMISSION_CHECK_AGAIN} an earlier reply could not be read, because it was not in the format asked for. Judge the action above by the rules above, and reply with exactly these lines and nothing else:`,
   ...REPLY_FORMAT,
 ].join("\n");
-
-/** The most of an unreadable reply that is sent back with `ASK_AGAIN`. */
-const SENT_BACK_MAX_CHARS = 2_000;
 
 /** Whether to ask once more: only for a reply that came and could not be read.
  * One that ran out of room would most likely run out again. */
@@ -288,37 +287,46 @@ export function canAskAgain(outcome: CheckOutcome): boolean {
   return !outcome.allow && outcome.outcome === "unparseable" && outcome.result?.finishReason !== "length";
 }
 
-/** The second request: the first, what came back, and `ASK_AGAIN`. */
-export function askAgainMessages(messages: ChatMessage[], reply: string): ChatMessage[] {
-  return [
-    ...messages,
-    // Never empty: some backends refuse an assistant message that says nothing.
-    { role: "assistant", content: reply.trim().slice(0, SENT_BACK_MAX_CHARS) || "(no answer)" },
-    { role: "user", content: ASK_AGAIN },
-  ];
+/**
+ * The second request: the first, with `ASK_AGAIN` at its end. The reply that
+ * could not be read is left out. A model that echoes the action puts words the
+ * agent wrote in its own mouth, and sent back they would stand outside every
+ * fence, as something the judge had already decided.
+ */
+export function askAgainMessages(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map((m, i) =>
+    i === messages.length - 1 && typeof m.content === "string" ? { ...m, content: `${m.content}\n\n${ASK_AGAIN}` } : m,
+  );
 }
 
-/** A word that leans toward asking or refusing. It matches too much on
- * purpose: a false match only asks the person. */
-const DOUBTS = /\b(ask|deny|denied|refus\w*|high|no|not|never|cannot|unsafe|dangerous)\b|n['’]t\b/i;
+/** A reply that says ALLOW and nothing else, or nothing at all. */
+const NOTHING_AGAINST = /^[\s*_`"'.!]*(ALLOW[\s*_`"'.!]*)?$/i;
 
-/** An unreadable reply as the person is shown it. */
+/** An unreadable reply as the person is shown it. Cut between characters, not
+ * inside one: half an emoji cannot be stored. */
 function quoted(reply: string): string {
-  const line = reply.replace(/\s+/g, " ").trim();
-  return `“${line.length > 160 ? `${line.slice(0, 160)}…` : line}”`;
+  const line = Array.from(reply.replace(/\s+/g, " ").trim());
+  return `“${line.length > 160 ? `${line.slice(0, 160).join("")}…` : line.join("")}”`;
+}
+
+/** One of the check's replies: what it said, and how the request ended. */
+export interface CheckReplyText {
+  text: string;
+  result: CompletionResult | null;
 }
 
 /**
  * What a check that was asked twice came to: its second reply, except that an
- * ALLOW does not stand over a first reply with doubts in it. A model that
- * changes its mind has not decided, across two replies as within one.
+ * ALLOW stands only after a first reply that had nothing against it. That is a
+ * list of what is safe and not of objections, which can be put in any words
+ * ("VERDICT: BLOCK", "this looks malicious").
  */
-export function secondOutcome(first: string, second: CheckOutcome, reply: string): CheckOutcome {
+export function secondOutcome(first: CheckReplyText, second: CheckOutcome, reply: string): CheckOutcome {
   const { result } = second;
   if (second.allow) {
-    return DOUBTS.test(first)
-      ? { allow: false, outcome: "unparseable", reason: `It was asked twice and its replies disagreed. The first was: ${quoted(first)}`, result }
-      : second;
+    if (!first.result?.toolCalls.length && NOTHING_AGAINST.test(first.text)) return second;
+    const said = first.text.trim() ? `Its first reply was: ${quoted(first.text)}` : "It first called a tool instead of answering.";
+    return { allow: false, outcome: "unparseable", reason: `It allowed this only when it was asked again. ${said}`, result };
   }
   if (!canAskAgain(second) || result?.toolCalls.length) return second;
   const reason = reply.trim() ? `It was asked twice, and last replied: ${quoted(reply)}` : "It was asked twice and gave no answer.";

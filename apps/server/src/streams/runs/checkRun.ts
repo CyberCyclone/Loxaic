@@ -406,8 +406,8 @@ export async function runCheck<T>(input: {
       author_user_id: null,
     });
     own.emit({ kind: "message.end", message_id: againId, status: "complete" });
-    const second = await ask(askAgainMessages(input.prompt, first.reply.text), againId);
-    return finish(secondOutcome(first.reply.text, second.outcome, second.reply.text));
+    const second = await ask(askAgainMessages(input.prompt), againId);
+    return finish(secondOutcome(first.reply, second.outcome, second.reply.text));
   };
 
   const record = async (outcome: CheckOutcome): Promise<void> => {
@@ -415,7 +415,8 @@ export async function runCheck<T>(input: {
     const failed = !outcome.allow && (outcome.outcome === "error" || outcome.outcome === "unparseable");
     const status: Exclude<SubAgentStatus, "running"> =
       !outcome.allow && outcome.outcome === "cancelled" ? "cancelled" : failed ? "error" : "complete";
-    const error = failed ? outcome.reason : undefined;
+    // May quote the model or its backend.
+    const error = failed && outcome.reason ? jsonbSafe(outcome.reason) : undefined;
     const last = replies.at(-1);
     if (last) {
       // An answer that could not be read is still a finished reply: it is the

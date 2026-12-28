@@ -341,6 +341,32 @@ describe("a check whose first reply cannot be read", () => {
     await ended(convId);
   }, 30_000);
 
+  it("asks the person when it allows only what it first objected to", async () => {
+    const convId = await newConversation();
+    const streamId = await start(convId, [bash("touch classifier-block.txt")]);
+    const request = await asked(streamId);
+    expect(request.check).toMatchObject({
+      outcome: "unparseable",
+      reason: "It allowed this only when it was asked again. Its first reply was: “VERDICT: BLOCK”",
+    });
+    await answer(streamId, request.call_id, false);
+    await ended(convId);
+  }, 30_000);
+
+  it("is recorded as ended when its reply holds text the database cannot", async () => {
+    const convId = await newConversation();
+    const streamId = await start(convId, [bash("touch classifier-unstorable.txt")]);
+    const request = await asked(streamId);
+    const [check] = await childrenOf([convId]);
+    expect(await waitFor("the check to be recorded", async () => {
+      const info = await infoOf(check.id);
+      return info?.status === "running" ? null : info;
+    })).toMatchObject({ status: "error", error: `It was asked twice, and last replied: “\ufffd${"x".repeat(158)}😀…”` });
+    expect(await said(check.id)).toHaveLength(4);
+    await answer(streamId, request.call_id, false);
+    await ended(convId);
+  }, 30_000);
+
   it("can be stopped while it is asked again, and keeps the reply it had", async () => {
     const convId = await newConversation();
     const streamId = await start(convId, [bash("touch classifier-bare-slow.txt")]);
