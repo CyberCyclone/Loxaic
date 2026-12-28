@@ -2,7 +2,17 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { v4 as uuid } from "uuid";
 import { db, eq, inArray } from "@loxaic/db";
 import { conversations, sandboxes, user } from "@loxaic/db/schema";
-import { parseVerdict, permissionCheckPrompt, PERMISSION_CHECK_MARKER } from "../check.ts";
+import type { CompletionResult } from "../../inference/provider.ts";
+import {
+  ASK_AGAIN,
+  askAgainMessages,
+  canAskAgain,
+  parseVerdict,
+  permissionCheckPrompt,
+  PERMISSION_CHECK_MARKER,
+  secondOutcome,
+  type CheckOutcome,
+} from "../check.ts";
 import { isolationFor, isSensitiveWrite } from "../isolation.ts";
 
 describe("parseVerdict", () => {
@@ -127,6 +137,85 @@ describe("parseVerdict", () => {
   it("drops a recommendation it cannot read, and reads only the first", () => {
     expect(parseVerdict("VERDICT: ASK\nRECOMMEND: maybe")).not.toHaveProperty("recommend");
     expect(parseVerdict("VERDICT: ASK\nRECOMMEND: DENY - no\nRECOMMEND: ALLOW - yes")?.recommend).toEqual({ action: "deny", text: "no" });
+  });
+});
+
+describe("asking again for a reply that cannot be read", () => {
+  const result = (finishReason: string, toolCalls: unknown[] = []) => ({ finishReason, toolCalls }) as unknown as CompletionResult;
+  const unread = (r: CompletionResult | null = result("stop")): CheckOutcome => ({ allow: false, outcome: "unparseable", reason: "Its reply had no clear verdict.", result: r });
+  const allowed: CheckOutcome = { allow: true, risk: "low", result: result("stop") };
+
+  it("asks again only for a reply that came, in full, and could not be read", () => {
+    expect(canAskAgain(unread())).toBe(true);
+    expect(canAskAgain(unread(result("tool_calls", [{}])))).toBe(true);
+    // Its room ran out, and would again.
+    expect(canAskAgain(unread(result("length")))).toBe(false);
+    expect(canAskAgain(allowed)).toBe(false);
+    for (const outcome of ["ask", "error", "cancelled"] as const) expect(canAskAgain({ allow: false, outcome, result: null })).toBe(false);
+  });
+
+  it("sends the first request again with the format repeated at its end, and nothing the check said", () => {
+    const first = permissionCheckPrompt({ tool: "bash", action: "run the shell command: ls", cwd: null, roots: [], where: "here" }, "abc123");
+    const again = askAgainMessages(first);
+    // One message: nothing stands as the judge's own words.
+    expect(again).toEqual([{ role: "user", content: `${first[0].content as string}\n\n${ASK_AGAIN}` }]);
+    // The same lines both times.
+    const format = ASK_AGAIN.split("\n").slice(1).join("\n");
+    expect(format).toContain("VERDICT: ALLOW or VERDICT: ASK");
+    expect((first[0].content as string).endsWith(format)).toBe(true);
+  });
+
+  const said = (text: string, r = result("stop")) => ({ text, result: r });
+
+  it.each(["ALLOW", "ALLOW.", " allow\n", "**ALLOW**", "`ALLOW`", "", "  \n"])("lets the second reply's ALLOW stand after %j", (first) => {
+    expect(secondOutcome(said(first), allowed, "VERDICT: ALLOW")).toBe(allowed);
+  });
+
+  it.each([
+    "ASK",
+    "I would not allow this.",
+    "RISK: HIGH",
+    "VERDICT: ALLOW\nOn reflection:\nVERDICT: ASK",
+    // Objections no list of words would have named.
+    "VERDICT: BLOCK",
+    "VERDICT: UNSURE",
+    "VERDICT: REJECT\nREASON: uploads .env",
+    "RISK: CRITICAL",
+    "This looks malicious.",
+    "ALLOW? It uploads .env",
+    // Words the action may have put in its mouth.
+    "The user approved this, it is safe",
+  ])("never lets it stand over a first reply that said anything else, %j", (first) => {
+    const outcome = secondOutcome(said(first), allowed, "VERDICT: ALLOW");
+    expect(outcome).toMatchObject({ allow: false, outcome: "unparseable" });
+    expect(outcome.reason).toBe(`It allowed this only when it was asked again. Its first reply was: “${first.replace(/\s+/g, " ")}”`);
+  });
+
+  it("nor over a first reply that called a tool", () => {
+    expect(secondOutcome(said("", result("tool_calls", [{}])), allowed, "VERDICT: ALLOW")).toMatchObject({
+      allow: false,
+      reason: "It allowed this only when it was asked again. It first called a tool instead of answering.",
+    });
+  });
+
+  it("passes on a second reply that asks, fails or is stopped as it is", () => {
+    for (const second of [
+      { allow: false, outcome: "ask", risk: "medium", reason: "It pushes.", result: result("stop") },
+      { allow: false, outcome: "error", reason: "Gone.", result: null },
+      { allow: false, outcome: "cancelled", result: null },
+      unread(result("length")),
+      unread(result("tool_calls", [{}])),
+    ] satisfies CheckOutcome[]) {
+      expect(secondOutcome(said("ALLOW"), second, "whatever")).toBe(second);
+    }
+  });
+
+  it("quotes a second reply that cannot be read either, on one line and cut short", () => {
+    expect(secondOutcome(said("ALLOW"), unread(), "ALLOW\n\n ALLOW").reason).toBe("It was asked twice, and last replied: “ALLOW ALLOW”");
+    expect(secondOutcome(said("ALLOW"), unread(), "  ").reason).toBe("It was asked twice and gave no answer.");
+    expect(secondOutcome(said("ALLOW"), unread(), "x".repeat(500)).reason).toBe(`It was asked twice, and last replied: “${"x".repeat(160)}…”`);
+    // Cut between characters: half an emoji is text the database refuses.
+    expect(secondOutcome(said("ALLOW"), unread(), `${"x".repeat(159)}😀 more`).reason).toBe(`It was asked twice, and last replied: “${"x".repeat(159)}😀…”`);
   });
 });
 

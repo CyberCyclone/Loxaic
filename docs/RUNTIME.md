@@ -274,7 +274,8 @@ what it recommends.
 A clear yes runs the command. A no at low or medium risk goes back to the agent
 with the reason, so it can find another way; the third in a row asks the user,
 and the count starts again after that.
-A high risk, or no clear answer, asks the user at once. Every call the check
+An answer that cannot be read is asked for once more, in the same check. A high
+risk, or still no readable answer, asks the user at once. Every call the check
 judged keeps its verdict and reason on its card, including what the user
 answered.
 

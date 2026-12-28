@@ -4,7 +4,15 @@ import { conversations, messages, usageRecords } from "@loxaic/db/schema";
 import type { CheckEndOutcome, ContentBlock, PermissionMode, SubAgentInfo, SubAgentStatus, TurnUsage } from "@loxaic/types";
 import type { ChatMessage, CompletionResult } from "../../inference/provider.ts";
 import { acquireRunSlot, type RunSlot } from "../../inference/scheduler.ts";
-import { checkMaxTokens, runPermissionCheck, type CheckOutcome } from "../../permissions/check.ts";
+import {
+  ASK_AGAIN,
+  askAgainMessages,
+  canAskAgain,
+  checkMaxTokens,
+  runPermissionCheck,
+  secondOutcome,
+  type CheckOutcome,
+} from "../../permissions/check.ts";
 import type { ReviewerTarget } from "../../permissions/reviewer-target.ts";
 import type { StreamProducer } from "../broker.ts";
 import { getStreamBroker } from "../index.ts";
@@ -30,7 +38,7 @@ import { turnDraftUsage, usageRecordValues } from "./usage-record.ts";
  * its prompt, thinking and reply are rows a person reads in the same panel, on
  * a stream of its own, and access, deletion, reload and the cleanup after a
  * restart are a sub-agent's already. It is not a run of the tool loop: one
- * request, no tools, nothing replayed.
+ * request, no tools, and a second only when the first reply could not be read.
  *
  * It always belongs to the thread, even when the call it judges is a
  * sub-agent's: `authz.ts` follows one parent and no further.
@@ -150,8 +158,19 @@ export interface CheckRun<T> {
   recorded: Promise<void>;
 }
 
+/** One of the check's replies, as far as it has got. Kept outside the request,
+ * so that a check that is cut short is still stored with what it had. */
+interface CheckReply {
+  id: string;
+  parentId: string;
+  lamport: number;
+  text: string;
+  thinking: string;
+  result: CompletionResult | null;
+}
+
 /** The reply as it is stored and shown: thinking, then what it said. */
-function replyBlocks(thinking: string, text: string): ContentBlock[] {
+function replyBlocks({ thinking, text }: CheckReply): ContentBlock[] {
   return [
     ...(thinking.trim() ? [{ kind: "thinking" as const, text: thinking }] : []),
     ...(text.trim() ? [{ kind: "text" as const, text }] : []),
@@ -209,11 +228,10 @@ export async function runCheck<T>(input: {
   const conversationId = uuid();
   const streamId = uuid();
   const promptId = uuid();
-  const replyId = uuid();
+  const againId = uuid();
   const startedAt = Date.now();
   const label = subagentLabel(subject.label);
   const promptText = jsonbSafe(input.kept);
-  const promptChars = input.prompt.reduce((n, m) => n + (typeof m.content === "string" ? m.content.length : 0), 0);
   const info: SubAgentInfo = {
     role: "check",
     description: label,
@@ -330,38 +348,66 @@ export async function runCheck<T>(input: {
   type Finished = CheckRun<T>;
   const finish = (outcome: CheckOutcome): Finished => ({ decided: input.decide(outcome), recorded: record(outcome) });
 
-  // What it has said so far, kept outside the request so that a check that is
-  // cut short is still stored with what it had.
-  const reply = { text: "", thinking: "", started: false };
-  const send = async (): Promise<Finished> => {
-    reply.started = true;
-    producer.emit({ kind: "iteration", n: 1 });
+  const replies: CheckReply[] = [];
+  const ask = async (messages: ChatMessage[], parentId: string): Promise<{ outcome: CheckOutcome; reply: CheckReply }> => {
+    const n = replies.length + 1;
+    // After the message it answers: the prompt, or the second asking.
+    const reply: CheckReply = { id: uuid(), parentId, lamport: startedAt + 2 * n - 1, text: "", thinking: "", result: null };
+    replies.push(reply);
+    producer.emit({ kind: "iteration", n });
     own.emit({
       kind: "message.start",
-      message_id: replyId,
+      message_id: reply.id,
       author_type: "assistant",
-      parent_id: promptId,
-      lamport: startedAt + 1,
+      parent_id: parentId,
+      lamport: reply.lamport,
       model: target.model,
       started_at: Date.now(),
     });
+    const promptChars = messages.reduce((sum, m) => sum + (typeof m.content === "string" ? m.content.length : 0), 0);
     const outcome = await runPermissionCheck({
       model: target.model,
       userId: subject.userId,
-      messages: input.prompt,
+      messages,
       thinking: target.thinking,
       maxTokens: checkMaxTokens(target.limits, promptChars),
       signal: abort.signal,
       onText: (text) => {
         reply.text += text;
-        own.emit({ kind: "text.delta", message_id: replyId, text });
+        own.emit({ kind: "text.delta", message_id: reply.id, text });
       },
       onThinking: (text) => {
         reply.thinking += text;
-        own.emit({ kind: "thinking.delta", message_id: replyId, text });
+        own.emit({ kind: "thinking.delta", message_id: reply.id, text });
       },
     });
-    return finish(outcome);
+    reply.result = outcome.result;
+    return { outcome, reply };
+  };
+  const endReply = (reply: CheckReply, status: "complete" | "cancelled" | "error", error?: string) => {
+    const usage = reply.result ? usageOf(reply.result) : undefined;
+    if (usage) producer.emit({ kind: "message.usage", message_id: reply.id, usage });
+    own.emit({ kind: "message.end", message_id: reply.id, status, ...(usage ? { usage } : {}), ...(error ? { error } : {}) });
+  };
+  const againLamport = startedAt + 2;
+  const send = async (): Promise<Finished> => {
+    const first = await ask(input.prompt, promptId);
+    if (!canAskAgain(first.outcome)) return finish(first.outcome);
+    // Stopped as its reply ended: there is nobody to ask again for.
+    if (abort.signal.aborted) return finish({ allow: false, outcome: "cancelled", result: first.outcome.result });
+    endReply(first.reply, "complete");
+    own.emit({
+      kind: "message.start",
+      message_id: againId,
+      author_type: "user",
+      parent_id: first.reply.id,
+      lamport: againLamport,
+      text: ASK_AGAIN,
+      author_user_id: null,
+    });
+    own.emit({ kind: "message.end", message_id: againId, status: "complete" });
+    const second = await ask(askAgainMessages(input.prompt), againId);
+    return finish(secondOutcome(first.reply, second.outcome, second.reply.text));
   };
 
   const record = async (outcome: CheckOutcome): Promise<void> => {
@@ -370,54 +416,73 @@ export async function runCheck<T>(input: {
     const status: Exclude<SubAgentStatus, "running"> =
       !outcome.allow && outcome.outcome === "cancelled" ? "cancelled" : failed ? "error" : "complete";
     const error = failed ? outcome.reason : undefined;
-    const { result } = outcome;
-    const usage = result ? usageOf(result) : undefined;
-    if (reply.started) {
-      if (usage) producer.emit({ kind: "message.usage", message_id: replyId, usage });
+    const last = replies.at(-1);
+    if (last) {
       // An answer that could not be read is still a finished reply: it is the
       // check that failed, and its card says so.
-      const ended = status === "error" && outcome.result ? "complete" : status;
-      own.emit({
-        kind: "message.end",
-        message_id: replyId,
-        status: ended,
-        ...(usage ? { usage } : {}),
-        ...(ended === "error" && error ? { error } : {}),
+      const ended = status === "error" && last.result ? "complete" : status;
+      const failure = ended === "error" && error ? { error } : {};
+      endReply(last, ended, failure.error);
+      const row = (reply: CheckReply) => ({
+        id: reply.id,
+        conversationId,
+        parentId: reply.parentId,
+        authorType: "assistant" as const,
+        origin: "server" as const,
+        model: target.model,
+        lamport: reply.lamport,
+        content: jsonbSafe(replyBlocks(reply)),
+        createdAt: new Date(),
       });
+      const [first] = replies;
       await db
         .insert(messages)
-        .values({
-          id: replyId,
-          conversationId,
-          parentId: promptId,
-          authorType: "assistant",
-          origin: "server",
-          model: target.model,
-          lamport: startedAt + 1,
-          content: jsonbSafe(replyBlocks(reply.thinking, reply.text)),
-          status: ended,
-          ...(ended === "error" && error ? { error } : {}),
-          createdAt: new Date(),
-        })
+        .values([
+          // Asked again: the first reply was finished, whatever the second did.
+          ...(last !== first
+            ? [
+                { ...row(first), status: "complete" as const },
+                {
+                  id: againId,
+                  conversationId,
+                  parentId: first.id,
+                  authorType: "user" as const,
+                  authorUserId: null,
+                  origin: "server" as const,
+                  lamport: againLamport,
+                  content: [{ kind: "text", text: ASK_AGAIN }] satisfies ContentBlock[],
+                  status: "complete" as const,
+                  createdAt: new Date(),
+                },
+              ]
+            : []),
+          { ...row(last), status: ended, ...failure },
+        ])
         .catch((err: unknown) => {
           console.warn(`could not store a permission check's reply: ${(err as Error).message}`);
         });
     }
-    if (result) {
-      // Real tokens, so recorded; never mistaken for a turn (`purpose`).
+    // Real tokens, so recorded, one row a request; never mistaken for a turn
+    // (`purpose`).
+    const spent = replies.flatMap(({ result }) =>
+      result
+        ? [
+            usageRecordValues({
+              userId: subject.userId,
+              conversationId,
+              messageId: null,
+              runId: streamId,
+              model: target.model,
+              result,
+              purpose: "permission_check",
+            }),
+          ]
+        : [],
+    );
+    if (spent.length > 0) {
       await db
         .insert(usageRecords)
-        .values(
-          usageRecordValues({
-            userId: subject.userId,
-            conversationId,
-            messageId: null,
-            runId: streamId,
-            model: target.model,
-            result,
-            purpose: "permission_check",
-          }),
-        )
+        .values(spent)
         .catch((err: unknown) => {
           console.warn(`could not record a permission check's usage: ${(err as Error).message}`);
         });

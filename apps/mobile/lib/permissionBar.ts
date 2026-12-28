@@ -201,7 +201,7 @@ export function permissionCheckNote(check: PermissionCheckNote | undefined): str
     case 'timeout':
       return `Auto mode's permission check took too long, so it is asking you, with no recommendation.${because}`;
     case 'unparseable':
-      return `Auto mode's permission check gave no clear answer, so it is asking you, with no recommendation.${because}`;
+      return `Auto mode's permission check gave an answer that couldn't be read, so it is asking you, with no recommendation.${because}`;
     case 'error':
       return `Auto mode's permission check could not run, so it is asking you, with no recommendation.${because}`;
     case 'cancelled':
@@ -339,7 +339,9 @@ export function permissionBadge(permission: ToolPermission | undefined): string 
             ? "Answered before auto mode's check had decided"
             : permission.outcome === 'cancelled'
               ? "Auto mode's check was stopped"
-              : "Auto mode's check could not decide";
+              : permission.outcome === 'unparseable'
+                ? "Auto mode's check gave an answer that couldn't be read"
+                : "Auto mode's check could not decide";
       return [lead + said, answer].filter((p): p is string => p !== null).join(' · ');
     }
     case 'denied':

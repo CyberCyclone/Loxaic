@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { PermissionCheckNote } from '@loxaic/api-client';
 import type { CheckingCall, PendingApproval } from './pendingWaits';
-import { canChangeReviewer, canRecheck, checkingWith, panelWait, sameWait, shownWait, takesAnswer } from './permissionChecks';
+import { canChangeReviewer, canRecheck, checkingWith, checkMessages, panelWait, sameWait, shownWait, takesAnswer } from './permissionChecks';
 import type { SubAgentView } from './subAgents';
+import type { Message } from './types';
 
 const note = (outcome: PermissionCheckNote['outcome']): PermissionCheckNote => ({ by: 'classifier', outcome });
 const approval = (over: Partial<PendingApproval> = {}): PendingApproval => ({ callId: 'c1', tool: 'bash', args: {}, streamId: 's1', ...over });
@@ -103,5 +104,23 @@ describe('the panel a check is opened in', () => {
     expect(panelWait(child('a', { approval: { ...approval(), streamId: 'stream-a' } }), nothing, [])).toMatchObject({ kind: 'approval' });
     expect(panelWait(child('a', { checkingCall: checking() }), nothing, [])).toMatchObject({ kind: 'checking' });
     expect(panelWait(child('a'), nothing, [])).toBeNull();
+  });
+});
+
+describe('checkMessages', () => {
+  it('says which question is the first and which was asked again, and leaves the replies alone', () => {
+    const user = (text: string): Message => ({ role: 'user', text });
+    const reply = (text: string): Message => ({ role: 'assistant', text });
+    const answer = reply('ALLOW');
+    const said = checkMessages([user('Judge this'), answer, user('Again'), reply('VERDICT: ALLOW')]);
+    expect(said.map((m) => m.fromAgentNote)).toEqual([
+      'What auto mode asked the check',
+      undefined,
+      "Asked again, because the reply couldn't be read",
+      undefined,
+    ]);
+    expect(said.map((m) => m.fromAgent)).toEqual([true, undefined, true, undefined]);
+    expect(said[1]).toBe(answer);
+    expect(checkMessages([])).toEqual([]);
   });
 });

@@ -653,7 +653,7 @@ describe("the permission check (auto mode outside isolation)", () => {
   it("keeps why the check could not answer on the card", async () => {
     const t = await turn(await newConversation(), "auto", bash("touch classifier-garbage-card.txt"));
     expect(t.results.at(-1)).toMatchObject({
-      permission: { by: "asked", answer: "denied", outcome: "unparseable", reason: "Its reply had no clear verdict." },
+      permission: { by: "asked", answer: "denied", outcome: "unparseable", reason: "It was asked twice, and last replied: “I would rather not say.”" },
     });
   }, 30_000);
 
@@ -666,9 +666,9 @@ describe("the permission check (auto mode outside isolation)", () => {
     expect(checkRequests()).toEqual([]);
   }, 30_000);
 
-  it("asks when the check gives no verdict", async () => {
+  it("asks when the check gives no verdict, asked twice, and quotes what it said", async () => {
     const t = await turn(await newConversation(), "auto", bash("touch classifier-garbage.txt"));
-    expect(t.request).toMatchObject({ check: { by: "classifier", outcome: "unparseable", reason: "Its reply had no clear verdict." } });
+    expect(t.request).toMatchObject({ check: { by: "classifier", outcome: "unparseable", reason: "It was asked twice, and last replied: “I would rather not say.”" } });
   }, 30_000);
 
   it("asks when the check's model fails, saying so", async () => {

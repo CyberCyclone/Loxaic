@@ -113,8 +113,8 @@ describe('bash approvals', () => {
     expect(note({ by: 'classifier', outcome: 'cancelled' })).toBe(
       "Auto mode's permission check was stopped, so it is asking you, with no recommendation.",
     );
-    expect(note({ by: 'classifier', outcome: 'unparseable' })).toBe(
-      "Auto mode's permission check gave no clear answer, so it is asking you, with no recommendation.",
+    expect(note({ by: 'classifier', outcome: 'unparseable', reason: 'It was asked twice, and last replied: “ALLOW”' })).toBe(
+      "Auto mode's permission check gave an answer that couldn't be read, so it is asking you, with no recommendation. It was asked twice, and last replied: “ALLOW”",
     );
     expect(note({ by: 'classifier', outcome: 'error', reason: 'Not sent to their device.' })).toContain('could not run');
     expect(note(undefined)).toBeNull();
@@ -170,6 +170,10 @@ describe('permissionBadge', () => {
       "Answered before auto mode's check had decided · you allowed it",
     ],
     [{ by: 'asked' as const, answer: 'denied' as const, outcome: 'cancelled' as const }, "Auto mode's check was stopped · you denied it"],
+    [
+      { by: 'asked' as const, answer: 'allowed' as const, outcome: 'unparseable' as const, reason: 'It was asked twice, and last replied: “ALLOW”' },
+      "Auto mode's check gave an answer that couldn't be read · It was asked twice, and last replied: “ALLOW” · you allowed it",
+    ],
     [{ by: 'denied' as const, rule: 'rm *' }, 'Denied by your rule `rm *`'],
     [{ by: 'refused' as const }, 'Refused · planning mode runs only read-only commands'],
   ])('%j', (permission, text) => {

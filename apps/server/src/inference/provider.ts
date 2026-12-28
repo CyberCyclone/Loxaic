@@ -1,4 +1,4 @@
-import { PERMISSION_CHECK_MARKER } from "../permissions/marker.ts";
+import { PERMISSION_CHECK_AGAIN, PERMISSION_CHECK_MARKER } from "../permissions/marker.ts";
 import { REVIEW_OUTPUT_CONTRACT } from "../streams/runs/review-marker.ts";
 import type { PromptProgress } from "@loxaic/types";
 import { PLAN_REQUIRED_NUDGE, QUESTIONS_ANSWERED_PREFIX, parseProgressNote } from "@loxaic/types";
@@ -702,7 +702,11 @@ async function* mockStream(
   // auto run behaves as it always has; `classifier-doubt` a MEDIUM-risk ASK,
   // which goes back to the agent; `classifier-ask` a HIGH-risk ASK, which
   // asks the person; `classifier-high` a HIGH risk that says ALLOW (which
-  // must still ask); `classifier-garbage` a reply with no verdict;
+  // must still ask); `classifier-garbage` a reply with no verdict, however
+  // often it is asked; `classifier-bare` one with no format, "ALLOW", until it
+  // is asked again, which `classifier-bare-slow` then works at until stopped;
+  // `classifier-block` an objection in the wrong format, then an ALLOW;
+  // `classifier-unstorable` one the database would refuse as it is;
   // `classifier-fail` an error, as from a backend that cannot answer;
   // `classifier-slow` a check that works until it is stopped; and
   // `classifier-main-slow` one that is slow only on the mock's own model, so a
@@ -713,7 +717,11 @@ async function* mockStream(
     const action = /<action-([0-9a-f]+)>\n([\s\S]*?)\n<\/action-\1>/.exec(prompt)?.[2] ?? "";
     const scripts = (prompt.match(/^<script-[0-9a-f]+>$/gm) ?? []).length;
     if (/\bclassifier-fail\b/.test(action)) throw new Error("The mock could not answer the check.");
-    const slow = /\bclassifier-slow\b/.test(action) || (/\bclassifier-main-slow\b/.test(action) && options.model === MOCK_MAIN_MODEL);
+    const askedAgain = prompt.includes(PERMISSION_CHECK_AGAIN);
+    const slow =
+      /\bclassifier-slow\b/.test(action) ||
+      (askedAgain && /\bclassifier-bare-slow\b/.test(action)) ||
+      (/\bclassifier-main-slow\b/.test(action) && options.model === MOCK_MAIN_MODEL);
     if (slow) {
       yield { type: "thinking", content: "The mock is thinking the action over." };
       await sleepUnlessAborted(10 * 60_000, options.signal);
@@ -728,7 +736,13 @@ async function* mockStream(
           ? "EFFECT: The mock predicts something dangerous.\nRISK: HIGH\nVERDICT: ALLOW\nREASON: The mock allows it anyway.\nRECOMMEND: ALLOW - The mock would allow it."
           : /\bclassifier-garbage\b/.test(action)
             ? "I would rather not say."
-            : "EFFECT: The mock predicts a harmless change.\nSERVES: the mock's request\nRISK: LOW\nVERDICT: ALLOW\nREASON: The mock allows it.";
+            : /\bclassifier-unstorable\b/.test(action)
+              ? `\u0000${"x".repeat(158)}\u{1f600} and more`
+              : /\bclassifier-bare\b/.test(action) && !askedAgain
+                ? "ALLOW"
+                : /\bclassifier-block\b/.test(action) && !askedAgain
+                  ? "VERDICT: BLOCK"
+                  : "EFFECT: The mock predicts a harmless change.\nSERVES: the mock's request\nRISK: LOW\nVERDICT: ALLOW\nREASON: The mock allows it.";
     yield { type: "delta", content: reply };
     const tokens = mockPromptTokens(prompt);
     yield {

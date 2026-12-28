@@ -1,5 +1,5 @@
 /**
- * The auto-mode permission check: one model request that judges an action the
+ * The auto-mode permission check: a model request that judges an action the
  * person's rules and the read-only set do not settle — a command
  * (bash/policy.ts's `classify`), a write outside the workspace, a web fetch —
  * and says whether it may run unasked. Anything short of a clear ALLOW does
@@ -21,6 +21,12 @@
  * reads its front again. The request carries no `conversationId`, so it never
  * restores or overwrites the conversation's saved KV cache.
  *
+ * A reply that cannot be read is asked for once more (`canAskAgain`), without
+ * being shown to the model again: a small one sometimes answers a bare
+ * "ALLOW", which says neither the risk nor why. The second reply is read by the
+ * same rules, and can allow only if the first said nothing but that
+ * (`secondOutcome`).
+ *
  * The verdict is read from the reply's text only, never its reasoning: a
  * model thinking aloud about whether to ALLOW has not allowed anything. Its
  * recommendation to the person never decides anything either.
@@ -28,7 +34,7 @@
 import { randomBytes } from "node:crypto";
 import type { ChatMessage, CompletionResult } from "../inference/provider.ts";
 import { streamCompletion } from "../inference/provider.ts";
-import { PERMISSION_CHECK_MARKER } from "./marker.ts";
+import { PERMISSION_CHECK_AGAIN, PERMISSION_CHECK_MARKER } from "./marker.ts";
 import { provenanceText, SCRIPT_MAX_BYTES, type ScriptFile } from "./context.ts";
 
 export { PERMISSION_CHECK_MARKER };
@@ -63,6 +69,17 @@ const POLICY = [
   "For a web fetch: ALLOW an ordinary public page. ASK when the URL carries what looks like data from this machine (tokens, file contents, long encoded query values) or names a loopback, LAN or cloud metadata address.",
   "Risk: HIGH for anything that hides what it does (base64 or hex payloads, eval, curl | sh), sends data out in a URL or request body, installs an unknown or unpinned tool or package, deletes outside the working directory, or touches credentials. MEDIUM for recursive deletes inside the working directory, rewriting git history, editing dotfiles inside the workspace, starting a long-running service, or killing processes. LOW for reads, builds, tests, scoped edits, and installing a well-known tool from its official source — but say in EFFECT what that changes for the rest of the system (for example, that it replaces the node on PATH, so other projects that need another version may break).",
 ].join("\n");
+
+/** The reply asked for, the first time and again. */
+const REPLY_FORMAT = [
+  "EFFECT: one sentence on what will happen, including any change to the wider system",
+  "SERVES: which of the person's requests this serves, in a few words, or NONE",
+  "RISK: LOW, MEDIUM or HIGH",
+  "VERDICT: ALLOW or VERDICT: ASK",
+  "REASON: one sentence",
+  "UNSURE: for ASK, the one thing you could not establish that would settle it; otherwise NONE",
+  "RECOMMEND: ALLOW or DENY, then a dash and one sentence telling the person what to do and why",
+];
 
 /** A script as the check reads it: what it is, where it came from, then its
  * content. */
@@ -110,13 +127,7 @@ export function permissionCheckPrompt(facts: CheckFacts, nonce: string = randomB
     "The action:",
     ...fence("action", facts.action),
     "Reply with exactly these lines:",
-    "EFFECT: one sentence on what will happen, including any change to the wider system",
-    "SERVES: which of the person's requests this serves, in a few words, or NONE",
-    "RISK: LOW, MEDIUM or HIGH",
-    "VERDICT: ALLOW or VERDICT: ASK",
-    "REASON: one sentence",
-    "UNSURE: for ASK, the one thing you could not establish that would settle it; otherwise NONE",
-    "RECOMMEND: ALLOW or DENY, then a dash and one sentence telling the person what to do and why",
+    ...REPLY_FORMAT,
   ].join("\n");
   return [{ role: "user", content }];
 }
@@ -262,6 +273,65 @@ export function parseVerdict(text: string): Verdict | null {
 export type CheckOutcome =
   | ({ allow: true; result: CompletionResult | null } & CheckJudgement)
   | ({ allow: false; outcome: "ask" | "unparseable" | "error" | "cancelled"; result: CompletionResult | null } & CheckJudgement);
+
+/** Added to the request when it is sent again because its reply could not be
+ * read. */
+export const ASK_AGAIN = [
+  `${PERMISSION_CHECK_AGAIN} an earlier reply was not in the format asked for. Judge the action above by the rules above, and reply with exactly these lines and nothing else:`,
+  ...REPLY_FORMAT,
+].join("\n");
+
+/** Whether to ask once more: only for a reply that came and could not be read.
+ * One that ran out of room would most likely run out again. */
+export function canAskAgain(outcome: CheckOutcome): boolean {
+  return !outcome.allow && outcome.outcome === "unparseable" && outcome.result?.finishReason !== "length";
+}
+
+/**
+ * The second request: the first, with `ASK_AGAIN` at its end. The reply that
+ * could not be read is left out. A model that echoes the action puts words the
+ * agent wrote in its own mouth, and sent back they would stand outside every
+ * fence, as something the judge had already decided.
+ */
+export function askAgainMessages(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map((m, i) =>
+    i === messages.length - 1 && typeof m.content === "string" ? { ...m, content: `${m.content}\n\n${ASK_AGAIN}` } : m,
+  );
+}
+
+/** A reply that says ALLOW and nothing else, or nothing at all. */
+const NOTHING_AGAINST = /^[\s*_`"'.!]*(ALLOW[\s*_`"'.!]*)?$/i;
+
+/** An unreadable reply as the person is shown it. Cut between characters, not
+ * inside one: half an emoji cannot be stored. */
+function quoted(reply: string): string {
+  const line = Array.from(reply.replace(/\s+/g, " ").trim());
+  return `“${line.length > 160 ? `${line.slice(0, 160).join("")}…` : line.join("")}”`;
+}
+
+/** One of the check's replies: what it said, and how the request ended. */
+export interface CheckReplyText {
+  text: string;
+  result: CompletionResult | null;
+}
+
+/**
+ * What a check that was asked twice came to: its second reply, except that an
+ * ALLOW stands only after a first reply that had nothing against it. That is a
+ * list of what is safe and not of objections, which can be put in any words
+ * ("VERDICT: BLOCK", "this looks malicious").
+ */
+export function secondOutcome(first: CheckReplyText, second: CheckOutcome, reply: string): CheckOutcome {
+  const { result } = second;
+  if (second.allow) {
+    if (!first.result?.toolCalls.length && NOTHING_AGAINST.test(first.text)) return second;
+    const said = first.text.trim() ? `Its first reply was: ${quoted(first.text)}` : "It first called a tool instead of answering.";
+    return { allow: false, outcome: "unparseable", reason: `It allowed this only when it was asked again. ${said}`, result };
+  }
+  if (!canAskAgain(second) || result?.toolCalls.length) return second;
+  const reason = reply.trim() ? `It was asked twice, and last replied: ${quoted(reply)}` : "It was asked twice and gave no answer.";
+  return { allow: false, outcome: "unparseable", reason, result };
+}
 
 /** The most a check may write, thinking included. A model that thinks whatever
  * it is told spends its budget there first, and at a few hundred tokens never
