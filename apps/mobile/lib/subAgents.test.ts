@@ -98,6 +98,12 @@ describe('a snapshot after a reconnect', () => {
     expect(state[PARENT]?.[0].startedLocal).toBe(NOW - 6_000);
   });
 
+  it('carries why the command rules ask about a sub-agent\'s command', () => {
+    const pending_approval = { stream_id: 'stream-a', call_id: 'c1', tool: 'bash', args: {}, ask_reason: 'Pushing always asks.' };
+    const state = applySubAgentSnapshot({}, PARENT, [live('a', { state: 'awaiting_approval', pending_approval })], NOW, NOW);
+    expect(state[PARENT]?.[0].approval?.askReason).toBe('Pushing always asks.');
+  });
+
   it('converts a pending approval\'s deadline with the server\'s clock', () => {
     const state = applySubAgentSnapshot(
       {},

@@ -585,6 +585,18 @@
     "finalText": "[Mock] Tried to remove it."
   },
   {
+    "match": "push the finished branch",
+    "steps": [
+      {
+        "tool": "bash",
+        "args": {
+          "command": "git push origin finished"
+        }
+      }
+    ],
+    "finalText": "[Mock] Done with the push.\n"
+  },
+  {
     "match": "make a checked note",
     "steps": [
       {
@@ -619,6 +631,18 @@
       }
     ],
     "finalText": "[Mock] Made the slow note."
+  },
+  {
+    "match": "make a classifier-verbose note",
+    "steps": [
+      {
+        "tool": "bash",
+        "args": {
+          "command": "touch classifier-verbose-note.txt"
+        }
+      }
+    ],
+    "finalText": "[Mock] Made the long-winded note."
   },
   {
     "match": "make a classifier-high note",

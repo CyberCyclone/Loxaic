@@ -21,7 +21,7 @@ import {
 } from '@loxaic/api-client';
 
 const ACTIONS: { action: CommandRule['action']; title: string; help: string }[] = [
-  { action: 'allow', title: 'Allowed', help: 'Run without asking, in every mode.' },
+  { action: 'allow', title: 'Allowed', help: 'Run without asking in Manual mode and in chats. In Auto mode, the model still checks them first.' },
   { action: 'ask', title: 'Always ask', help: 'Asked about every time, even in auto mode.' },
   { action: 'deny', title: 'Denied', help: 'Never run. The agent is told your rule refused it.' },
 ];
@@ -118,10 +118,11 @@ export function PermissionsPage() {
       <VStack space="lg" className="p-4">
         <Text size="xs" className="text-muted-foreground">
           Reading, listing and searching (ls, cat, grep, git log, gh pr view …) never ask. Anything else asks
-          before it runs, unless a rule below allows it. In auto mode, a command no rule covers is checked by the
-          model first wherever the workspace is not sealed off — a GitHub workspace, a folder on your machine, or
-          a sandbox with the network on. A rule is words with an optional * for any arguments: `npm test`, or
-          `gh pr view *`.
+          before it runs, unless a rule below allows it. In auto mode, wherever the workspace is not sealed off —
+          a GitHub workspace, a folder on your machine, or a sandbox with the network on — the model checks each
+          command first. Your allowed commands count in that check’s favour but do not skip it, so it can still ask,
+          for example before deleting a repository under `gh *`. A rule is words with an optional * for any
+          arguments: `npm test`, or `gh pr view *`.
         </Text>
 
         {retired ? (

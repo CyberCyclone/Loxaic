@@ -22,6 +22,9 @@ export interface PermissionBarView {
   /** What "Allow always" says it records: the command rules for `bash`
    * ("Always allow `gh pr view *`"). Null for the plain button. */
   alwaysLabel: string | null;
+  /** Why the command rules ask, as the server says it. Null when only the
+   * mode asks, or the permission check sent it (`checkNote`). */
+  askNote: string | null;
   /** Why auto mode's permission check sent this to a person. Shown whatever
    * else is offered. */
   checkNote: string | null;
@@ -41,6 +44,8 @@ export interface PermissionBarView {
   scripts: ScriptView[];
   /** One line naming them, for the bar; the sheet shows each in full. */
   scriptsNote: string | null;
+  /** That it runs more scripts than were read. */
+  notReadNote: string | null;
 }
 
 export interface RiskView {
@@ -163,6 +168,12 @@ export function scriptsNote(scripts: readonly PermissionCheckScript[] | undefine
   return `Runs ${names}${agent}. Details shows what is in it.`;
 }
 
+/** That some of what the call runs was read by nobody. */
+export function notReadNote(count: number | undefined): string | null {
+  if (count === undefined || count <= 0) return null;
+  return count === 1 ? 'It runs 1 more script that was not read.' : `It runs ${String(count)} more scripts that were not read.`;
+}
+
 /**
  * The line naming the asking run's mode, when the selector says another
  * (#311): a pick of Planning waits for the next message, and an older server
@@ -204,6 +215,9 @@ export function permissionCheckNote(check: PermissionCheckNote | undefined): str
   }
 }
 
+const BASH_AUTO_ALWAYS_NOTE =
+  "In auto mode the permission check takes your rules into account, but can still ask about a command they allow.";
+
 /**
  * What the agent's permission bar offers (#266), from facts about the run that
  * is asking, never from the mode selector. The selector is the next message's
@@ -219,7 +233,9 @@ export function permissionCheckNote(check: PermissionCheckNote | undefined): str
  * For `bash` it is offered only with the command rules the server proposed
  * (`rules`), and says which: a grant is a rule like `gh pr view *`, never the
  * whole tool. No rules — a command no rule can say exactly, or a server that
- * predates them — and there is no standing grant to offer.
+ * predates them — and there is no standing grant to offer. In an auto run the
+ * rule informs the permission check rather than skipping it, so the note says
+ * the button does not end every question.
  *
  * The buttons mean the same thing in every mode. In an auto run asking about
  * an MCP tool, "Allow always" is the filled one, because the prompt exists
@@ -233,6 +249,7 @@ export function permissionBarView(
     granterUserId?: string;
     rules?: string[];
     check?: PermissionCheckNote;
+    askReason?: string;
   },
   viewerUserId: string | null | undefined,
   /** The selector, only to say when the run's mode is not what it shows. */
@@ -242,7 +259,9 @@ export function permissionBarView(
   const checkNote = permissionCheckNote(approval.check);
   const modeNote = runModeNote(approval.mode, selectorMode);
   const recommend = recommendView(approval.check);
+  const askReason = approval.askReason?.trim();
   const checked = {
+    askNote: askReason && !checkNote ? askReason : null,
     effectNote: effectNote(approval.check?.effect),
     risk: riskView(approval.check?.risk),
     servesNote: servesNote(approval.check),
@@ -250,6 +269,7 @@ export function permissionBarView(
     recommend,
     scripts: scriptViews(approval.check?.scripts),
     scriptsNote: scriptsNote(approval.check?.scripts),
+    notReadNote: notReadNote(approval.check?.scripts_not_read),
   };
   const denyFirst = recommend?.action === 'deny';
   const isGranter = approval.granterUserId != null && approval.granterUserId === viewerUserId;
@@ -260,7 +280,7 @@ export function permissionBarView(
       mcp: null,
       canAllowAlways,
       primary: denyFirst ? 'deny' : 'once',
-      note: null,
+      note: canAllowAlways && approval.mode === 'auto' ? BASH_AUTO_ALWAYS_NOTE : null,
       alwaysLabel: canAllowAlways ? `Always allow ${rules.map((r) => `\`${r}\``).join(' and ')}` : null,
       checkNote,
       modeNote,

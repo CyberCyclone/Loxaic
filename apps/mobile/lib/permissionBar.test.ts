@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   effectNote,
+  notReadNote,
   permissionBadge,
   permissionBarView,
   permissionCheckNote,
@@ -85,6 +86,26 @@ describe('bash approvals', () => {
         alwaysLabel: null,
       });
     }
+  });
+
+  it('says in an auto run that a rule informs the check, and promises nothing in a manual one', () => {
+    const view = (mode: 'manual' | 'auto', viewer = ME) =>
+      permissionBarView({ tool: 'bash', mode, granterUserId: ME, rules: ['make *'] }, viewer);
+    expect(view('auto').note).toContain('can still ask');
+    expect(view('manual').note).toBeNull();
+    expect(view('auto', 'someone-else').note).toBeNull();
+  });
+
+  it('says why the command rules ask, unless the check has its own reason', () => {
+    const askReason = 'Your rule `gh *` allows this command, but not where it redirects.';
+    expect(permissionBarView({ tool: 'bash', mode: 'manual', askReason }, ME).askNote).toBe(askReason);
+    expect(permissionBarView({ tool: 'bash', mode: 'manual', askReason: ' ' }, ME).askNote).toBeNull();
+    expect(permissionBarView({ tool: 'bash', mode: 'manual' }, ME).askNote).toBeNull();
+    const check = { by: 'classifier' as const, outcome: 'ask' as const };
+    expect(permissionBarView({ tool: 'bash', mode: 'auto', askReason, check }, ME)).toMatchObject({
+      askNote: null,
+      checkNote: expect.stringContaining('permission check') as string,
+    });
   });
 
   it('offers it to nobody but the granter', () => {
@@ -302,6 +323,14 @@ describe('the scripts a call runs', () => {
     expect(scriptsNote([script({ path: 'package.json', via: 'npm run', package_script: 'build', written_by: 'unknown' })])).toBe(
       'Runs npm run build. Details shows what is in it.',
     );
+  });
+
+  it('says how many more were not read', () => {
+    expect(notReadNote(1)).toBe('It runs 1 more script that was not read.');
+    expect(notReadNote(3)).toBe('It runs 3 more scripts that were not read.');
+    expect(notReadNote(0)).toBeNull();
+    expect(permissionBarView({ tool: 'bash', check: { by: 'classifier', outcome: 'ask', scripts_not_read: 2 } }, ME).notReadNote).toContain('2 more');
+    expect(permissionBarView({ tool: 'bash' }, ME).notReadNote).toBeNull();
   });
 
   it('names them on the bar in one line, or not at all', () => {

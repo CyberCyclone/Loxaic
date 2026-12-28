@@ -92,12 +92,13 @@ import { buildToolset, type Toolset } from "../../mcp/registry.ts";
 import { decideBash } from "../../permissions/bash/policy.ts";
 import type { CommandRule } from "../../permissions/bash/rules.ts";
 import { isolationFor, isSensitiveWrite, WHERE_FETCH, WHERE_HOST, type Isolation } from "../../permissions/isolation.ts";
-import { permissionCheckPrompt, runPermissionCheck, type CheckJudgement, type CheckOutcome } from "../../permissions/check.ts";
+import { checkReplyTokens, permissionCheckPrompt, runPermissionCheck, type CheckFacts, type CheckJudgement, type CheckOutcome } from "../../permissions/check.ts";
 import {
+  historyBudget,
   historyText,
   cutToBytes,
   mayHoldSecrets,
-  packageScriptLine,
+  packageScriptLines,
   personRequests,
   priorCalls,
   provenance,
@@ -2348,6 +2349,7 @@ async function runOneToolCall(
       // never the client's — and why the permission check sent it here.
       ...(gate.rules.length > 0 ? { rules: gate.rules } : {}),
       ...(gate.check ? { check: gate.check } : {}),
+      ...(gate.reason ? { ask_reason: gate.reason } : {}),
       // No deadline fields at all when nothing ends the wait but a person:
       // a client then shows no countdown.
       ...(deadline ? { timeout_ms: deadline.ms, expires_at: deadline.expiresAt, timeout_basis: deadline.basis } : {}),
@@ -2616,7 +2618,9 @@ const READ_ONLY_BASH_ENV: Record<string, string> = {
 
 type Gate =
   | { kind: "run"; permission?: ToolPermission }
-  | { kind: "ask"; rules: string[]; check?: PermissionCheckNote }
+  /** `reason`: why the command rules ask, where there is more to say than the
+   * mode. Never set with `check`, which has its own. */
+  | { kind: "ask"; rules: string[]; reason?: string; check?: PermissionCheckNote }
   | { kind: "refused"; output: string; permission?: ToolPermission };
 
 const STOPPED_BEFORE_RUN = "Stopped by the user before this tool call ran.";
@@ -2643,10 +2647,15 @@ async function permissionGate(
       case "run":
         return { kind: "run", permission: { by: decision.by, ...(decision.rule ? { rule: decision.rule } : {}) } };
       case "ask":
-        return { kind: "ask", rules: decision.rules };
+        return { kind: "ask", rules: decision.rules, ...(decision.reason ? { reason: decision.reason } : {}) };
       case "classify":
         // Asked once per run (memoised): already read above.
-        return checkOrAsk(ctx, { tool: "bash", action: `run the shell command: ${command}`, command, callId }, decision.rules, await ctx.isolation());
+        return checkOrAsk(
+          ctx,
+          { tool: "bash", action: `run the shell command: ${command}`, command, allowRules: decision.allowed, callId },
+          decision.rules,
+          await ctx.isolation(),
+        );
     }
   }
   if (ctx.mode() === "auto" && resolved.source.kind === "builtin") {
@@ -2727,18 +2736,26 @@ const PACKAGE_JSON_MAX_BYTES = 65_536;
  * read, and never one whose real path is in /proc, /sys or /dev (a process's
  * environment is a "regular" file there), or a dotfile or dot-directory of
  * the home folder outside the workspace (keys, shell history, tool logins):
- * in host mode those are the server's own. It prints a marker first: `M` and
+ * in host mode those are the server's own. The home folder is compared by its
+ * real path (`/home` is a link on some systems) and without regard to case,
+ * in the one form Git Bash has for a folder it can also call `C:/…`, and one
+ * that cannot be resolved protects everything outside the workspace.
+ *
+ * It prints a marker first: `M` and
  * a newline when missing, `N` when not a file it reads, `P` for a protected
  * place, or `F`, the real path and a NUL, then the content.
  */
 export const READ_FOR_CHECK_SCRIPT = [
+  'real() { q=$(realpath -- "$1" 2>/dev/null) && [ -n "$q" ] || return 1; if command -v cygpath >/dev/null 2>&1; then cygpath -u -- "$q"; else printf "%s\\n" "$q"; fi; }',
+  'low() { printf "%s" "$1" | tr "[:upper:]" "[:lower:]"; }',
   'p=$1; case $p in "~") p=$HOME;; "~/"*) p="$HOME/${p#"~/"}";; esac',
   'if [ ! -e "$p" ] && [ ! -L "$p" ]; then printf "M\\n"; exit 0; fi',
   'if [ -L "$p" ] || [ ! -f "$p" ]; then printf "N\\n"; exit 0; fi',
-  'r=$(realpath -- "$p" 2>/dev/null) && [ -n "$r" ] || { printf "N\\n"; exit 0; }',
-  'w=$(realpath -- . 2>/dev/null) || w=/nonexistent',
+  'r=$(real "$p") || { printf "N\\n"; exit 0; }',
+  'w=$(real .) || w=/nonexistent',
   'case $r in /proc|/proc/*|/sys|/sys/*|/dev|/dev/*) printf "P\\n"; exit 0;; esac',
-  'case $r in "$w"/*) ;; "$HOME"/.*) printf "P\\n"; exit 0;; esac',
+  'h=; if [ -n "$HOME" ]; then h=$(real "$HOME") || h=?; fi',
+  'case $r in "$w"/*) ;; *) if [ "$h" = "?" ]; then printf "P\\n"; exit 0; fi; case $(low "$r") in "$(low "${h%/}")"/.*) printf "P\\n"; exit 0;; esac;; esac',
   'printf "F%s\\0" "$r"; head -c "$2" -- "$p"',
 ].join("\n");
 
@@ -2781,9 +2798,9 @@ async function scriptsForCheck(
   ctx: Parameters<typeof runOneToolCall>[0],
   command: string,
   calls: readonly PriorCall[],
-): Promise<ScriptFile[]> {
-  const refs = scriptsRun(command);
-  if (refs.length === 0) return [];
+): Promise<{ scripts: ScriptFile[]; notRead: number }> {
+  const { scripts: refs, notRead } = scriptsRun(command);
+  if (refs.length === 0) return { scripts: [], notRead };
   const handle = await getConversationSandbox(ctx.userId, ctx.workspaceConvId).catch(() => null);
   const out: ScriptFile[] = [];
   for (const ref of refs) {
@@ -2801,17 +2818,24 @@ async function scriptsForCheck(
     const read = handle
       ? await readForCheck(handle, ref.path, ref.packageScript ? PACKAGE_JSON_MAX_BYTES : SCRIPT_MAX_BYTES, ctx.signal)
       : unread;
-    // A project script is its line, not the whole package.json. One too large
+    // A project script is its lines, not the whole package.json. One too large
     // to read whole is said to be, not passed off as unreadable.
-    const shown =
-      ref.packageScript && read.content !== null
-        ? read.truncated
-          ? { ...read, content: null, truncated: false, tooLarge: true as const }
-          : { ...read, content: packageScriptLine(read.content, ref.packageScript) }
-        : read;
+    let shown: Omit<ScriptFile, keyof typeof ref | "provenance"> = read;
+    if (ref.packageScript && read.content !== null) {
+      if (read.truncated) shown = { ...read, content: null, truncated: false, tooLarge: true };
+      else {
+        const found = packageScriptLines(read.content, ref.packageScript);
+        // No such script: `pnpm vitest` runs an installed command, and there
+        // is no file of the project's to show. Not when this same command may
+        // be about to add it.
+        if (found?.lines === null && !ref.modifiedBefore) continue;
+        const cut = found?.lines ? cutToBytes(found.lines, SCRIPT_MAX_BYTES) : null;
+        shown = { ...read, content: cut?.text ?? null, truncated: cut?.truncated ?? false };
+      }
+    }
     out.push({ ...ref, ...shown, provenance: provenance(ref.path, calls) });
   }
-  return out;
+  return { scripts: out, notRead };
 }
 
 /** The scripts as the approval carries them to the person. */
@@ -2861,32 +2885,45 @@ async function requestsForCheck(convId: string): Promise<string> {
  */
 async function checkOrAsk(
   ctx: Parameters<typeof runOneToolCall>[0],
-  what: { tool: string; action: string; callId: string; command?: string },
+  what: { tool: string; action: string; callId: string; command?: string; allowRules?: string[] },
   rules: string[],
   isolation: Isolation,
 ): Promise<Gate> {
   const settings = getInferenceSettings();
   const override = settings.permissionCheckModel;
   const calls = priorCalls(ctx.messages, what.callId);
-  const scripts = what.command ? await scriptsForCheck(ctx, what.command, calls) : [];
+  const { scripts, notRead } = what.command ? await scriptsForCheck(ctx, what.command, calls) : { scripts: [], notRead: 0 };
   const requests = await requestsForCheck(ctx.workspaceConvId);
-  const history = historyText(calls, scripts.map((s) => s.path));
+  // Another model's thinking fields are not the run's to choose.
+  const thinking = override ? {} : ctx.check.thinking;
+  const facts: CheckFacts = {
+    tool: what.tool,
+    action: what.action,
+    cwd: isolation.roots[0] ?? null,
+    roots: isolation.roots,
+    where: isolation.where,
+    ...(requests ? { requests } : {}),
+    ...(what.allowRules ? { allowRules: what.allowRules } : {}),
+    scripts,
+    scriptsNotRead: notRead,
+  };
+  // The history takes what the rest of the prompt leaves of the window of the
+  // model that will read it: a prompt it cannot hold is no check at all.
+  const windowTokens = override ? ((await modelRunInfo(override).catch(() => null))?.windowTokens ?? null) : ctx.windowTokens;
+  const history = historyText(
+    calls,
+    scripts.map((s) => s.path),
+    historyBudget(windowTokens, checkReplyTokens(thinking), (permissionCheckPrompt(facts)[0].content ?? "").length),
+  );
   const request = {
     model: override ?? ctx.check.model,
-    messages: permissionCheckPrompt({
-      tool: what.tool,
-      action: what.action,
-      cwd: isolation.roots[0] ?? null,
-      roots: isolation.roots,
-      where: isolation.where,
-      ...(requests ? { requests } : {}),
-      ...(history ? { history } : {}),
-      scripts,
-    }),
-    // Another model's thinking fields are not the run's to choose.
-    thinking: override ? {} : ctx.check.thinking,
+    messages: permissionCheckPrompt({ ...facts, ...(history ? { history } : {}) }),
+    thinking,
   };
-  const shown = scripts.length > 0 ? { scripts: scriptsForWire(scripts) } : {};
+  const shown = {
+    ...(scripts.length > 0 ? { scripts: scriptsForWire(scripts) } : {}),
+    ...(notRead > 0 ? { scripts_not_read: notRead } : {}),
+  };
   if (!override && (await isOnOthersDevice(request.model, ctx.userId))) {
     return {
       kind: "ask",

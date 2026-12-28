@@ -123,6 +123,7 @@ export function AgentStream({
           granterUserId={pendingApproval.granterUserId}
           rules={pendingApproval.rules}
           check={pendingApproval.check}
+          askReason={pendingApproval.askReason}
           onAllow={onAllow}
           onAllowAlways={onAllowAlways}
           onDeny={onDeny}

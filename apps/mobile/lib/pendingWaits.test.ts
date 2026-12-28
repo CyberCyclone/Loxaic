@@ -23,6 +23,15 @@ describe('toPending*', () => {
     expect(toPendingApproval({ call_id: 'c', tool: 'bash', args: {} }, 0)).toEqual({ callId: 'c', tool: 'bash', args: {} });
   });
 
+  it('carries why the command rules ask', () => {
+    expect(toPendingApproval({ call_id: 'c', tool: 'bash', args: {}, ask_reason: 'Pushing always asks.' }, 0)).toEqual({
+      callId: 'c',
+      tool: 'bash',
+      args: {},
+      askReason: 'Pushing always asks.',
+    });
+  });
+
   it('carries the asking run\'s mode and whose grant it would be', () => {
     expect(
       toPendingApproval({ call_id: 'c', tool: 'bash', args: {}, mode: 'auto', granter_user_id: 'u1' }, 0),

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Keyboard, Platform } from 'react-native';
+import { Keyboard, Platform, ScrollView, useWindowDimensions } from 'react-native';
 import { VStack } from '@/components/ui/vstack';
 import { Text } from '@/components/ui/text';
 import { Button, ButtonText } from '@/components/ui/button';
@@ -27,6 +27,8 @@ interface PermissionBarProps {
    * mode's permission check asked — both from the approval itself. */
   rules?: string[];
   check?: PermissionCheckNote;
+  /** Why the command rules ask, from the approval itself. */
+  askReason?: string;
   onAllow: () => void;
   /** Approves this call and stops the tool asking (#266). Offered only when
    * given, and only to the person it would be recorded for. */
@@ -46,6 +48,10 @@ interface PermissionBarProps {
   detailsSheet?: boolean;
 }
 
+/** How much of the window the notes may take before they scroll. The check can
+ * write several long lines, and the answers under them have to stay on screen. */
+const NOTES_MAX_SHARE = 0.3;
+
 export function PermissionBar({
   tool,
   args,
@@ -55,6 +61,7 @@ export function PermissionBar({
   selectorMode,
   rules,
   check,
+  askReason,
   onAllow,
   onAllowAlways,
   onDeny,
@@ -63,7 +70,8 @@ export function PermissionBar({
   detailsSheet = true,
 }: PermissionBarProps) {
   const { user } = useSession();
-  const view = permissionBarView({ tool, mode, granterUserId, rules, check }, user?.id, selectorMode);
+  const { height } = useWindowDimensions();
+  const view = permissionBarView({ tool, mode, granterUserId, rules, check, askReason }, user?.id, selectorMode);
   const offerAlways = offersAllowAlways(view, onAllowAlways);
   // The bar is keyed by the question, so this starts closed for each new one.
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -104,7 +112,15 @@ export function PermissionBar({
         source={source}
         summary={summary === '{}' ? undefined : summary}
       />
-      <ApprovalNotes view={view} offerAlways={offerAlways} deadline={deadline} testIDBase={testIDBase} />
+      <ScrollView
+        testID={`${testIDBase}.notes`}
+        style={{ maxHeight: Math.round(height * NOTES_MAX_SHARE), flexGrow: 0 }}
+        nestedScrollEnabled
+      >
+        <VStack space="xs">
+          <ApprovalNotes view={view} offerAlways={offerAlways} deadline={deadline} testIDBase={testIDBase} />
+        </VStack>
+      </ScrollView>
       <ApprovalActions
         view={view}
         onAllow={onAllow}
@@ -145,6 +161,7 @@ export function PermissionBar({
           granterUserId={granterUserId}
           rules={rules}
           check={check}
+          askReason={askReason}
           onAllow={answer(onAllow)}
           onAllowAlways={onAllowAlways ? answer(onAllowAlways) : undefined}
           onDeny={answer(onDeny)}

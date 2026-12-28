@@ -591,6 +591,7 @@ export default function RoutineChatScreen() {
           granterUserId={pendingApproval.granterUserId}
           rules={pendingApproval.rules}
           check={pendingApproval.check}
+          askReason={pendingApproval.askReason}
           onAllow={() => { handleApprove(pendingApproval.callId); }}
           onAllowAlways={() => { handleAllowAlways(pendingApproval.callId); }}
           onDeny={() => { handleDeny(pendingApproval.callId); }}
@@ -615,6 +616,7 @@ export default function RoutineChatScreen() {
           granterUserId={childApproval.approval.granterUserId}
           rules={childApproval.approval.rules}
           check={childApproval.approval.check}
+          askReason={childApproval.approval.askReason}
           onAllow={() => { subAgents.answer(childApproval.conversation_id, true); }}
           onAllowAlways={() => { subAgents.answer(childApproval.conversation_id, true, true); }}
           onDeny={() => { subAgents.answer(childApproval.conversation_id, false); }}

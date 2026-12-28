@@ -263,6 +263,13 @@ describe("bash permissions in the tool loop", () => {
     const t = await turn(await newConversation(), "auto", bash("git push origin feature"));
     expect(t.request).toMatchObject({ tool: "bash", rules: ["git push *"] });
     expect(t.request).not.toHaveProperty("check");
+    expect(t.request).toMatchObject({ ask_reason: expect.stringContaining("always ask") as string });
+  }, 30_000);
+
+  it("gives no reason where the mode is the whole reason", async () => {
+    const t = await turn(await newConversation(), "manual", bash("touch plain.txt"));
+    expect(t.request).toMatchObject({ rules: ["touch *"] });
+    expect(t.request).not.toHaveProperty("ask_reason");
   }, 30_000);
 });
 
@@ -285,6 +292,22 @@ describe("the permission check (auto mode outside isolation)", () => {
       where: and(eq(usageRecords.conversationId, convId), isNull(usageRecords.purpose)),
     });
     expect(turns.length).toBeGreaterThan(0);
+  }, 30_000);
+
+  it("checks a command an allow rule covers, telling the check the rule, and asks when the check does", async () => {
+    await db.insert(commandRules).values({ userId: ownerId, pattern: "touch *", action: "allow", source: "settings" });
+    const allowed = await turn(await newConversation(), "auto", bash("touch ruled.txt"), null);
+    expect(allowed.results.at(-1)).toMatchObject({ ok: true, permission: { by: "classifier" } });
+    expect(checkRequests()).toHaveLength(1);
+    expect(checkRequests()[0].messages[0].content).toMatch(/<rules-([0-9a-f]+)>\ntouch \*\n<\/rules-\1>/);
+
+    const asked = await turn(await newConversation(), "auto", bash("touch classifier-ask-ruled.txt"));
+    expect(asked.request).toMatchObject({ tool: "bash", check: { outcome: "ask", risk: "high" } });
+    // The rule is there already: there is nothing to allow always, and the
+    // check's own reason is the reason.
+    expect(asked.request).not.toHaveProperty("rules");
+    expect(asked.request).not.toHaveProperty("ask_reason");
+    expect(asked.results.at(-1)?.ok).toBe(false);
   }, 30_000);
 
   it("sends the check the person's messages and the agent's calls, never its prose or a tool's output", async () => {
@@ -427,6 +450,24 @@ describe("the permission check (auto mode outside isolation)", () => {
     getRun(streamId)?.approvals.entries().next().value?.[1](false, { userId: ownerId, always: false });
     await waitFor("the run to end", () => (getRunByConversation(convId) ? null : true));
   }, 30_000);
+
+  it("says how many scripts it runs were not read, to the check and the person", async () => {
+    const t = await turn(await newConversation(), "auto", bash("node a.js; node b.js; node c.js; node d.js classifier-ask"));
+    expect(t.request).toMatchObject({ check: { scripts_not_read: 1, scripts: [{ path: "a.js" }, { path: "b.js" }, { path: "c.js" }] } });
+    expect(checkRequests().at(-1)?.messages[0].content).toContain("The action runs 1 more script that was not read");
+  }, 30_000);
+
+  it("shows the scripts npm runs before and after, and takes an installed command for one", async () => {
+    const convId = await newConversation();
+    const write = bash(`printf '{"scripts":{"prego":"echo before","go":"echo it"}}' > package.json`);
+    await turn(convId, "auto", write, null);
+    const own = await turn(convId, "auto", bash("npm run go classifier-ask"));
+    expect(own.request).toMatchObject({ check: { scripts: [{ package_script: "go", content: '"prego": "echo before"\n"go": "echo it"' }] } });
+    // No such script: pnpm runs the installed command, and nothing is unread.
+    const installed = await turn(convId, "auto", bash("pnpm vitest classifier-ask"));
+    expect(installed.request).toMatchObject({ check: { unsure: "The mock was shown 0 scripts." } });
+    expect(installed.request).not.toHaveProperty("check.scripts");
+  }, 60_000);
 
   it("says a script it runs does not exist yet", async () => {
     const t = await turn(await newConversation(), "auto", bash("node missing-file.js classifier-ask"));

@@ -462,6 +462,7 @@ export default function ChatScreen() {
           granterUserId={pendingApproval.granterUserId}
           rules={pendingApproval.rules}
           check={pendingApproval.check}
+          askReason={pendingApproval.askReason}
           onAllow={() => { handleApprove(pendingApproval.callId); }}
           onAllowAlways={() => { handleAllowAlways(pendingApproval.callId); }}
           onDeny={() => { handleDeny(pendingApproval.callId); }}

@@ -9,17 +9,24 @@
  * went. The mock answers a low-risk ALLOW unless the action names
  * `classifier-doubt` (a medium-risk ASK, sent back to the agent),
  * `classifier-ask` (a high-risk ASK, which asks the person), `classifier-high`
- * (a high risk with ALLOW, which must still ask) or `classifier-slow` (no
- * answer in time), so each case below picks the answer with its scenario's
+ * (a high risk with ALLOW, which must still ask), `classifier-verbose` (a
+ * high-risk ASK as long as a check may write) or `classifier-slow` (no answer
+ * in time), so each case below picks the answer with its scenario's
  * action.
+ *
+ * An allow rule does not skip the check: it is told the rule, and can still ask.
+ * A push no rule covers is never checked: it asks, and says why.
  *
  * With the network off the sandbox contains the command, and auto mode runs
  * it without a check, as it always has.
  */
+import { browser } from '@wdio/globals';
 import { provisionAdmin, provisionUser, uniqueCreds } from '../helpers/auth.ts';
 import { shot } from '../helpers/screenshot.ts';
-import { isVisible, tap, waitForFreshText, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
+import { isVisible, platform, tap, testIdSelector, waitForFreshText, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
 import {
+  addCommandRuleFor,
+  clearCommandRules,
   getToolResults,
   goToSurface,
   patchInferenceSettings,
@@ -36,9 +43,11 @@ const ALLOWED = 'make a checked note';
 const ASKED = 'make a classifier-ask note';
 const SLOW = 'make a classifier-slow note';
 const HIGH = 'make a classifier-high note';
+const VERBOSE = 'make a classifier-verbose note';
 const FETCH_ASKED = 'fetch a classifier-ask page';
 const SCRIPT = 'run a classifier-ask script';
 const DOUBTED = 'make a classifier-doubt note';
+const PUSH = 'push the finished branch';
 const DOUBTED_THRICE = 'make three classifier-doubt notes';
 
 describe('the auto-mode permission check', () => {
@@ -52,6 +61,10 @@ describe('the auto-mode permission check', () => {
     await provisionUser(creds);
     await signIn(creds);
     await goToSurface('agent');
+  });
+
+  afterEach(async () => {
+    await clearCommandRules(creds);
   });
 
   after(async () => {
@@ -100,6 +113,39 @@ describe('the auto-mode permission check', () => {
       "Auto mode's check asked you · The mock was told to ask about this one. · you denied it",
     );
     await shot('classifier-asked-card');
+  });
+
+  it('checks a command an allow rule covers, and asks when the check does', async function () {
+    this.timeout(5 * 60_000);
+    await addCommandRuleFor(creds, 'touch *', 'allow');
+    const allowed = await autoRun(ALLOWED);
+    await waitForRunDone(creds, allowed);
+    expect(await isVisible('agent.permission.bar')).toBe(false);
+    const [ran] = await getToolResults(creds, allowed);
+    expect(ran).toMatchObject({ ok: true, permission: { by: 'classifier' } });
+    await waitForFreshText(`chat.toolCall.permission.${ran.call_id}`, "Allowed by auto mode's check");
+
+    const asked = await autoRun(ASKED);
+    await waitForVisible('agent.permission.bar');
+    await waitForTextIn('agent.permission.checkNote', 'High risk: auto mode always asks you.');
+    // The rule is there already: nothing to allow always.
+    expect(await isVisible('agent.permission.allowAlways')).toBe(false);
+    await shot('classifier-asks-despite-rule');
+    await tap('agent.permission.deny');
+    await waitForRunDone(creds, asked);
+  });
+
+  it('asks about a push without a check, says why, and says what a rule would change', async function () {
+    this.timeout(3 * 60_000);
+    const conversationId = await autoRun(PUSH);
+    await waitForVisible('agent.permission.bar');
+    await waitForTextIn('agent.permission.askNote', 'Pushing, GitHub writes and sudo always ask, unless one of your rules allows them.');
+    await waitForTextIn('agent.permission.rule', 'git push *');
+    await waitForTextIn('agent.permission.alwaysNote', 'can still ask about a command they allow');
+    expect(await isVisible('agent.permission.checkNote')).toBe(false);
+    await shot('push-asks-with-reason');
+    await tap('agent.permission.deny');
+    await waitForRunDone(creds, conversationId);
   });
 
   it('shows a script the agent wrote before running it, and where it came from', async function () {
@@ -153,6 +199,46 @@ describe('the auto-mode permission check', () => {
     await waitForTextIn('agent.permission.effectNote', 'The mock predicts something dangerous.');
     await shot('classifier-high-risk');
     await tap('agent.permission.deny');
+    await waitForRunDone(creds, conversationId);
+  });
+
+  it('keeps the answers on a small phone\'s screen, however much the check says', async function () {
+    this.timeout(3 * 60_000);
+    const p = platform();
+    if (p === 'electron') this.skip(); // no phone-sized window: Chrome-only viewport emulation
+    const conversationId = await autoRun(VERBOSE);
+    await waitForVisible('agent.permission.bar');
+    const before = p === 'web' ? await browser.execute(() => ({ width: window.innerWidth, height: window.innerHeight })) : null;
+    if (p === 'web') await browser.setViewport({ width: 375, height: 667 });
+    try {
+      if (p === 'web') {
+        // On screen, and nothing over it or cutting it off: `isVisible` is
+        // true of a button its parent clips.
+        const reachable = (selector: string) =>
+          browser.execute((s: string) => {
+            const el = document.querySelector(s);
+            const b = el?.getBoundingClientRect();
+            if (!el || !b || b.bottom > window.innerHeight || b.top < 0) return false;
+            const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+            return hit !== null && el.contains(hit);
+          }, selector);
+        for (const id of ['details', 'deny', 'allow']) {
+          const selector = testIdSelector(`agent.permission.${id}`);
+          await browser.waitUntil(() => reachable(selector), { timeout: 5_000, timeoutMsg: `${id} cannot be reached on a small phone` });
+        }
+        // What does not fit is a scroll away, not lost.
+        const notes = await browser.execute((s: string) => {
+          const el = document.querySelector(s);
+          return el ? { shown: el.clientHeight, all: el.scrollHeight, overflow: getComputedStyle(el).overflowY } : null;
+        }, testIdSelector('agent.permission.notes'));
+        expect(notes?.all).toBeGreaterThan(notes?.shown ?? 0);
+        expect(notes?.overflow).toBe('auto');
+      }
+      await shot('classifier-verbose-phone');
+      await tap('agent.permission.deny');
+    } finally {
+      if (before) await browser.setViewport(before);
+    }
     await waitForRunDone(creds, conversationId);
   });
 

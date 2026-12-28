@@ -258,10 +258,9 @@ no error, so raise it only to match what the model is configured for.
 
 ### Auto mode's permission check
 
-In auto mode, a shell command that is not read-only and that none of the user's
-command rules covers runs without asking only in a sealed sandbox (a container
-with networking off). Anywhere else — a GitHub workspace, a networked sandbox,
-host mode, a folder on the user's own machine — the model is asked first whether
+In auto mode, a shell command that is not read-only runs without asking only in
+a sealed sandbox (a container with networking off). Anywhere else — a GitHub
+workspace, a networked sandbox, host mode, a folder on the user's own machine — the model is asked first whether
 it may run. The check is shown the user's own messages, the agent's earlier tool
 calls and the current contents of any script the command runs, but never the
 agent's own words or any tool's output, so text the agent read cannot argue it
@@ -270,6 +269,14 @@ keys, dotfiles in the home folder), a link, or anything under `/proc`. It
 answers with what the command will do, how risky it
 is, which of the user's requests it serves, what it could not establish and
 what it recommends.
+
+The user's "Allowed" command rules do not skip the check. It is told which of
+them cover the command, so a push or a pull request comment they allow can run
+where it serves what they asked for, while deleting a repository under a broad
+rule like `gh *` can still be stopped. A command whose output goes into `.git`
+still asks the user. Pushing, GitHub writes and `sudo` that no
+rule covers always ask the user, without a check, as do commands under an
+"Always ask" rule. In manual mode and in chats a rule runs its command outright.
 
 A clear yes runs the command. A no at low or medium risk goes back to the agent
 with the reason, so it can find another way; the third in a row asks the user,
