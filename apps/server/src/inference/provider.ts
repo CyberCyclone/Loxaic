@@ -4,6 +4,7 @@ import type { PromptProgress, Todo } from "@loxaic/types";
 import { PLAN_REQUIRED_NUDGE, QUESTIONS_ANSWERED_PREFIX, parseProgressNote, parseTodoList } from "@loxaic/types";
 import { scenarioDecisionFor } from "./mock-scenarios.ts";
 import { parsePromptProgress } from "./prompt-progress.ts";
+import { isRefusal, RequestRefusedError } from "./request-refused.ts";
 import { redactSecrets } from "./provider-secrets.ts";
 import { ModelRefError, resolveModelRef, type ResolvedProvider } from "./providers.ts";
 import { deviceStream } from "./device-provider.ts";
@@ -859,7 +860,7 @@ async function* mockStream(
 
   const forced = typeof options.toolChoice === "object" ? options.toolChoice.name : null;
   // As a backend that knows only the words does, before anything is sent.
-  if (forced !== null && MOCK_REFUSES_NAMED_MATCH.test(prompt)) throw new Error(`Invalid tool_choice: ${forced}`);
+  if (forced !== null && MOCK_REFUSES_NAMED_MATCH.test(prompt)) throw new RequestRefusedError(`Invalid tool_choice: ${forced}`);
   // A list, because a scenario step may carry several calls for one assistant
   // message — what a real model does routinely, and what the tool loop's
   // per-call abort check needs in order to be testable at all (#113).
@@ -1229,6 +1230,7 @@ async function* liveStream(
     const text = redactSecrets(message || `Inference error ${String(response.status)}`, secretsOf(provider));
     // Longer than the model's context: the run offers a way out of this one.
     if (isContextOverflow(fields ?? { message })) throw new ContextOverflowError(text);
+    if (isRefusal(response.status, message)) throw new RequestRefusedError(text);
     throw new Error(text);
   }
 

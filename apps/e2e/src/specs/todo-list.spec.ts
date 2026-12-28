@@ -6,10 +6,10 @@
  * more items without touching it. Three things were wrong and each is held
  * here:
  *
- *   - Nothing reminded the model. The server now appends a reminder to a tool
- *     result once the list has gone ten tool iterations without a write, and
- *     the stored result is what proves it reached the prompt. A model that
- *     ignores two is made to update its list with the third.
+ *   - Nothing reminded the model. The server now gives it a reminder with a
+ *     tool result once the list has gone ten tool iterations without a write,
+ *     stored in the result's `todo_reminder`. A model that ignores two is made
+ *     to update its list with the third.
  *   - The reminder is for the model: the tool card must not show it.
  *   - The Inspector's list was a run's state. It went blank on the next turn
  *     that wrote no list, and after a fresh start once the run had ended.
@@ -122,7 +122,7 @@ describe('the todo list', () => {
 
     // The model got the reminder once, on the eleventh result after the write.
     const results = await getToolResults(creds, convId);
-    const reminded = results.filter((r) => r.output.includes('<todo-reminder>'));
+    const reminded = results.filter((r) => r.todo_reminder !== undefined);
     expect(reminded).toHaveLength(1);
     expect(results.indexOf(reminded[0])).toBe(11);
 
@@ -174,8 +174,8 @@ describe('the todo list', () => {
     await waitForRunDone(creds, convId, 3 * 60_000);
 
     const results = await getToolResults(creds, convId);
-    const reminded = results.filter((r) => r.output.includes('<todo-reminder>'));
-    expect(reminded.map((r) => r.output.includes('Your next call must be todo_write'))).toEqual([false, false, true]);
+    const reminded = results.filter((r) => r.todo_reminder !== undefined);
+    expect(reminded.map((r) => r.todo_reminder?.includes('Your next call must be todo_write'))).toEqual([false, false, true]);
 
     // Written as 1/3 and never touched by the scenario.
     await putKeyboardAway();

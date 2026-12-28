@@ -1,5 +1,5 @@
-import { ContextOverflowError } from "../../inference/context-overflow.ts";
 import { streamCompletion, type ChatMessage, type StreamEvent, type StreamOptions } from "../../inference/provider.ts";
+import { RequestRefusedError } from "../../inference/request-refused.ts";
 
 /**
  * One request that has to call the tool `name`, and is sent again without that
@@ -8,8 +8,9 @@ import { streamCompletion, type ChatMessage, type StreamEvent, type StreamOption
  * model may not allow it while it thinks. Being made to update a list is never
  * worth failing the run over, so `onRefused` tells the caller not to ask again.
  *
- * Only a request that had not begun is sent again. Once the prompt is being
- * read the choice was accepted, and a failure is the request's own.
+ * Only a refusal is sent again (`RequestRefusedError`). Whether anything has
+ * arrived says nothing: the call is written a fragment at a time, and none of
+ * it is an event until all of it is here.
  */
 export async function* streamForcingTool(
   model: string,
@@ -18,17 +19,12 @@ export async function* streamForcingTool(
   name: string,
   onRefused: (reason: string) => void,
 ): AsyncGenerator<StreamEvent, void, unknown> {
-  let began = false;
   try {
-    for await (const event of streamCompletion(model, messages, { ...options, toolChoice: { name } })) {
-      // A saved cache is restored before the request is sent.
-      if (event.type !== "cache") began = true;
-      yield event;
-    }
+    yield* streamCompletion(model, messages, { ...options, toolChoice: { name } });
     return;
   } catch (err) {
-    if (began || options.signal?.aborted || err instanceof ContextOverflowError) throw err;
-    onRefused((err as Error).message);
+    if (!(err instanceof RequestRefusedError) || options.signal?.aborted) throw err;
+    onRefused(err.message);
   }
   yield* streamCompletion(model, messages, options);
 }

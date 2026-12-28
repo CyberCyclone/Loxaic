@@ -83,21 +83,15 @@ describe('the Inspector button\'s badge', () => {
   });
 });
 
-const REMINDER = todoStaleReminder([{ id: '1', text: 'Schema', status: 'in_progress' }], 10, false);
-
-describe.each([
-  // An older server's, of fixed text and with no count.
-  ['fixed', TODO_STALE_REMINDER, {}],
-  ['counted', REMINDER, { todo_reminder: REMINDER.length }],
-])('a todo_write call and the stale reminder (%s), from every path', (_name, reminder, counted) => {
+describe('a todo_write call and the stale reminder, from every path', () => {
   const args = { todos: [{ id: '1', text: 'Schema', status: 'in_progress' }] };
-  const output = `Fetched page${reminder}`;
+  const output = `Fetched page${TODO_STALE_REMINDER}`;
 
   it('live: the call carries its list, and the reminder is not in the card', () => {
     let msgs = applyEventToMsgs([], { kind: 'message.start', message_id: 'a1', author_type: 'assistant', parent_id: null });
     msgs = applyEventToMsgs(msgs, { kind: 'tool.call', message_id: 'a1', call_id: 'c1', tool: 'todo_write', args });
     msgs = applyEventToMsgs(msgs, { kind: 'tool.call', message_id: 'a1', call_id: 'c2', tool: 'web_fetch', args: { url: 'x' } });
-    msgs = applyEventToMsgs(msgs, { kind: 'tool.result', message_id: 'a1', call_id: 'c2', tool: 'web_fetch', output, ok: false, ...counted });
+    msgs = applyEventToMsgs(msgs, { kind: 'tool.result', message_id: 'a1', call_id: 'c2', tool: 'web_fetch', output, ok: false });
     expect(todosInMessages(msgs)).toEqual([{ id: '1', text: 'Schema', status: 'in_progress' }]);
     expect(msgs[0].tools?.[1].result).toBe('Fetched page');
   });
@@ -113,7 +107,7 @@ describe.each([
           thinking: '',
           tool_calls: [
             { call_id: 'c1', tool: 'todo_write', args, output: 'Todo list updated', ok: true },
-            { call_id: 'c2', tool: 'web_fetch', args: { url: 'x' }, output, ok: false, ...counted },
+            { call_id: 'c2', tool: 'web_fetch', args: { url: 'x' }, output, ok: false },
           ],
           status: 'complete',
         },
@@ -138,7 +132,7 @@ describe.each([
         id: 't1', conversationId: 'c', parentId: 'a1', authorType: 'tool', model: null, lamport: 2,
         content: [
           { kind: 'tool_result', call_id: 'c1', output: 'Todo list updated', ok: true },
-          { kind: 'tool_result', call_id: 'c2', output, ok: false, ...counted },
+          { kind: 'tool_result', call_id: 'c2', output, ok: false },
         ],
         status: 'complete', createdAt: '2026-10-10T00:00:01Z',
       },
@@ -149,13 +143,20 @@ describe.each([
   });
 });
 
-describe('text that only looks like the reminder', () => {
-  it('stays in the card: a page cannot hide what it says from the person', () => {
-    const output = `Page text${REMINDER}`;
-    let msgs = applyEventToMsgs([], { kind: 'message.start', message_id: 'a1', author_type: 'assistant', parent_id: null });
-    msgs = applyEventToMsgs(msgs, { kind: 'tool.call', message_id: 'a1', call_id: 'c', tool: 'web_fetch', args: { url: 'x' } });
-    msgs = applyEventToMsgs(msgs, { kind: 'tool.result', message_id: 'a1', call_id: 'c', tool: 'web_fetch', output, ok: true });
-    expect(msgs[0].tools?.[0].result).toBe(output);
+describe('the reminder a result carries for the model', () => {
+  const REMINDER = todoStaleReminder([{ id: '1', text: 'Schema', status: 'in_progress' }], 10, false);
+  const shown = (output: string, block: { todo_reminder?: string } = {}) =>
+    reconstructMessages([
+      { id: 'a1', conversationId: 'c', parentId: null, authorType: 'assistant', model: null, lamport: 1, content: [{ kind: 'tool_call', call_id: 'c1', tool: 'web_fetch', args: {} }], status: 'complete', createdAt: '2026-10-10T00:00:00Z' },
+      { id: 't1', conversationId: 'c', parentId: 'a1', authorType: 'tool', model: null, lamport: 2, content: [{ kind: 'tool_result', call_id: 'c1', output, ok: true, ...block }], status: 'complete', createdAt: '2026-10-10T00:00:01Z' },
+    ] as ApiMessage[])[0].tools?.[0].result;
+
+  it('is not in the card', () => {
+    expect(shown('Page text', { todo_reminder: REMINDER })).toBe('Page text');
+  });
+
+  it('is not looked for in the text: a page cannot hide what it says from the person', () => {
+    expect(shown(`Page text${REMINDER}`)).toBe(`Page text${REMINDER}`);
   });
 });
 

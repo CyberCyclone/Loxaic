@@ -242,14 +242,16 @@ function toolThrowText(err: unknown, stopped: boolean, label: string): string {
   return TOOL_FAILED;
 }
 
-export function toolResultMessageForPrompt(callId: string, name: string | undefined, output: string): ChatMessage {
+/** `reminder` is the block's `todo_reminder`: only the model reads it, so this
+ * is the one place it joins the output. */
+export function toolResultMessageForPrompt(callId: string, name: string | undefined, output: string, reminder = ""): ChatMessage {
   // The live request and the replay both pass through here, so the prefix
   // stays the same whatever the tool produced.
   return {
     role: "tool",
     tool_call_id: jsonbSafe(callId),
     ...(name === undefined ? {} : { name: jsonbSafe(name) }),
-    content: jsonbSafe(output),
+    content: jsonbSafe(output + reminder),
   };
 }
 
@@ -960,7 +962,7 @@ export async function runToolLoop(ctx: {
     // Whether the todo list has gone stale — see todo-staleness.ts. Seeded from
     // the replay, so a list written in an earlier turn counts, and seeded again
     // when the run compacts: a list now only in the summary is not reminded about.
-    let todoStaleness = TodoStaleness.fromHistory(history.messages);
+    let todoStaleness = TodoStaleness.fromHistory(history.messages, history.reminded);
     // Set once a progress review asks for a final answer: every request from
     // then on goes out with `tool_choice: "none"`, and the loop ends after the
     // next one, or after one more when that wrote nothing (`answerUnwritten`).
@@ -1947,7 +1949,7 @@ export async function runToolLoop(ctx: {
           ...(outcome.todo_reminder ? { todo_reminder: outcome.todo_reminder } : {}),
           ...(outcome.device ? { device: outcome.device } : {}),
         });
-        chatMessages.push(toolResultMessageForPrompt(call.id, call.function.name, outcome.output));
+        chatMessages.push(toolResultMessageForPrompt(call.id, call.function.name, outcome.output, outcome.todo_reminder));
         if (outcome.images && outcome.imagesSentToModel) screenshotTurns.push({ callId: call.id, images: outcome.images });
         if (HANDOVER_TOOL_NAMES.has(call.function.name) && outcome.ok) handedOver = true;
         if (call.function.name === "todo_write" && outcome.ok) {
@@ -2317,8 +2319,8 @@ async function runOneToolCall(
   browser?: true;
   /** A failure a person can act on (#254's full allocation). */
   notice?: ToolNotice;
-  /** Characters at the end of `output` that are the stale-todo reminder. */
-  todo_reminder?: number;
+  /** The stale-todo reminder this call carries to the model. */
+  todo_reminder?: string;
   /** A `get_location` call: how it ended. */
   device?: ToolDeviceInfo;
 }> {
@@ -2640,13 +2642,12 @@ async function runOneToolCall(
   }
   // Before the event, so the live card reads as the reload will.
   result.output = jsonbSafe(result.output);
-  // The stale-todo reminder rides on a built-in tool's result so that the live
-  // event, the stored row and every replay carry one text, and the prefix the
-  // backend has cached never changes under it. Last, since a client leaves out
-  // that many characters from the end. Never on the `todo_write` that answers it.
-  const reminder = builtinName === "todo_write" ? null : jsonbSafe(ctx.takeTodoReminder?.() ?? "");
-  const reminded = reminder ? { todo_reminder: reminder.length } : {};
-  if (reminder) result.output += reminder;
+  // The stale-todo reminder rides on a built-in tool's result: stored with it
+  // and joined to it in the prompt alone (`toolResultMessageForPrompt`), so the
+  // prefix the backend has cached never changes under it. Not in the event:
+  // the person never asked for it, and an installed app would show it. Never on
+  // the `todo_write` that answers it.
+  const reminder = builtinName === "todo_write" ? null : ctx.takeTodoReminder?.();
   if (result.diff) result.diff = jsonbSafe(result.diff);
   producer.emit({
     kind: "tool.result",
@@ -2660,7 +2661,6 @@ async function runOneToolCall(
     ...(images ? { images } : {}),
     ...(result.browser ? { browser: true } : {}),
     ...(result.notice ? { notice: result.notice } : {}),
-    ...reminded,
   });
   return {
     output: result.output,
@@ -2670,7 +2670,7 @@ async function runOneToolCall(
     ...(images ? { images, imagesSentToModel } : {}),
     ...(result.browser ? { browser: true } : {}),
     ...(result.notice ? { notice: result.notice } : {}),
-    ...reminded,
+    ...(reminder ? { todo_reminder: reminder } : {}),
   };
 }
 
@@ -3481,6 +3481,9 @@ export async function loadHistory(conversationId: string): Promise<{
    * this is how the *user* gets told too — without it the thumbnail sits in
    * the transcript looking exactly like one the model can see. */
   omittedAttachments: AttachmentRef[];
+  /** The tool results among `messages` that carry a stale-todo reminder, by
+   * the stored `todo_reminder`: a tool's own output can say anything. */
+  reminded: ReadonlySet<ChatMessage>;
 }> {
   const { summaryRow, replayable } = await historyWindow(conversationId);
   const summaryText = summaryRow?.text ?? null;
@@ -3538,6 +3541,7 @@ export async function loadHistory(conversationId: string): Promise<{
     : [];
 
   const out: ChatMessage[] = [];
+  const reminded = new Set<ChatMessage>();
   for (const row of complete) {
     const blocks = (row.content ?? []) as ContentBlock[];
 
@@ -3579,13 +3583,15 @@ export async function loadHistory(conversationId: string): Promise<{
       for (const block of blocks) {
         if (block.kind !== "tool_result") continue;
         if (!presentCallIds.has(block.call_id)) continue;
-        out.push(toolResultMessageForPrompt(block.call_id, callNames.get(block.call_id), block.output));
+        const result = toolResultMessageForPrompt(block.call_id, callNames.get(block.call_id), block.output, block.todo_reminder);
+        out.push(result);
+        if (block.todo_reminder) reminded.add(result);
       }
       const shots = screenshotTurnsOf(blocks, presentCallIds);
       if (shots.length > 0) out.push(await screenshotMessage(shots));
     }
   }
-  return { messages: out, summaryText, omittedAttachments };
+  return { messages: out, summaryText, omittedAttachments, reminded };
 }
 
 /** Attachment blocks in stored order — which is the order they were sent in,

@@ -57,7 +57,7 @@ Model requests, providers, the run scheduler, prompt-reuse and progress figures,
 
 ## Tool choice
 
-- Send a `tool_choice` that names a tool only through `streamForcingTool` (`streams/runs/forced-tool.ts`): some backends refuse one, and that must not fail the run.
+- Send a `tool_choice` that names a tool only through `streamForcingTool` (`streams/runs/forced-tool.ts`): some backends refuse one, and that must not fail the run. It resends only on a `RequestRefusedError`, never on another failure: the prompt would be read, and billed, twice.
 - To a local backend, send `prompt_hints: false` with any `tool_choice` but `auto`: newer llama.cpp otherwise writes a hint into the last user message, and the whole prompt after it is read again.
 
 ## Mock backend

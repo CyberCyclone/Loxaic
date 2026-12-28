@@ -14,6 +14,7 @@ import type { PromptProgress } from "@loxaic/types";
 import { DeviceOfflineError, NodeCallError, streamNodeCall } from "../devices/registry.ts";
 import type { CompleteParams } from "../node/protocol.ts";
 import { ContextOverflowError } from "./context-overflow.ts";
+import { RequestRefusedError } from "./request-refused.ts";
 import type { ChatMessage, CompletionResult, LlamaTimings, StreamEvent, StreamOptions, ToolCall } from "./provider.ts";
 import { ModelRefError, type ResolvedProvider } from "./providers.ts";
 
@@ -164,6 +165,8 @@ export function deviceError(err: unknown, provider: ResolvedProvider, signal?: A
       case "aborted":
         if (signal?.aborted) return Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
         return new Error(`"${provider.name}" stopped the reply on its side.`);
+      case "refused":
+        return new RequestRefusedError(err.message);
       case "runtime_down":
         return new Error(`"${provider.name}" can't run models right now: ${err.message} Restart it from Settings › Devices › Manage models.`);
       case "busy":

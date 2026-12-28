@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { v4 as uuid } from "uuid";
 import { db, eq, inArray } from "@loxaic/db";
 import { conversations, messages, usageRecords, user, userPrefs } from "@loxaic/db/schema";
-import { COMPACTION_CONTINUE_NUDGE, endsWithTodoReminder, stripTodoReminder, type ContentBlock } from "@loxaic/types";
+import { COMPACTION_CONTINUE_NUDGE, type ContentBlock } from "@loxaic/types";
 import { getStreamBroker, initStreamBroker } from "../../index.ts";
 import { getRunByConversation } from "../../registry.ts";
 import { TODO_REMINDER_EVERY } from "../todo-staleness.ts";
@@ -19,8 +19,8 @@ import { __resetMockScenariosForTest } from "../../../inference/mock-scenarios.t
  * A model on the beta wrote its list once, item 1 in progress, and did four
  * more items without touching it; the person watching took item 1 for the one
  * being worked on. Another ignored fifteen reminders, so the third is no longer
- * a request. The reminder rides on a tool result — the live event, the
- * stored row and the replay are one text — so these read the stored rows.
+ * a request. The reminder is stored with a tool result, which these read, and
+ * joined to it only in the prompt.
  */
 process.env.MOCK_INFERENCE = "true";
 
@@ -120,7 +120,7 @@ describe("the stale todo reminder", () => {
     );
     return rows.flatMap((r) =>
       (r.content as ContentBlock[]).flatMap((b) =>
-        b.kind === "tool_result" && fetchCalls.has(b.call_id) ? [endsWithTodoReminder(b.output)] : [],
+        b.kind === "tool_result" && fetchCalls.has(b.call_id) ? [b.todo_reminder !== undefined] : [],
       ),
     );
   }
@@ -145,23 +145,27 @@ describe("the stale todo reminder", () => {
   }
   const FORCED = { name: "todo_write" };
 
-  it("repeats the list to the model, and tells clients how much of the result to leave out", async () => {
+  it("repeats the list to the model, now and in every later turn, and to nobody else", async () => {
     useScenarios([{ match: "show the list again", steps: [{ tool: "todo_write", args: OPEN }, ...fetches(0, 11)] }]);
     const convId = await newConversation();
     const streamId = await run(convId, "show the list again");
     const [marked, ...others] = (await blocks(convId, "tool_result")).filter((b) => b.todo_reminder !== undefined);
     expect(others).toEqual([]);
-    expect(marked.output).toContain("for 10 steps");
-    expect(marked.output).toContain("1. [in_progress] Schema\n2. [pending] Routes");
-    const plain = stripTodoReminder(marked.output, marked.todo_reminder);
-    expect(plain).not.toContain("todo-reminder");
-    expect(plain.length).toBeGreaterThan(0);
-    // The live event and the snapshot say the same as the stored row.
+    expect(marked.todo_reminder).toContain("for 10 steps");
+    expect(marked.todo_reminder).toContain("1. [in_progress] Schema\n2. [pending] Routes");
+    expect(marked.output.length).toBeGreaterThan(0);
+    expect(marked.output).not.toContain("<todo-reminder>");
+    // An app of any age shows the output it is sent, whole.
     const records = await getStreamBroker().readFrom(streamId, 0);
-    const event = records.map((r) => r.event).find((e) => e.kind === "tool.result" && e.call_id === marked.call_id);
-    expect(event).toMatchObject({ output: marked.output, todo_reminder: marked.todo_reminder });
-    const call = getStreamBroker().foldSnapshot(records).messages.flatMap((m) => m.tool_calls).find((c) => c.call_id === marked.call_id);
-    expect(call).toMatchObject({ output: marked.output, todo_reminder: marked.todo_reminder });
+    expect(records.some((r) => r.event.kind === "tool.result" && r.event.call_id === marked.call_id)).toBe(true);
+    expect(JSON.stringify(records)).not.toContain("<todo-reminder>");
+    expect(JSON.stringify(getStreamBroker().foldSnapshot(records))).not.toContain("<todo-reminder>");
+
+    // The next turn replays exactly what this one sent.
+    const live = requests.at(-1)?.messages ?? [];
+    expect(live).toContainEqual(expect.objectContaining({ role: "tool", content: `${marked.output}${marked.todo_reminder ?? ""}` }));
+    await run(convId, "thanks");
+    expect(requests.at(-1)?.messages.slice(0, live.length)).toEqual(live);
   });
 
   it("makes the run update its list after two ignored reminders, then lets it carry on", async () => {
@@ -192,7 +196,7 @@ describe("the stale todo reminder", () => {
     expect(marked).toHaveLength(44);
     expect(marked.map((m, i) => (m ? i : -1)).filter((i) => i >= 0)).toEqual([10, 20, 30, 40]);
     expect(requests.filter((r) => r.toolChoice !== undefined)).toHaveLength(1);
-    const outputs = (await blocks(convId, "tool_result")).filter((b) => b.todo_reminder).map((b) => b.output.includes("must be todo_write"));
+    const outputs = (await blocks(convId, "tool_result")).filter((b) => b.todo_reminder).map((b) => b.todo_reminder?.includes("must be todo_write"));
     expect(outputs).toEqual([false, false, true, false]);
     const rows = await db.query.messages.findMany({ where: eq(messages.conversationId, convId) });
     expect(rows.filter((r) => r.status === "error")).toEqual([]);

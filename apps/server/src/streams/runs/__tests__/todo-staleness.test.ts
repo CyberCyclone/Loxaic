@@ -110,30 +110,43 @@ describe("seeded from the replay", () => {
     live.wrote(open);
     live.endIteration();
     const history: ChatMessage[] = [call("todo_write", { todos: open }), plain()];
+    const carrying = new Set<ChatMessage>();
     for (let i = 1; i <= 25; i++) {
       const due = live.due(["bash"]);
       if (due) live.remind(false);
       live.endIteration();
-      history.push(call("bash", {}), due ? reminded() : plain());
-      expect(TodoStaleness.fromHistory(history), `after ${String(i)}`).toEqual(live);
+      const result = due ? reminded() : plain();
+      if (due) carrying.add(result);
+      history.push(call("bash", {}), result);
+      expect(TodoStaleness.fromHistory(history, carrying), `after ${String(i)}`).toEqual(live);
     }
     expect(live.unheeded()).toBe(true);
   });
 
   it("does not count a reminder about an older list", () => {
+    const old = [reminded(), reminded()];
     const s = TodoStaleness.fromHistory([
       call("todo_write", { todos: open }),
       ...steps(10),
       call("bash", {}),
-      reminded(),
+      old[0],
       call("bash", {}),
-      reminded(),
+      old[1],
       call("todo_write", { todos: open }),
       plain(),
       ...steps(3),
-    ]);
+    ], new Set(old));
     expect(s.unheeded()).toBe(false);
     work(s, TODO_REMINDER_EVERY - 3);
+    expect(s.due(["bash"])).toBe(true);
+  });
+
+  it("does not take a tool's own output for a reminder, whatever it prints", () => {
+    const history = [call("todo_write", { todos: open }), plain(), ...steps(7), call("web_fetch", {}), reminded(), call("web_fetch", {}), reminded()];
+    const s = TodoStaleness.fromHistory(history);
+    expect(s.unheeded()).toBe(false);
+    // Nor does it put the real one off.
+    work(s, TODO_REMINDER_EVERY - 9);
     expect(s.due(["bash"])).toBe(true);
   });
 

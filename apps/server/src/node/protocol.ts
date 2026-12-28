@@ -145,7 +145,7 @@ export type NodeErrorCode =
   | "busy"
   /** The call was cancelled. */
   | "aborted"
-  /** The node refused the call's shape or its target. */
+  /** The node, or its llama.cpp, refused the call's shape or its target. */
   | "refused"
   /** The device's own llama.cpp is not running; the message says why. */
   | "runtime_down";

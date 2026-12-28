@@ -8,6 +8,7 @@ import { NODE_CALLER_HEADER } from "../auth/middleware";
 import { ContextOverflowError } from "../inference/context-overflow.ts";
 import { streamCompletion } from "../inference/provider.ts";
 import { ModelRefError } from "../inference/providers.ts";
+import { RequestRefusedError } from "../inference/request-refused.ts";
 import { RouterUnavailableError, runtimeView } from "../llama/router.ts";
 import { checkAdminRequest } from "./admin-allowlist.ts";
 import { checkCompleteParams, NodeRefusal } from "./complete.ts";
@@ -41,6 +42,7 @@ export function toNodeFailure(err: unknown, signal: AbortSignal): NodeCallFailur
   if (signal.aborted || (err instanceof Error && err.name === "AbortError")) return new NodeCallFailure("Cancelled.", "aborted");
   if (err instanceof NodeRefusal) return new NodeCallFailure(err.message, err.code);
   if (err instanceof ContextOverflowError) return new NodeCallFailure(err.message, "context_overflow");
+  if (err instanceof RequestRefusedError) return new NodeCallFailure(err.message, "refused");
   if (err instanceof RouterUnavailableError) return new NodeCallFailure(deviceRuntimeLine(runtimeView()), "runtime_down");
   if (err instanceof ModelRefError) {
     const code: NodeErrorCode =

@@ -1,19 +1,17 @@
 import type { Todo } from "./stream-protocol";
 
-/** The reminder servers sent before `todoStaleReminder`, fixed text and with
- * no `todo_reminder` on the result. Kept so stored results still read clean. */
+/** The reminder servers sent before `todoStaleReminder`: fixed text at the end
+ * of the output itself. Kept so stored results still read clean. */
 export const TODO_STALE_REMINDER =
   "\n\n<todo-reminder>Your todo list has not changed in a while and still has unfinished items. If you have " +
   "started or finished any of them since, update it with todo_write before you carry on.</todo-reminder>";
 
-const REMINDER_START = "\n\n<todo-reminder>";
-const REMINDER_END = "</todo-reminder>";
 /** The most of a list a reminder repeats. */
 const REMINDER_MAX_ITEMS = 30;
 const REMINDER_MAX_ITEM_CHARS = 120;
 
 /**
- * Appended by the server to a tool result when the run's todo list has gone
+ * Given to the model with a tool result when the run's todo list has gone
  * stale: unfinished items, and ten tool iterations without a `todo_write`
  * (apps/server/src/streams/runs/todo-staleness.ts). It repeats the list, and
  * asks which items are done: told only that "the list has not changed in a
@@ -22,10 +20,9 @@ const REMINDER_MAX_ITEM_CHARS = 120;
  *
  * On a tool result rather than a new message, so the prompt that carries it is
  * the one stored and replayed — the prefix the backend caches never changes
- * under it. The person never asked for it and it says nothing about the tool,
- * so clients leave it out of the card: the result's `todo_reminder` says how
- * much of its end it is. `required` when the next request may call nothing but
- * `todo_write`.
+ * under it. Stored beside the output, in the result's `todo_reminder`: the
+ * person never asked for it, and it says nothing about the tool. `required`
+ * when the next request may call nothing but `todo_write`.
  */
 export function todoStaleReminder(todos: readonly Todo[], steps: number, required: boolean): string {
   const line = (t: Todo, i: number) => {
@@ -34,29 +31,21 @@ export function todoStaleReminder(todos: readonly Todo[], steps: number, require
   };
   const more = todos.length - REMINDER_MAX_ITEMS;
   return [
-    `${REMINDER_START}You have not updated your todo list for ${String(steps)} steps. This is what the person watching sees:`,
+    `\n\n<todo-reminder>You have not updated your todo list for ${String(steps)} steps. This is what the person watching sees:`,
     ...todos.slice(0, REMINDER_MAX_ITEMS).map(line),
     ...(more > 0 ? [`… and ${String(more)} more`] : []),
     "Which of these have you finished, and which one are you on now? " +
       (required
         ? "Your next call must be todo_write: "
         : "If the list is out of date, call todo_write now, before anything else: ") +
-      `send the full list with every finished item completed and only the current one in_progress. Then carry on.${REMINDER_END}`,
+      `send the full list with every finished item completed and only the current one in_progress. Then carry on.</todo-reminder>`,
   ].join("\n");
 }
 
-/** Whether a tool result, as the model is given it, ends in a reminder. */
-export function endsWithTodoReminder(output: string): boolean {
-  return output.endsWith(REMINDER_END) && output.includes(REMINDER_START);
-}
-
-/**
- * A tool result as the person should see it: without the reminder at its end.
- * `reminderChars` is the result's `todo_reminder`. Never found by its tags: a
- * page or a command that printed them could then hide text from the person.
- */
-export function stripTodoReminder(output: string, reminderChars?: number): string {
-  if (reminderChars !== undefined && reminderChars > 0) return output.slice(0, -reminderChars);
+/** A tool result as the person should see it: without the old reminder. Only
+ * that exact text, never by its tags: a page or a command that printed them
+ * could then hide text from the person. */
+export function stripTodoReminder(output: string): string {
   return output.endsWith(TODO_STALE_REMINDER) ? output.slice(0, -TODO_STALE_REMINDER.length) : output;
 }
 

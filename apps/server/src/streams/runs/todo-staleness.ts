@@ -1,4 +1,4 @@
-import { endsWithTodoReminder, hasUnfinishedTodos, parseTodoList, todoStaleReminder, type Todo } from "@loxaic/types";
+import { hasUnfinishedTodos, parseTodoList, todoStaleReminder, type Todo } from "@loxaic/types";
 import type { ChatMessage } from "../../inference/provider.ts";
 
 /** Tool iterations without a `todo_write` before a list with unfinished items
@@ -53,8 +53,9 @@ export class TodoStaleness {
 
   /** The newest list in `messages`, how many tool iterations have run since it
    * was written, counted in assistant messages that called tools, and the
-   * reminders among their results. */
-  static fromHistory(messages: readonly ChatMessage[]): TodoStaleness {
+   * reminders among their results: `reminded`, never the text of one, which a
+   * page or a command could print. */
+  static fromHistory(messages: readonly ChatMessage[], reminded: ReadonlySet<ChatMessage> = new Set()): TodoStaleness {
     let steps = 0;
     let since = 0;
     let ignored = 0;
@@ -63,7 +64,7 @@ export class TodoStaleness {
       if (m.role === "tool") {
         // Its own iteration still counts, as it does live: the one before it
         // is where the count since a reminder ends.
-        if (typeof m.content === "string" && endsWithTodoReminder(m.content)) {
+        if (reminded.has(m)) {
           if (ignored === 0) since = steps + 1;
           ignored++;
         }

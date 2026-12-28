@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ContextOverflowError } from "../../../inference/context-overflow.ts";
+import { RequestRefusedError } from "../../../inference/request-refused.ts";
 import type { ChatMessage, StreamEvent, StreamOptions } from "../../../inference/provider.ts";
 
 /** What each request in turn does: the events it sends, then how it fails. */
@@ -40,23 +41,28 @@ describe("a request made to call one tool", () => {
   });
 
   it("is sent again as any other request when refused, saved cache restored or not", async () => {
-    expect(await run([{ events: [cache], error: new Error("Invalid tool_choice") }, { events: [delta] }])).toEqual([cache, delta]);
+    expect(await run([{ events: [cache], error: new RequestRefusedError("Invalid tool_choice") }, { events: [delta] }])).toEqual([cache, delta]);
     expect(script.choices).toEqual([{ name: "todo_write" }, undefined]);
     expect(refused).toEqual(["Invalid tool_choice"]);
   });
 
-  it("is not sent again once the prompt was being read: that failure is its own", async () => {
-    await expect(run([{ events: [{ type: "progress", progress: {} }], error: new Error("the backend died") }])).rejects.toThrow("the backend died");
+  it.each([
+    ["with nothing to show for it", []],
+    ["while the prompt was read", [{ type: "progress", progress: {} }]],
+  ])("is not sent again after any other failure, %s", async (_when, events) => {
+    await expect(run([{ events, error: new Error("the backend died") }])).rejects.toThrow("the backend died");
+    expect(script.choices).toHaveLength(1);
     expect(refused).toEqual([]);
   });
 
   it("is not sent again after a stop, or when the prompt does not fit", async () => {
-    await expect(run([{ events: [], error: new Error("aborted") }], { signal: AbortSignal.abort() })).rejects.toThrow("aborted");
+    await expect(run([{ events: [], error: new RequestRefusedError("no") }], { signal: AbortSignal.abort() })).rejects.toThrow("no");
     await expect(run([{ events: [], error: new ContextOverflowError("too long") }])).rejects.toBeInstanceOf(ContextOverflowError);
     expect(script.choices).toHaveLength(2);
+    expect(refused).toEqual([]);
   });
 
   it("fails with the second request's reason when both fail", async () => {
-    await expect(run([{ events: [], error: new Error("first") }, { events: [], error: new Error("second") }])).rejects.toThrow("second");
+    await expect(run([{ events: [], error: new RequestRefusedError("first") }, { events: [], error: new Error("second") }])).rejects.toThrow("second");
   });
 });
