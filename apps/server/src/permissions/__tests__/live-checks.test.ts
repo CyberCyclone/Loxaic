@@ -33,6 +33,7 @@ const { destroyConversationSandboxes } = await import("../../agent/sandbox-manag
 const { answerApproval, changeRunMode, retryCheck } = await import("../../ws/run-actions.ts");
 const { saveChatPick } = await import("../reviewer-target.ts");
 const { ASK_AGAIN } = await import("../check.ts");
+const { markSubagentEnded } = await import("../../streams/runs/subagentRun.ts");
 
 /**
  * Everything that can end a permission check, through the real tool loop: a
@@ -363,6 +364,9 @@ describe("a check whose first reply cannot be read", () => {
       return info?.status === "running" ? null : info;
     })).toMatchObject({ status: "error", error: `It was asked twice, and last replied: “\ufffd${"x".repeat(158)}😀…”` });
     expect(await said(check.id)).toHaveLength(4);
+    // However a child ends, and whoever words it: a sub-agent's error too.
+    await markSubagentEnded(check.id, check.subagent as SubAgentInfo, "error", "a\u0000b \ud83d");
+    expect(await infoOf(check.id)).toMatchObject({ status: "error", error: "a\ufffdb \ufffd" });
     await answer(streamId, request.call_id, false);
     await ended(convId);
   }, 30_000);
