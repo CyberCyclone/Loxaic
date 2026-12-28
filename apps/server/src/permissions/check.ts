@@ -277,7 +277,7 @@ export type CheckOutcome =
 /** Added to the request when it is sent again because its reply could not be
  * read. */
 export const ASK_AGAIN = [
-  `${PERMISSION_CHECK_AGAIN} an earlier reply could not be read, because it was not in the format asked for. Judge the action above by the rules above, and reply with exactly these lines and nothing else:`,
+  `${PERMISSION_CHECK_AGAIN} an earlier reply was not in the format asked for. Judge the action above by the rules above, and reply with exactly these lines and nothing else:`,
   ...REPLY_FORMAT,
 ].join("\n");
 

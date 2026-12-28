@@ -212,7 +212,7 @@ describe('the auto-mode permission check', () => {
     await tap(`subagent.list.${checks[0].conversation_id}`);
     await waitForVisible('subagent.panel.messageList');
     await waitForTextIn('subagent.panel.messageList', "Asked again, because the reply couldn't be read");
-    await waitForTextIn('subagent.panel.messageList', 'an earlier reply could not be read');
+    await waitForTextIn('subagent.panel.messageList', 'an earlier reply was not in the format asked for');
     await waitForTextIn('subagent.panel.messageList', 'The mock allows it.');
     await shot('classifier-asked-again');
     await closeSheet('subagent.close');
