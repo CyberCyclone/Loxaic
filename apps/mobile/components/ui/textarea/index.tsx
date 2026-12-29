@@ -8,6 +8,7 @@ import {
   useStyleContext,
 } from '@gluestack-ui/utils/nativewind-utils';
 import type { VariantProps } from '@gluestack-ui/utils/nativewind-utils';
+import { useFieldText } from '@/hooks/useFieldText';
 
 const SCOPE = 'TEXTAREA';
 const UITextarea = createTextarea({
@@ -70,13 +71,15 @@ type ITextareaInputProps = React.ComponentProps<typeof UITextarea.Input> &
 const TextareaInput = React.forwardRef<
   React.ComponentRef<typeof UITextarea.Input>,
   ITextareaInputProps
->(function TextareaInput({ className, ...props }, ref) {
+>(function TextareaInput({ className, value, onChangeText, ...props }, ref) {
   const { size: parentSize } = useStyleContext(SCOPE);
+  const text = useFieldText({ value, onChangeText });
 
   return (
     <UITextarea.Input
       ref={ref}
       {...props}
+      {...text}
       textAlignVertical="top"
       className={textareaInputStyle({
         parentVariants: {
