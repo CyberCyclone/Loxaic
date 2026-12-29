@@ -35,8 +35,8 @@ interface MessageListProps {
   model?: string;
   /** What the in-flight request is evaluating — see TypingIndicator. */
   promptStats?: PromptStats | null;
-  /** The run status line's words (`runPhase`), so the typing indicator says
-   * the same thing; absent, it decides its own. */
+  /** The typing indicator's words, from `threadRunView`; absent, it decides
+   * its own. */
   statusText?: string;
   /** Scroll-back through history older than what is loaded (#213). Absent
    * where a thread has no server history to page through. */

@@ -3,10 +3,11 @@
  *
  * A chat on beta sat for hours on a permission prompt that never reached the
  * phone: the tool card said "No result yet", and only the Stop button showed
- * the run was alive. Now a status line above the composer names the phase
- * (lib/runPhase.ts) — reading, waiting for permission, the permission check,
- * the queue — each tool card says whether it is being checked, waiting for
- * approval, running or never ran, and an approval cannot go missing:
+ * the run was alive. Now each state has one place that says it: the thread's
+ * indicator (`chat.status`) for reading and the queue, a bar above the
+ * composer for what a person can answer (an approval, a permission check and
+ * how long it has taken), and each tool card for whether it is being checked,
+ * waiting for approval, running or never ran. An approval cannot go missing:
  *
  * - An answer stays on screen as "Sending your answer…" until the server
  *   confirms it, and comes back with its buttons if it never landed.
@@ -21,11 +22,12 @@
 import { browser } from '@wdio/globals';
 import { apiToken, provisionAdmin, provisionUser, uniqueCreds, type Credentials } from '../helpers/auth.ts';
 import { shot } from '../helpers/screenshot.ts';
-import { isDisabled, isVisible, platform, tap, waitForAbsent, waitForFreshText, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
+import { byTestId, isDisabled, isVisible, platform, tap, waitForAbsent, waitForFreshText, waitForVisible } from '../helpers/selectors.ts';
 import { BASE_URL } from '../../scripts/standup.ts';
 import {
   SLOW_PROMPT,
   TOOL_PROMPT,
+  elapsedSeconds,
   getToolCalls,
   goToSurface,
   listConversations,
@@ -119,7 +121,7 @@ describe('a run says what it is doing or waiting for', () => {
     await resetSandboxSettings();
     await provisionUser(creds);
     await signIn(creds);
-    // The line and the running cards tick beside a spinner: UiAutomator2
+    // The indicator, the check bar and the running cards tick: UiAutomator2
     // would wait for idle about eleven seconds a query.
     if (platform() === 'android') await browser.updateSettings({ waitForIdleTimeout: 0 });
   });
@@ -134,14 +136,15 @@ describe('a run says what it is doing or waiting for', () => {
     this.timeout(2 * 60_000);
     await goToSurface('chat');
     await startNewThread('chat');
-    expect(await isVisible('run.status')).toBe(false);
+    expect(await isVisible('chat.status')).toBe(false);
     await sendMessage(SLOW_PROMPT);
-    await waitForFreshText('run.status.reading', 'Reading the conversation…', 20_000);
+    await waitForFreshText('chat.status', 'Reading the conversation…', 20_000);
     await shot('run-status-reading');
-    await waitForAbsent('run.status', 60_000);
+    await waitForAbsent('chat.status', 60_000);
+    await waitForAbsent('composer.stop', 30_000);
   });
 
-  it('says the chat waits for your permission, on the line and on the call', async function () {
+  it('says the chat waits for your permission, in the bar and on the call', async function () {
     this.timeout(3 * 60_000);
     await goToSurface('chat');
     await startNewThread('chat');
@@ -150,14 +153,14 @@ describe('a run says what it is doing or waiting for', () => {
     const before = new Set((await listConversations(creds)).map((c) => c.id));
     await sendMessage(TOOL_PROMPT);
     await waitForVisible('chat.approval.bar', 60_000);
-    await waitForFreshText('run.status.awaitingApproval', 'Waiting for your permission to run notes.txt');
+    await waitForFreshText('chat.approval.summary', 'notes.txt');
     const callId = await callOf(creds, await newChat(creds, before), 'fs_write');
     await waitForFreshText(`chat.toolCall.awaiting.${callId}`, 'Waiting for approval');
     await shot('run-status-awaiting-approval');
 
     await tap('chat.approval.reject');
     await waitForAbsent('chat.approval.bar', 20_000);
-    await waitForAbsent('run.status', 60_000);
+    await waitForAbsent('composer.stop', 60_000);
     // Refused is a result: the card no longer says it waits.
     await waitForAbsent(`chat.toolCall.awaiting.${callId}`, 10_000);
   });
@@ -182,10 +185,10 @@ describe('a run says what it is doing or waiting for', () => {
     await waitForFreshText(`chat.toolCall.awaiting.${second}`, 'Waiting for approval', 30_000);
     await tap('chat.approval.reject');
     await waitForAbsent('chat.approval.bar', 20_000);
-    await waitForAbsent('run.status', 60_000);
+    await waitForAbsent('composer.stop', 60_000);
   });
 
-  it('says the permission check is under way, then that it waits for you', async function () {
+  it('says the permission check is under way and for how long, then that it waits for you', async function () {
     this.timeout(3 * 60_000);
     // Auto mode checks a command only where the sandbox has the network.
     await patchSandboxSettings({ allowNetwork: true });
@@ -195,19 +198,31 @@ describe('a run says what it is doing or waiting for', () => {
       await tap('agent.mode.auto');
       const conversationId = await sendInNewRun(creds, SLOW_CHECK);
       const callId = await callOf(creds, conversationId, 'bash');
-      await waitForTextIn('run.status.checking', 'before it runs (auto mode)', 30_000);
+      await waitForFreshText('permissionCheck.summary', 'Auto mode is checking', 30_000);
       await waitForFreshText(`chat.toolCall.checking.${callId}`, 'Checking…');
+      // The check has no time limit, and only this says how long it has been.
+      const checkedFor = async () => elapsedSeconds(await byTestId('permissionCheck.elapsed').getText());
+      const first = await checkedFor();
+      expect(first).toBeGreaterThanOrEqual(0);
+      await browser.waitUntil(async () => (await checkedFor()) >= first + 1, {
+        timeout: 15_000,
+        timeoutMsg: "the check's elapsed time does not count up",
+      });
       await shot('run-status-checking');
 
       // A person who stops the check is asked instead.
       await tap('permissionCheck.stop');
       await waitForVisible('agent.permission.bar', 30_000);
-      await waitForTextIn('run.status.awaitingApproval', 'Waiting for your permission to run');
       await waitForFreshText(`chat.toolCall.awaiting.${callId}`, 'Waiting for approval');
       await tap('agent.permission.deny');
       await waitForRunDone(creds, conversationId);
-      await waitForAbsent('run.status', 30_000);
+      await waitForAbsent('composer.stop', 30_000);
     } finally {
+      // The mock never ends this check: left running by a failure above, it
+      // would hold the only slot and fail every case after it.
+      if (await isVisible('composer.stop').catch(() => false)) {
+        await tap('composer.stop').catch(() => undefined);
+      }
       await resetSandboxSettings();
     }
   });
@@ -221,12 +236,12 @@ describe('a run says what it is doing or waiting for', () => {
       await goToSurface('chat');
       await startNewThread('chat');
       await sendMessage(SLOW_PROMPT);
-      await waitForFreshText('run.status.queued', 'Queued for the model · #1', 20_000);
+      await waitForFreshText('chat.status', 'Queued for the model · #1', 20_000);
       await shot('run-status-queued');
     } finally {
       release();
     }
-    await waitForAbsent('run.status', 90_000);
+    await waitForAbsent('composer.stop', 90_000);
   });
 
   it('keeps an answer that never landed, then offers the buttons again', async function () {
@@ -260,7 +275,6 @@ describe('a run says what it is doing or waiting for', () => {
     await tap('chat.approval.allowOnce');
     // Not gone: sent, and waiting for the server's word.
     await waitForFreshText('chat.approval.answering', 'Sending your answer…', 5_000);
-    await waitForTextIn('run.status.answering', 'Sending your answer…');
     await shot('run-status-answering');
     // Its Details hold the answers too: a second one cannot follow the first.
     await tap('chat.approval.details');
@@ -276,10 +290,10 @@ describe('a run says what it is doing or waiting for', () => {
 
     // No word comes: the question is asked again, buttons and all.
     await waitForAbsent('chat.approval.answering', 20_000);
-    await waitForTextIn('run.status.awaitingApproval', 'Waiting for your permission to run notes.txt');
+    await waitForFreshText('chat.approval.summary', 'notes.txt');
     await tap('chat.approval.allowOnce');
     await waitForAbsent('chat.approval.bar', 20_000);
-    await waitForAbsent('run.status', 60_000);
+    await waitForAbsent('composer.stop', 60_000);
   });
 
   it('fetches a request the server is waiting on that never reached the page', async function () {
@@ -326,55 +340,9 @@ describe('a run says what it is doing or waiting for', () => {
     // The thread list hears the run wait; this thread has no prompt, and asks
     // for the run afresh, which brings it.
     await waitForVisible('chat.approval.bar', 60_000);
-    await waitForTextIn('run.status.awaitingApproval', 'Waiting for your permission to run notes.txt');
+    await waitForFreshText('chat.approval.summary', 'notes.txt');
     await shot('run-status-restored');
     await tap('chat.approval.reject');
     await waitForAbsent('chat.approval.bar', 20_000);
-  });
-
-  it('stops fetching once the run turns out to wait on nobody', async function () {
-    this.timeout(3 * 60_000);
-    const p = platform();
-    if (p !== 'web' && p !== 'electron') this.skip();
-    await goToSurface('chat');
-    await startNewThread('chat');
-
-    // The next socket hears that the run waits on a person, and never that
-    // it stopped waiting or ended: the notices after it are lost, as on a
-    // socket that only looks open. The page is sent to the background and
-    // back, which replaces the socket with one of these.
-    await browser.execute(() => {
-      const Native = window.WebSocket;
-      class Deaf extends Native {
-        set onmessage(handler: ((this: WebSocket, ev: MessageEvent) => unknown) | null) {
-          super.onmessage = handler
-            ? (ev: MessageEvent) => {
-                if (typeof ev.data === 'string' && ev.data.includes('"type":"conversation.run"') && !ev.data.includes('awaiting_approval')) return;
-                handler.call(this, ev);
-              }
-            : null;
-        }
-        get onmessage() {
-          return super.onmessage;
-        }
-      }
-      window.WebSocket = Deaf;
-      let state: DocumentVisibilityState = 'hidden';
-      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
-      document.dispatchEvent(new Event('visibilitychange'));
-      state = 'visible';
-      document.dispatchEvent(new Event('visibilitychange'));
-      setTimeout(() => { window.WebSocket = Native; }, 2_000);
-    });
-    await browser.pause(3_000);
-    // Chats start in Auto; this case needs one that asks.
-    await tap('chat.mode.manual');
-    await sendMessage(TOOL_PROMPT);
-    await waitForVisible('chat.approval.bar', 60_000);
-    await tap('chat.approval.reject');
-    await waitForAbsent('chat.approval.bar', 20_000);
-    // The run is over; the last word this page heard says it waits on a
-    // person. One fresh look finds no question, and the line goes.
-    await waitForAbsent('run.status', 30_000);
   });
 });

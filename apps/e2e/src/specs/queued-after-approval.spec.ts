@@ -1,6 +1,7 @@
 /**
- * A reply that is only a tool call, whose run goes back in the queue after its
- * approval, still says "Queued" on Chat.
+ * A run that goes back in the queue after its approval still says "Queued" on
+ * Chat, whether its reply is only a tool call or said something first (as a
+ * real model's mostly does).
  *
  * Chat has no run header: the typing indicator is the only place its queue
  * place is shown. A reply that is only tool calls has its card on screen
@@ -19,7 +20,7 @@ import { provisionAdmin, uniqueCreds, apiToken, type Credentials } from '../help
 import { shot } from '../helpers/screenshot.ts';
 import { browser } from '@wdio/globals';
 import { platform, tap, waitForAbsent, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
-import { MOCK_TOOL_DONE, goToSurface, resetInferenceSettings, sendMessage, signUp } from '../helpers/app.ts';
+import { MOCK_TOOL_DONE, TOOL_PROMPT, goToSurface, resetInferenceSettings, sendMessage, signUp, startNewThread } from '../helpers/app.ts';
 import { BASE_URL } from '../../scripts/standup.ts';
 
 const MODEL = 'llama-3.1-8b-instruct';
@@ -88,13 +89,14 @@ describe('queued after an approval', () => {
     await resetInferenceSettings();
   });
 
-  it('says "Queued" beside a tool-only reply waiting for a slot, then runs it', async function () {
-    this.timeout(3 * 60_000);
-
+  /** Sends `prompt`, whose run waits to write a file; takes its slot, allows
+   * the write, and expects "Queued" until the slot is free again. */
+  async function expectQueuedAfterAllowing(prompt: string, name: string): Promise<void> {
     await goToSurface('chat');
+    await startNewThread('chat');
     // Chats start in Auto; this case needs one that asks.
     await tap('chat.mode.manual');
-    await sendMessage(WORDLESS_WRITE);
+    await sendMessage(prompt);
     // Chat asks before a write. The run has handed its slot back.
     await waitForVisible('chat.approval.bar', 30_000);
     await waitForTextIn('chat.approval.bar', 'fs_write');
@@ -104,21 +106,30 @@ describe('queued after an approval', () => {
       await tap('chat.approval.allowOnce');
       await waitForAbsent('chat.approval.bar');
 
-      // Back in line behind the holder, with only the tool card to show for
-      // the reply: the indicator speaks for it.
+      // Back in line behind the holder: the indicator says so, under the reply.
       await waitForTextIn('chat.status', 'Queued', 10_000);
       // The card is on screen too (it names the file), not hidden behind the line.
       await waitForTextIn('chat.messageList', 'notes.txt', 5_000);
-      await shot('queued-after-approval');
+      await shot(name);
 
       // Admitted once the holder finishes: the tool runs and the reply ends,
-      // and nothing claims "Processing prompt…" beside a running tool.
+      // and nothing claims to be reading the conversation beside a running tool.
       await holder.done;
       await waitForTextIn('chat.messageList', MOCK_TOOL_DONE, 60_000);
       await waitForAbsent('chat.status', 10_000);
-      await shot('queued-after-approval-done');
+      await shot(`${name}-done`);
     } finally {
       holder.close();
     }
+  }
+
+  it('says "Queued" beside a tool-only reply waiting for a slot, then runs it', async function () {
+    this.timeout(3 * 60_000);
+    await expectQueuedAfterAllowing(WORDLESS_WRITE, 'queued-after-approval');
+  });
+
+  it('says it for a reply that wrote something before its call, too', async function () {
+    this.timeout(3 * 60_000);
+    await expectQueuedAfterAllowing(TOOL_PROMPT, 'queued-after-approval-with-words');
   });
 });

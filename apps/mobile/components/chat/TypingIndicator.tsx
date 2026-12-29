@@ -22,7 +22,7 @@ interface TypingIndicatorProps {
   queuePosition?: number | null;
   /** What is being evaluated, when the server said. */
   promptStats?: PromptStats | null;
-  /** The run status line's words, so the two never disagree. */
+  /** The words to say, from `threadRunView`; absent, decided here. */
   label?: string;
 }
 

@@ -1,5 +1,6 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Keyboard, Platform } from 'react-native';
+import { LiveElapsed } from '@/components/chat/LiveElapsed';
 import { DisconnectedNote } from '@/components/shell/DisconnectedNote';
 import { Button, ButtonText } from '@/components/ui/button';
 import { HStack } from '@/components/ui/hstack';
@@ -16,8 +17,8 @@ import { clampLines } from '@/lib/truncate';
 /**
  * A call under auto mode's permission check: which model is judging it, and
  * everything a person can do instead of waiting. The check has no time limit,
- * so this is always here while one runs. How long it has taken is on the run
- * status line above.
+ * so this is always here while one runs, and says how long it has taken —
+ * nothing else does.
  */
 export function CheckBar({
   call,
@@ -32,6 +33,9 @@ export function CheckBar({
   testIDBase?: string;
 }) {
   const reachable = useServerReachable();
+  // Since the bar appeared: it is keyed by the call (`WaitBar`), and the
+  // server does not say when the check began.
+  const [since] = useState(() => Date.now());
   const answering = call.answeringAt !== undefined;
   const held = !reachable || answering;
   const summary = revealHidden(toolSummary(call.tool, call.args ?? {}));
@@ -55,9 +59,12 @@ export function CheckBar({
           </>
         )}
       </Text>
-      <Text testID={`${testIDBase}.model`} size="2xs" className="text-muted-foreground">
-        {checkingWith(call)}
-      </Text>
+      <HStack space="xs" className="min-w-0 items-center">
+        <Text testID={`${testIDBase}.model`} size="2xs" className="min-w-0 shrink text-muted-foreground">
+          {checkingWith(call)}
+        </Text>
+        <LiveElapsed since={since} size="2xs" testID={`${testIDBase}.elapsed`} className="shrink-0 text-muted-foreground" />
+      </HStack>
       {answering ? (
         <Text testID={`${testIDBase}.answering`} size="xs" className="text-muted-foreground">
           Sending your answer…
