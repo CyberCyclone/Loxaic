@@ -27,6 +27,7 @@ UI components, including the vendored gluestack primitives in `ui/`. These rules
 - A settings page lives in `settings/pages/` and is opened with `useShell().openSettings(page)` or the panel's `push`, never `router.push`; its header is `SettingsPageHeader` (Back, scope chip, `settings.page.close`). The old routes in `app/(app)/` only redirect (`SettingsRedirect`).
 - The panel handles Escape and Android's back itself (`isKeyboardDismissable={false}`): gluestack's overlay sends Escape to every open overlay at once on the web.
 - Any Modal or Actionsheet with server-backed buttons carries a `DisconnectedNote`: portals render above `ConnectionBanner`. The settings panel draws the banner itself (`settings.offlineBanner`), so its pages need no note.
+- Every text field is `InputField` or `TextareaInput`, never React Native's `TextInput`: an overlay's contents re-render one commit late, and only `useFieldText` inside those two keeps the cursor and fast typing right there (re-apply it if gluestack is ever re-vendored).
 - A sheet's draft is built from a snapshot of the row it opened on, never the polled object — each poll would reset the draft (model settings sheet).
 
 ## Keyboard

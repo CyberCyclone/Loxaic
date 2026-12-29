@@ -7,6 +7,7 @@ import { withStyleContext } from '@gluestack-ui/utils/nativewind-utils';
 import { withUniwind } from 'uniwind';
 import type { VariantProps } from '@gluestack-ui/utils/nativewind-utils';
 import { UIIcon } from '@gluestack-ui/core/icon/creator';
+import { useFieldText } from '@/hooks/useFieldText';
 
 const SCOPE = 'INPUT';
 
@@ -95,11 +96,13 @@ type IInputFieldProps = React.ComponentProps<typeof UIInput.Input> &
 const InputField = React.forwardRef<
   React.ComponentRef<typeof UIInput.Input>,
   IInputFieldProps
->(function InputField({ className, ...props }, ref) {
+>(function InputField({ className, value, onChangeText, ...props }, ref) {
+  const text = useFieldText({ value, onChangeText });
   return (
     <UIInput.Input
       ref={ref}
       {...props}
+      {...text}
       className={inputFieldStyle({
         class: className,
       })}

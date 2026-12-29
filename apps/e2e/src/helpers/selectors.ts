@@ -280,6 +280,56 @@ export async function typeInto(id: string, text: string): Promise<void> {
 }
 
 /**
+ * Types `text` one real key at a time, `offset` characters into the one-line
+ * text the field already holds. `typeInto` cannot test this: it replaces the
+ * whole value in one step. Lower-case letters only, which every lane can press.
+ *
+ * On iOS the field must already have focus (`typeInto` leaves it so), and
+ * `offset` must be 0: an iPhone has no keys that move the cursor
+ * (`mobile: keys` does nothing off an iPad), and a tap puts it only at the
+ * edge of a word.
+ */
+export async function typeInside(id: string, offset: number, text: string): Promise<void> {
+  if (!/^[a-z]+$/.test(text)) throw new Error(`typeInside types a-z only (got ${JSON.stringify(text)})`);
+  const el = byTestId(id);
+  await el.waitForDisplayed();
+  switch (platform()) {
+    case 'web':
+    case 'electron':
+      await el.click();
+      // Not the Home key, which on a Mac scrolls and leaves the cursor alone.
+      await browser.execute(
+        (selector: string, at: number) => {
+          document.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector)?.setSelectionRange(at, at);
+        },
+        testIdSelector(id),
+        offset,
+      );
+      for (const key of text) await browser.keys(key);
+      return;
+    case 'android': {
+      const MOVE_HOME = 122;
+      const DPAD_RIGHT = 22;
+      const A = 29;
+      await el.click();
+      await browser.pressKeyCode(MOVE_HOME);
+      for (let i = 0; i < offset; i++) await browser.pressKeyCode(DPAD_RIGHT);
+      for (const key of text) await browser.pressKeyCode(A + key.charCodeAt(0) - 'a'.charCodeAt(0));
+      return;
+    }
+    case 'ios': {
+      if (offset !== 0) throw new Error('typeInside can only type at the start of a field on iOS');
+      // The left edge of the first line. One tap and no click before it: two
+      // close together select a word.
+      const { height } = await el.getSize();
+      await browser.execute('mobile: tap', { elementId: await el.elementId, x: 2, y: Math.min(height / 2, 16) });
+      // Typing into a field that has focus does not tap it, so the cursor stays.
+      for (const key of text) await el.addValue(key);
+    }
+  }
+}
+
+/**
  * What a text field holds. UiAutomator2 has no `value` attribute, so Android
  * reads the field's text. An empty field reads as its placeholder on both
  * native platforms.
