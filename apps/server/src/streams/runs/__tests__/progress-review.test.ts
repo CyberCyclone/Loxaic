@@ -111,8 +111,22 @@ describe("a tool call written out as text", () => {
     expect(onlyToolCallMarkup("")).toBe(false);
     expect(onlyToolCallMarkup(" \n")).toBe(false);
   });
+  it("is recognised in the bracket form, which only reading its JSON can end", () => {
+    // What a real model wrote with its tools off: brackets and quotes inside
+    // the command.
+    const call = '[TOOL_CALLS]bash[ARGS]{"command": "python3 - <<\'PY\'\\nprint([\\"a}\\"][0])\\nPY"}';
+    expect(onlyToolCallMarkup(call)).toBe(true);
+    expect(onlyToolCallMarkup(`${call}\n${call}`)).toBe(true);
+    expect(onlyToolCallMarkup('[TOOL_CALLS] [{"name": "bash", "arguments": {"command": "ls"}}]')).toBe(true);
+    expect(onlyToolCallMarkup('[TOOL_CALLS]bash[CALL_ID]a1b2c3[ARGS]{"command": "ls"}')).toBe(true);
+    // Cut at a token limit, before its arguments and inside them.
+    expect(onlyToolCallMarkup("[TOOL_CALLS]bash[ARGS]")).toBe(true);
+    expect(onlyToolCallMarkup('[TOOL_CALLS]bash[ARGS]{"command": "cat > /tmp/a')).toBe(true);
+    // Prose on either side is an answer.
+    expect(onlyToolCallMarkup(`The answer is 42.\n${call}`)).toBe(false);
+    expect(onlyToolCallMarkup(`${call}\nThat would print a brace.`)).toBe(false);
+  });
   it("leaves the forms it does not know as answers", () => {
-    expect(onlyToolCallMarkup('[TOOL_CALLS] [{"name": "bash", "arguments": {}}]')).toBe(false);
     expect(onlyToolCallMarkup('{"name": "bash", "arguments": {"command": "ls"}}')).toBe(false);
   });
   it("makes an answering reply unwritten, as a blank one is", () => {

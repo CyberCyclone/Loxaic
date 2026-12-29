@@ -212,6 +212,9 @@ export interface CompleteParams {
   reportProgress?: boolean;
   maxTokens?: number;
   jsonSchema?: { name: string; schema: Record<string, unknown> };
+  /** A field of its own, never inside `thinking`: a node from before it
+   * ignores a top-level field and refuses an unknown thinking one. */
+  thinkingBudget?: { tokens: number; message?: string };
   thinking?: Record<string, unknown>;
 }
 

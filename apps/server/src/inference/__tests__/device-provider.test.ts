@@ -287,6 +287,16 @@ describe("a device's model through the host", () => {
     );
   });
 
+  it("sends a thinking budget beside the thinking fields, where a device from before it ignores it", async () => {
+    const thinkingBudget = { tokens: 256, message: "Answering now." };
+    await collect(streamCompletion(ref, msgs, { userId: OWNER, thinking: { reasoning_effort: "low" }, thinkingBudget }));
+    expect(calls.at(-1)?.params).toMatchObject({ thinking: { reasoning_effort: "low" }, thinkingBudget });
+    // An older device refuses a thinking field it does not know.
+    expect((calls.at(-1)?.params as { thinking: unknown }).thinking).toEqual({ reasoning_effort: "low" });
+    await collect(streamCompletion(ref, msgs, { userId: OWNER }));
+    expect(calls.at(-1)?.params).not.toHaveProperty("thinkingBudget");
+  });
+
   it("says a device out of memory is the device's, not the host's pinned models", async () => {
     answer = (call, socket) => {
       socket.send(JSON.stringify({ type: "result", id: call.id, ok: false, error: "Pinned models leave no room.", code: "no_room" }));

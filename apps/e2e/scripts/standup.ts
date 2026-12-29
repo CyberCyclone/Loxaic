@@ -610,7 +610,7 @@ async function ensureServer(): Promise<void> {
       // never answers ended in a second, and so the note that carries its
       // thinking on fits the mock model's 4K window. Only the mock's "think it
       // over" prompt thinks at all.
-      ANSWER_THINKING_CHARS: '800',
+      ANSWER_THINKING_CHARS: '2000',
       // A saved KV cache read back over three seconds, so the "Loading cached
       // context" pill can be watched (prompt-cache.spec.ts).
       LOXAIC_FAKE_RESTORE_MS: '3000',

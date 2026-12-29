@@ -26,9 +26,10 @@ process.env.MOCK_INFERENCE = "true";
 
 /** Every request of a run (never a review's): its messages, JSON-encoded one
  * by one at call time, and what it was sent with. */
-const requests: { messages: string[]; toolChoice?: ToolChoice; thinking: string }[] = [];
-/** Makes the model one that cannot be told to think less. */
-const seam = vi.hoisted(() => ({ noThinkingLevels: false }));
+const requests: { messages: string[]; toolChoice?: ToolChoice; thinking: string; budget?: number }[] = [];
+/** Makes the model one that cannot be told to think less, and its backend a
+ * hosted one, whose thinking nothing caps. */
+const seam = vi.hoisted(() => ({ noThinkingLevels: false, hosted: false }));
 
 vi.mock("../../../inference/provider.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../inference/provider.ts")>();
@@ -41,6 +42,7 @@ vi.mock("../../../inference/provider.ts", async (importOriginal) => {
           messages: msgs.map((m) => JSON.stringify(m)),
           toolChoice: options.toolChoice,
           thinking: JSON.stringify(options.thinking ?? {}),
+          budget: options.thinkingBudget?.tokens,
         });
       }
       return actual.streamCompletion(model, msgs, options);
@@ -54,7 +56,7 @@ vi.mock("../../../inference/models.ts", async (importOriginal) => {
     ...actual,
     modelRunInfo: async (ref: string) => {
       const info = await actual.modelRunInfo(ref);
-      return info && seam.noThinkingLevels ? { ...info, thinking: null } : info;
+      return info && { ...info, ...(seam.noThinkingLevels ? { thinking: null } : {}), ...(seam.hosted ? { nativeRuntime: false } : {}) };
     },
   };
 });
@@ -63,7 +65,7 @@ const { getStreamBroker, initStreamBroker } = await import("../../index.ts");
 const { getRunByConversation } = await import("../../registry.ts");
 const { startAgentRun } = await import("../agentRun.ts");
 const { loadHistory } = await import("../engine.ts");
-const { CARRIED_REPLY_CHARS, ANSWER_UNWRITTEN_REASON } = await import("../progress-review.ts");
+const { ANSWER_THINKING, ANSWER_UNWRITTEN_REASON, CARRIED_REPLY_CHARS, LAST_ANSWER_THINKING } = await import("../progress-review.ts");
 const { __resetMockScenariosForTest } = await import("../../../inference/mock-scenarios.ts");
 const { __resetSchedulerForTest, resetSlotProbe } = await import("../../../inference/scheduler.ts");
 
@@ -120,6 +122,7 @@ describe("a run that only thinks", () => {
   beforeEach(async () => {
     requests.length = 0;
     seam.noThinkingLevels = false;
+    seam.hosted = false;
     // Reviewed every three steps, in the run's own slot, unless a case says
     // otherwise; and an answering reply may think for 2,000 characters, about
     // half a second of the mock's.
@@ -276,20 +279,51 @@ describe("a run that only thinks", () => {
     90_000,
   );
 
-  it("ends a run on a note when its model cannot be told to think less", async () => {
+  it("has the backend end the answer's thinking, so the first request answers, from a model with no level to lower", async () => {
+    // The character budget is out of reach: only the token one can act.
+    delete process.env.ANSWER_THINKING_CHARS;
     seam.noThinkingLevels = true;
     useScenarios([{ match: "review-stuck", steps: steps(12), finalText: "[Mock] never reached.\n" }]);
     const convId = await newConversation();
     const streamId = await run("review-stuck: think it over", convId);
 
-    // Told to answer after step six; the answer was thinking alone, and there
-    // is no lower level to ask at: one answering request, then the end.
-    expect(answering()).toHaveLength(1);
+    expect(answering().map((r) => r.budget)).toEqual([ANSWER_THINKING.tokens]);
+    // No other request is capped: a run's own thinking is its business.
+    expect(requests.filter((r) => r.toolChoice !== "none").every((r) => r.budget === undefined)).toBe(true);
+    expect(await statusOf(streamId)).toBe("complete");
+    expect((await notesOf(convId)).map((n) => n.note?.action)).toEqual(["steer", "answer"]);
+    const last = (await rowsOf(convId)).at(-1);
+    expect(last).toMatchObject({ authorType: "assistant", status: "complete" });
+    expect(textOf(last?.content)).toContain("Answering now without tools");
+    expect(thinkingOf(last?.content)).toContain("I'll write my final answer now");
+  });
+
+  it("asks a model that cannot be told to think less one last time all the same", async () => {
+    seam.noThinkingLevels = true;
+    useScenarios([{ match: "review-stuck", steps: steps(12), finalText: "[Mock] never reached.\n" }]);
+    const convId = await newConversation();
+    const streamId = await run("review-stuck: think it over", convId);
+
+    expect(answering().map((r) => r.budget)).toEqual([ANSWER_THINKING.tokens, LAST_ANSWER_THINKING.tokens]);
+    expect(await statusOf(streamId)).toBe("complete");
+    expect((await notesOf(convId)).map((n) => n.note?.action)).toEqual(["steer", "answer", "answer"]);
+    expect(textOf((await rowsOf(convId)).at(-1)?.content)).toContain("Answering now without tools");
+  });
+
+  it("never caps a hosted backend, and still ends the run on a note when it only thinks", async () => {
+    seam.noThinkingLevels = true;
+    seam.hosted = true;
+    useScenarios([{ match: "review-stuck", steps: steps(12), finalText: "[Mock] never reached.\n" }]);
+    const convId = await newConversation();
+    const streamId = await run("review-stuck: think it over", convId);
+
+    // No cap and no lower level: asked twice, the same way, and then ended.
+    expect(answering().map((r) => [r.thinking, r.budget])).toEqual([["{}", undefined], ["{}", undefined]]);
     expect(await statusOf(streamId)).toBe("complete");
     const rows = await rowsOf(convId);
     const notes = await notesOf(convId);
-    expect(notes.map((n) => n.note?.action)).toEqual(["steer", "answer", "ended"]);
-    const closing = notes[2];
+    expect(notes.map((n) => n.note?.action)).toEqual(["steer", "answer", "answer", "ended"]);
+    const closing = notes[3];
     // Nobody wrote it, it gives the reviewer's reason, and it keeps the end
     // of the thinking the run did instead of answering.
     expect(closing.row).toMatchObject({ authorUserId: null, origin: "server", status: "complete" });
@@ -329,7 +363,7 @@ describe("a run that only thinks", () => {
     const convId = await newConversation();
     const streamId = await run("review-stuck: say nothing", convId);
 
-    expect(answering().map((r) => r.thinking)).toEqual([THINKING_MEDIUM, THINKING_OFF]);
+    expect(answering().map((r) => [r.thinking, r.budget])).toEqual([[THINKING_MEDIUM, ANSWER_THINKING.tokens], [THINKING_MEDIUM, LAST_ANSWER_THINKING.tokens]]);
     expect(await statusOf(streamId)).toBe("complete");
     const notes = await notesOf(convId);
     expect(notes.map((n) => n.note?.action)).toEqual(["steer", "answer", "answer", "ended"]);
@@ -348,8 +382,8 @@ describe("a run that only thinks", () => {
     const streamId = await run("review-stuck: write the call out as text", convId);
 
     // The first answer was a call spelled out, so it was asked once more with
-    // thinking off; that one was the same, and the run ended saying so.
-    expect(answering().map((r) => r.thinking)).toEqual([THINKING_MEDIUM, THINKING_OFF]);
+    // little thinking, at the level the prompt was built with; that one was the same, and the run ended saying so.
+    expect(answering().map((r) => [r.thinking, r.budget])).toEqual([[THINKING_MEDIUM, ANSWER_THINKING.tokens], [THINKING_MEDIUM, LAST_ANSWER_THINKING.tokens]]);
     expect(await statusOf(streamId)).toBe("complete");
     const rows = await rowsOf(convId);
     const notes = await notesOf(convId);
@@ -381,7 +415,7 @@ describe("a run that only thinks", () => {
     const convId = await newConversation();
     const streamId = await run("review-stuck: write the call out as text once", convId);
 
-    expect(answering().map((r) => r.thinking)).toEqual([THINKING_MEDIUM, THINKING_OFF]);
+    expect(answering().map((r) => [r.thinking, r.budget])).toEqual([[THINKING_MEDIUM, ANSWER_THINKING.tokens], [THINKING_MEDIUM, LAST_ANSWER_THINKING.tokens]]);
     expect(await statusOf(streamId)).toBe("complete");
     expect((await notesOf(convId)).map((n) => n.note?.action)).toEqual(["steer", "answer", "answer"]);
     const rows = await rowsOf(convId);

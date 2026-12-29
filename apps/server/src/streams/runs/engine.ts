@@ -135,7 +135,9 @@ import {
   reviewTask,
   taskEntries,
   unattendedRunLimitMs,
+  ANSWER_THINKING,
   ANSWER_UNWRITTEN_REASON,
+  LAST_ANSWER_THINKING,
   answerOverdue,
   answerThinkingChars,
   answerWritten,
@@ -928,7 +930,7 @@ export async function runToolLoop(ctx: {
       // with what it leans on: see reviewTask.
       task: reviewTask(taskEntries(history.messages)),
       // As little thinking as the model allows: a verdict, not a project.
-      own: { model, providerId, thinking: thinkingFields(thinkingInfo?.thinking, LEAST_EFFORT) },
+      own: { model, providerId, thinking: thinkingFields(thinkingInfo?.thinking, LEAST_EFFORT), capsThinking: thinkingInfo?.nativeRuntime ?? false },
       // What its person chose for reviews, if it can be used right now: a
       // device that is offline, or someone else's, leaves the run's own.
       pick: async () => {
@@ -1031,26 +1033,26 @@ export async function runToolLoop(ctx: {
     // ── The answer turn always ends ────────────────────────
     //
     // Nothing reviews a run once it is told to answer, so the answering
-    // request is bounded here: thinking past `answerThinkingChars()` with not
-    // a word written cuts it (in the request loop below), and a reply that
-    // ends with no words gets no further either. Then one last request, and
-    // after that a note that ends the run whatever the model did.
+    // request is bounded here. A local runtime ends its thinking at
+    // `ANSWER_THINKING` and has it answer. Behind that, and for every other
+    // backend, thinking past `answerThinkingChars()` with not a word written
+    // cuts the request (in the loop below), and a reply that ends with no
+    // words gets no further either. Then one last request, always, and after
+    // that a note that ends the run whatever the model did.
     //
-    // The last request asks for as little thinking as the model allows, when
-    // that is less than the run's. The run's own level is tried first because
-    // an answer thought about is the better answer; thinking off is the
-    // fallback for a model that will not stop. What it costs depends on the
-    // model's chat template: with llama.cpp the level is rendered into the
-    // prompt (`thinkingFields`), and a template that puts it in the system
-    // prompt re-reads everything when it changes. On the Qwen templates
-    // measured, turning thinking off changes only the prompt's tail and the
-    // cached prefix is kept; a different effort word moves the system prompt.
+    // The last request asks for less thinking: by a small budget where the
+    // backend keeps to one, which leaves the prompt as it was, and otherwise
+    // by the least level the model allows. A level costs more: with llama.cpp
+    // it is rendered into the prompt (`thinkingFields`), and a template that
+    // puts it in the system prompt re-reads the whole conversation when it
+    // changes. A backend that ran past the first budget does not keep to one
+    // (`budgetIgnored`), so it gets the level as well.
     const leastThinkingBody = thinkingFields(thinkingInfo?.thinking, "None");
-    const canThinkLess = JSON.stringify(leastThinkingBody) !== JSON.stringify(thinkingBody);
+    const capsThinking = thinkingInfo?.nativeRuntime ?? false;
     // Set once the last request has been asked for. In an object: it is set
     // from the closure below, which the type checker cannot see into from
     // the request loop.
-    const lastAnswer = { asked: false };
+    const lastAnswer = { asked: false, budgetIgnored: false };
     // The newest work an answering reply left behind, for the closing note
     // when the last reply leaves none of its own.
     let answerCarried = "";
@@ -1066,7 +1068,7 @@ export async function runToolLoop(ctx: {
         await producer.end("cancelled");
         return false;
       }
-      if (!lastAnswer.asked && canThinkLess) {
+      if (!lastAnswer.asked) {
         lastAnswer.asked = true;
         await persistServerNote(progressNoteText("answer", ANSWER_UNWRITTEN_REASON, carried), after);
         return true;
@@ -1409,7 +1411,8 @@ export async function runToolLoop(ctx: {
             : forceTool
               ? { toolChoice: "required" as const }
               : {}),
-          thinking: lastAnswer.asked ? leastThinkingBody : thinkingBody,
+          thinking: lastAnswer.asked && (!capsThinking || lastAnswer.budgetIgnored) ? leastThinkingBody : thinkingBody,
+          ...(answerNow && capsThinking ? { thinkingBudget: lastAnswer.asked ? LAST_ANSWER_THINKING : ANSWER_THINKING } : {}),
           reportProgress,
           conversationId: convId,
           // Whose run this is: a device's model is re-checked per request.
@@ -1443,6 +1446,7 @@ export async function runToolLoop(ctx: {
             producer.emit({ kind: "thinking.delta", message_id: assistantMsgId, text: event.content });
             if (answerNow && !answerCut && answerOverdue({ text, thinking }, answerBudget)) {
               answerCut = true;
+              lastAnswer.budgetIgnored = true;
               interrupt.abort();
             }
           } else if (event.type === "progress") {

@@ -88,6 +88,9 @@ export const REVIEW_FINISHED_PROMPT = 'review-finished: recheck the review drill
  * only thinks ("think it over"), with thinking switched off too ("whatever
  * you are told"). */
 export const REVIEW_NEVER_ANSWERS_PROMPT = 'review-stuck: circle the review drill until told otherwise, then think it over whatever you are told.';
+/** The same for a model whose thinking has no off switch ("at any level"): the
+ * last request has the backend end its thinking, and it answers. */
+export const REVIEW_THINKS_AT_ANY_LEVEL_PROMPT = 'review-stuck: circle the review drill until told otherwise, then think it over at any level.';
 /** What the mock's thinking is made of: never to be read in a note. */
 export const MOCK_THOUGHT_TEXT = 'weighing it once more';
 /** The same drill at eight seconds a step ("take your time"), for a review

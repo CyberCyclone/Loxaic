@@ -42,7 +42,7 @@ import {
 } from "@loxaic/types";
 import { randomUUID } from "node:crypto";
 import { PLAN_TOOL_NAME } from "@loxaic/agent";
-import { streamCompletion, textOfContent, type ChatMessage, type CompletionResult } from "../../inference/provider.ts";
+import { streamCompletion, textOfContent, type ChatMessage, type CompletionResult, type ThinkingBudget } from "../../inference/provider.ts";
 import { tryAcquireReviewLane, tryAcquireRunSlot } from "../../inference/scheduler.ts";
 import { REVIEW_OUTPUT_CONTRACT } from "./review-marker.ts";
 
@@ -229,6 +229,23 @@ export function answerThinkingChars(): number {
   return Number.isFinite(raw) && raw > 0 ? raw : REPLY_REVIEW_CHARS;
 }
 
+/**
+ * The same bounds, kept by the backend where it can (`StreamOptions.
+ * thinkingBudget`): at the limit the thinking is ended and the model writes its
+ * answer from it, where the character budget above can only cut the reply and
+ * lose it. That one stays behind this, for a backend or a chat template the
+ * token budget does not reach; 4,000 tokens is well inside its 24,000
+ * characters. The last request gets just enough to choose its words: it
+ * follows an answer that was thought about and never written.
+ */
+const ANSWER_CUT_SHORT = "\n\nI can't use tools any more. I'll write my final answer now, in words, from what I have.\n";
+export const ANSWER_THINKING: ThinkingBudget = { tokens: 4_000, message: ANSWER_CUT_SHORT };
+export const LAST_ANSWER_THINKING: ThinkingBudget = { tokens: 256, message: ANSWER_CUT_SHORT };
+
+/** The same for a review: a verdict is a few lines of judgement, and a model
+ * that thinks at length over one holds up the run it is judging. */
+export const REVIEW_THINKING: ThinkingBudget = { tokens: 1_000, message: "\n\nI've seen enough to decide. My verdict:\n" };
+
 /** Whether an answering reply has thought past its budget and still said
  * nothing. Words being written are the answer, and are never overdue. */
 export function answerOverdue(reply: { text: string; thinking: string }, budget: number): boolean {
@@ -247,20 +264,56 @@ export function answerOverdue(reply: { text: string; thinking: string }, budget:
  * - `<tool_call>…</tool_call>` blocks, whatever is inside (Qwen and Hermes
  *   templates: JSON or `<function=…>`), any number of them;
  * - one left open at the end, as a reply cut at its token limit leaves it;
- * - bare `<function=name>…</function>` blocks.
+ * - bare `<function=name>…</function>` blocks;
+ * - `[TOOL_CALLS]name[ARGS]{…}` and `[TOOL_CALLS][{…}]` (Mistral templates),
+ *   any number of them, one cut short included.
  *
  * Any prose beside them makes the reply an answer: a sentence with a stray
  * fragment of a call is still something to read. Not recognised, and so
- * still taken as an answer: Mistral's `[TOOL_CALLS]`, Llama's
- * `<|python_tag|>`, a bare JSON object naming a function, and a call inside a
- * code fence.
+ * still taken as an answer: Llama's `<|python_tag|>`, a bare JSON object
+ * naming a function, and a call inside a code fence.
  */
 export function onlyToolCallMarkup(text: string): boolean {
-  const rest = text
+  const rest = withoutBracketCalls(text)
     .replace(/<tool_call>[\s\S]*?<\/tool_call>/g, "")
     .replace(/<function=[^>]*>[\s\S]*?<\/function>/g, "")
     .replace(/<tool_call>[\s\S]*$/, "");
   return text.trim() !== "" && rest.trim() === "";
+}
+
+/** `text` without its `[TOOL_CALLS]` calls. The arguments are JSON, which can
+ * hold brackets in its strings, so their end is found by reading them: a
+ * pattern would stop at the first one, or run on into the prose after. */
+function withoutBracketCalls(text: string): string {
+  const MARK = "[TOOL_CALLS]";
+  let out = "";
+  let pos = 0;
+  for (;;) {
+    const at = text.indexOf(MARK, pos);
+    if (at < 0) return out + text.slice(pos);
+    out += text.slice(pos, at);
+    // A name, a call id, `[ARGS]`: whatever stands before the arguments.
+    const head = /^\s*(?:[\w.-]+\s*)?(?:\[(?:CALL_ID|ARGS)\]\s*[\w.-]*\s*)*/.exec(text.slice(at + MARK.length))?.[0] ?? "";
+    const start = at + MARK.length + head.length;
+    pos = text[start] === "{" || text[start] === "[" ? jsonEnd(text, start) : start;
+  }
+}
+
+/** Where the JSON value that opens at `start` ends, or the end of the text for
+ * one cut short. */
+function jsonEnd(text: string, start: number): number {
+  let depth = 0;
+  let quoted = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === "\\") i++;
+      else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === "{" || c === "[") depth++;
+    else if ((c === "}" || c === "]") && --depth === 0) return i + 1;
+  }
+  return text.length;
 }
 
 /** Whether an answering reply wrote an answer: words, and not only a tool
@@ -649,6 +702,8 @@ export async function reviewRun(input: {
   model: string;
   messages: ChatMessage[];
   thinking: Record<string, unknown>;
+  /** See `ReviewModel.capsThinking`. */
+  capsThinking?: boolean;
   signal: AbortSignal;
 }): Promise<{ read: { verdict: ReviewVerdict; reason: string } | null; result: CompletionResult | null }> {
   const signal = AbortSignal.any([input.signal, AbortSignal.timeout(reviewDeadlineMs())]);
@@ -670,6 +725,7 @@ export async function reviewRun(input: {
         signal,
         thinking: input.thinking,
         maxTokens: REVIEW_MAX_TOKENS,
+        ...(input.capsThinking ? { thinkingBudget: REVIEW_THINKING } : {}),
         ...(input.userId !== undefined ? { userId: input.userId } : {}),
         ...(constrained ? { jsonSchema: VERDICT_SCHEMA } : {}),
       })) {
@@ -773,6 +829,8 @@ export interface ReviewModel {
   model: string;
   providerId: string;
   thinking: Record<string, unknown>;
+  /** Its backend is a local runtime, so its thinking can be capped. */
+  capsThinking?: boolean;
 }
 
 /** What a request being written looks like to a review taken mid-reply. */
@@ -1178,7 +1236,7 @@ export class ProgressReviewer {
 
   private async review(to: ReviewModel, messages: ChatMessage[], start: ReviewStart): Promise<ReviewDecision> {
     const signal = AbortSignal.any([this.opts.runSignal, this.cancel.signal]);
-    const { read, result } = await reviewRun({ userId: this.opts.userId, model: to.model, messages, thinking: to.thinking, signal });
+    const { read, result } = await reviewRun({ userId: this.opts.userId, model: to.model, messages, thinking: to.thinking, capsThinking: to.capsThinking, signal });
     // Real tokens whatever became of the run meanwhile.
     if (result) this.opts.onUsage?.(result, to.model);
     const verdict = read?.verdict ?? null;
