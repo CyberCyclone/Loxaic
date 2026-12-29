@@ -36,8 +36,22 @@ const EDITED = `${TEXT.slice(0, OFFSET)}xyz${TEXT.slice(OFFSET)}`;
 
 const phone = () => platform() === 'ios' || platform() === 'android';
 
-/** How an empty field reads: a phone gives its placeholder. */
-const emptyAs = (placeholder: string) => (phone() ? placeholder : '');
+/** How an empty multi-line field reads: Android gives its placeholder, and iOS
+ * (unlike for a single-line one) nothing. */
+const emptyAs = (placeholder: string) => (platform() === 'android' ? placeholder : '');
+
+/** A new chat, with the keyboard the last send left up put away: it covers the
+ * add button. The favourites do not close it on a drag, which is what
+ * `closeKeyboard` does on iOS, but a tap on their heading does. */
+async function openNewChat(): Promise<void> {
+  await startNewThread();
+  if (platform() === 'ios' && (await browser.isKeyboardShown())) {
+    const { width, height } = await browser.getWindowSize();
+    await browser.execute('mobile: tap', { x: Math.round(width / 2), y: Math.round(height * 0.18) });
+    await browser.waitUntil(async () => !(await browser.isKeyboardShown()), { timeout: 5_000 });
+  }
+  await closeKeyboard();
+}
 
 /** Waits for the field to hold `text`, then checks it stays that way: the
  * app's answer to an edit lands after the edit. */
@@ -70,8 +84,7 @@ describe('typing in the middle of a field', () => {
   });
 
   it('inserts in a multi-line field inside a dialog, which opens blank the next time', async () => {
-    await startNewThread();
-    await closeKeyboard();
+    await openNewChat();
     if (phone()) await scrollTo('favourites.add');
     await tap('favourites.add');
     await waitForVisible('favourites.modal.input');
