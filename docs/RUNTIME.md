@@ -273,8 +273,9 @@ what it recommends.
 The user's "Allowed" command rules do not skip the check. It is told which of
 them cover the command, so a push or a pull request comment they allow can run
 where it serves what they asked for, while deleting a repository under a broad
-rule like `gh *` can still be stopped. A command whose output goes into `.git`
-still asks the user. Pushing, GitHub writes and `sudo` that no
+rule like `gh *` can still be stopped. A push, a GitHub write or `sudo` whose
+output goes into `.git`, or anywhere outside the workspace but a temporary
+folder, still asks the user. Pushing, GitHub writes and `sudo` that no
 rule covers always ask the user, without a check, as do commands under an
 "Always ask" rule. In manual mode a rule runs its command outright.
 

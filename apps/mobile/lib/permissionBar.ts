@@ -145,7 +145,7 @@ export function scriptViews(scripts: readonly PermissionCheckScript[] | undefine
           : s.withheld
             ? 'Not shown: its name or place says it may hold credentials or private settings, so it was not read.'
             : s.unresolved
-              ? 'Not read: the command changes directory to somewhere that cannot be worked out first, so which file runs is unknown.'
+              ? 'Not read: its path, or a folder the command changes to first, cannot be worked out, so which file runs is unknown.'
               : s.too_large
                 ? 'Not read: package.json is too large to look this script up in.'
                 : 'It could not be read.';
@@ -156,7 +156,7 @@ export function scriptViews(scripts: readonly PermissionCheckScript[] | undefine
         ? `Written by the agent in this conversation${s.written_with ? ` (${s.written_with})` : ''}`
         : 'Not written by the agent in its recent calls',
       byAgent,
-      changedFirst: s.modified_before ? 'This command changes it before running it.' : null,
+      changedFirst: s.modified_before ? 'This command changes it before running it, or may do.' : null,
       content,
       hasContent: s.content !== undefined,
     };

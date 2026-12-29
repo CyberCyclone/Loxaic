@@ -102,11 +102,13 @@ interface Frame {
   pending: Join[];
   /** Its last item, when that was a simple command. */
   last: Segment | null;
+  /** A `( … )` has followed those operators, so they wait for nothing more. */
+  subshell: boolean;
 }
 
 class Parser {
   private i = 0;
-  private frame: Frame = { id: 0, pending: [], last: null };
+  private frame: Frame = { id: 0, pending: [], last: null, subshell: false };
   readonly shells: Shell[] = [{ parent: null, joins: [] }];
   private readonly heredocs: PendingHeredoc[] = [];
   readonly segments: Segment[] = [];
@@ -125,6 +127,7 @@ class Parser {
     const f = this.frame;
     if (op === "|" && f.last) f.last.flow.piped = true;
     f.last = null;
+    f.subshell = false;
     f.pending.push(op);
   }
 
@@ -132,7 +135,7 @@ class Parser {
   private parseSubshell(term: ")" | "`", depth: number): void {
     const outer = this.frame;
     this.shells.push({ parent: outer.id, joins: [...outer.pending] });
-    this.frame = { id: this.shells.length - 1, pending: [], last: null };
+    this.frame = { id: this.shells.length - 1, pending: [], last: null, subshell: false };
     this.parseList(term, depth);
     this.frame = outer;
   }
@@ -156,7 +159,7 @@ class Parser {
       if (c === "\n") {
         this.i++;
         // After `&&`, `||` or `|` the line goes on.
-        const open = this.frame.pending.at(-1);
+        const open = this.frame.subshell ? undefined : this.frame.pending.at(-1);
         if (open !== "&&" && open !== "||" && open !== "|") this.join(";");
         this.readHeredocBodies();
         continue;
@@ -188,6 +191,7 @@ class Parser {
         this.i++;
         const before = this.segments.length;
         this.parseSubshell(")", depth + 1);
+        this.frame.subshell = true;
         // Redirects after a subshell apply to every command inside it.
         const redirects = this.readTrailingRedirects(depth);
         for (const seg of this.segments.slice(before)) seg.redirects.push(...redirects);

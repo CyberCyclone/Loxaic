@@ -43,12 +43,15 @@ export interface ScriptRef {
   /** For `npm run x` and its kin: the script's name in package.json, whose
    * line is what runs (path is then `package.json`). */
   packageScript?: string;
+  /** For what `npm start` runs when package.json has no such script
+   * (`server.js`): the script it stands in for. */
+  insteadOf?: string;
   /** An earlier part of this same command writes to it (`sed -i … x && node
-   * x`), so what runs is not exactly what is on disk now. */
+   * x`) or may do (`git pull`), so what runs may not be what is on disk now. */
   modifiedBefore: boolean;
-  /** A relative path after a `cd` whose target cannot be worked out (a
-   * variable, `cd -`, `popd`) or that may not have happened: which file it
-   * names is unknown, so it is not read. */
+  /** A path with a variable in it, or a relative one after a `cd` whose
+   * target cannot be worked out (a variable, `cd -`, `popd`) or that may not
+   * have happened: which file it names is unknown, so it is not read. */
   unresolved?: true;
 }
 
@@ -189,15 +192,16 @@ export function writtenBy(seg: Segment): string[] {
     out.push(dest, ...sources.map((s) => `${dest.replace(/\/+$/, "")}/${basename(s.replace(/\/+$/, ""))}`));
   } else if (name === "curl") {
     const file = valueOf(words, "-o", "--output");
-    if (file !== null) out.push(file);
-    if (words.some((w) => w === "--remote-name" || /^-[a-zA-Z]*O/.test(w))) out.push(...operands.map(urlFile));
+    const saved = words.some((w) => w === "--remote-name" || /^-[a-zA-Z]*O/.test(w)) ? operands.map(urlFile) : [];
+    out.push(...inFolder(valueOf(words, null, "--output-dir"), [...(file !== null ? [file] : []), ...saved]));
   } else if (name === "wget") {
     const file = valueOf(words, "-O", "--output-document");
-    out.push(...(file !== null ? [file] : operands.map(urlFile)));
+    out.push(...(file !== null ? [file] : inFolder(valueOf(words, "-P", "--directory-prefix"), operands.map(urlFile))));
   } else if (name === "dd") {
     out.push(...operands.filter((o) => o.startsWith("of=")).map((o) => o.slice(3)));
   } else if (name === "git" && operands.some((o) => o === "checkout" || o === "restore")) {
-    // A branch among them is only a name no script has.
+    // A branch among them is only a name no script has; what switching to it
+    // changes is `rewritesTree`'s.
     out.push(...operands.slice(operands.findIndex((o) => o === "checkout" || o === "restore") + 1));
   } else if (name === "npm" || name === "pnpm") {
     if (operands[0] === "pkg" && operands[1] !== "get") out.push("package.json");
@@ -207,17 +211,57 @@ export function writtenBy(seg: Segment): string[] {
   return out;
 }
 
-/** The value of a flag, as `-o x`, `-ox`, a cluster ending in it (`-sLo x`),
+/** The value of a flag, as `-o x`, `-ox`, `-sLox`, a cluster ending in it (`-sLo x`),
  * `--output x` or `--output=x`; null when it is not given. */
-function valueOf(words: readonly string[], short: string, long: string): string | null {
-  const letter = short.slice(1);
+function valueOf(words: readonly string[], short: string | null, long: string): string | null {
+  const letter = short?.slice(1);
   for (let n = 0; n < words.length; n++) {
     const w = words[n];
     if (w.startsWith(`${long}=`)) return w.slice(long.length + 1);
-    if (w === long || (/^-[a-zA-Z]+$/.test(w) && w.endsWith(letter))) return words.at(n + 1) ?? null;
-    if (w.startsWith(short)) return w.slice(short.length);
+    if (w === long || (letter !== undefined && /^-[a-zA-Z]+$/.test(w) && w.endsWith(letter))) return words.at(n + 1) ?? null;
+    // Joined to it, alone or after flags that take no value: `-Px`, `-qPx`.
+    const joined = letter === undefined ? null : new RegExp(`^-[fsSLkigvjJnNRq0-9]*${letter}(.+)$`).exec(w);
+    if (joined) return joined[1];
   }
   return null;
+}
+
+/** Names as they are saved in the folder a flag gave, if it gave one. */
+function inFolder(folder: string | null, names: string[]): string[] {
+  return folder === null ? names : names.map((name) => `${folder.replace(/\/+$/, "")}/${name}`);
+}
+
+const GIT_VALUE_FLAGS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"]);
+
+/** Subcommands that can change files of the working tree without naming them. */
+const GIT_REWRITES = new Set([
+  "checkout", "switch", "pull", "merge", "rebase", "cherry-pick", "revert", "am", "apply", "reset", "restore", "stash",
+  "checkout-index", "read-tree", "submodule", "sparse-checkout", "bisect", "clean", "rm", "mv", "lfs",
+]);
+
+/** Whether a command may change any file of the repository, as a branch switch
+ * or a pull does: which ones cannot be told from here. */
+function rewritesTree(seg: Segment): boolean {
+  const argv = unwrap(seg.argv);
+  const name = basename(argv.at(0)?.text ?? "").replace(/\.exe$/i, "");
+  if (name === "gh") return argv[1]?.text === "co" || (argv[1]?.text === "pr" && argv[2]?.text === "checkout");
+  if (name !== "git") return false;
+  let at = 1;
+  while (argv.at(at)?.text.startsWith("-")) at += GIT_VALUE_FLAGS.has(argv[at].text) ? 2 : 1;
+  const sub = argv.at(at);
+  if (!sub) return false;
+  if (sub.dynamic) return true;
+  if (!GIT_REWRITES.has(sub.text)) return false;
+  const args = argv.slice(at + 1).map((w) => w.text);
+  const operands = args.filter((a) => !a.startsWith("-"));
+  // A new branch from here changes nothing; from somewhere else it does.
+  if (sub.text === "checkout" || sub.text === "switch") {
+    return !(operands.length === 1 && args.some((a) => /^(-[bBcC]|--create|--force-create)$/.test(a)));
+  }
+  if (sub.text === "reset") return args.some((a) => a === "--hard" || a === "--merge" || a === "--keep");
+  if (sub.text === "restore") return !args.some((a) => a === "--staged" || a === "-S") || args.some((a) => a === "--worktree" || a === "-W");
+  if (sub.text === "stash") return !["list", "show", "drop", "clear", "create", "store"].includes(operands.at(0) ?? "");
+  return true;
 }
 
 /** The name a download is saved under when none is given. */
@@ -241,6 +285,11 @@ function inlineCluster(name: string, flag: string): boolean {
 
 type ScriptUse = Omit<ScriptRef, "modifiedBefore">;
 
+/** Text with an expansion still in it. */
+function hasExpansion(text: string): boolean {
+  return /[$`]/.test(text);
+}
+
 /** A path the shell or a runtime reads as a file, never as a package's name. */
 function isFilePath(text: string): boolean {
   return /^(\.{0,2}\/|~\/|[A-Za-z]:[\\/])/.test(text);
@@ -249,20 +298,34 @@ function isFilePath(text: string): boolean {
 /**
  * The files a simple command runs before its script: `node --require ./x`,
  * `bash --rcfile x`, and what `BASH_ENV=` and `NODE_OPTIONS=` name for
- * whatever it starts. A package's name (`-r dotenv/config`) is not a file.
+ * whatever it starts. A package's name (`-r dotenv/config`) is not a file. One
+ * named with a variable is `unresolved`: that something is loaded is known,
+ * and which file is not.
  */
 function preloadsOf(seg: Segment): ScriptUse[] {
   const out: ScriptUse[] = [];
-  const add = (path: string, via: string, always: boolean) => {
+  const add = (path: string, via: string, always: boolean, unresolved: boolean) => {
     const file = path.replace(/^file:\/\//, "");
-    if (file !== "" && (always || isFilePath(file))) out.push({ path: file, via });
+    if (file === "") return;
+    if (unresolved) out.push({ path: file, via, unresolved: true });
+    else if (always || isFilePath(file)) out.push({ path: file, via });
   };
-  const scan = (words: readonly string[], flags: Flags, via: string, always: boolean) => {
+  type Arg = Pick<Word, "text" | "dynamic">;
+  const scan = (words: readonly Arg[], flags: Flags, name: string, via: string, always: boolean) => {
     for (let n = 0; n < words.length; n++) {
-      const [flag, inlineValue] = words[n].startsWith("--") ? splitFlag(words[n]) : [words[n], null];
-      if (flags.preload?.has(flag)) add(inlineValue ?? words.at(++n) ?? "", `${via} ${flag}`, always);
+      const { text, dynamic } = words[n];
+      const [flag, inlineValue] = text.startsWith("--") ? splitFlag(text) : [text, null];
+      if (flags.preload?.has(flag)) {
+        const value = inlineValue === null ? words.at(++n) : { text: inlineValue, dynamic };
+        if (value) add(value.text, `${via} ${flag}`, always, value.dynamic);
+      }
       // `ruby -r./x`
-      else if (flags.preload?.has("-r") && /^-r./.test(flag)) add(flag.slice(2), `${via} -r`, always);
+      else if (flags.preload?.has("-r") && /^-r./.test(flag)) add(flag.slice(2), `${via} -r`, always, dynamic);
+      // Inline code is the next word, and more flags may follow it. Not for a
+      // shell, whose `-c` ends them.
+      else if (!SHELLS.has(name) && (flags.inline.has(flag) || inlineCluster(name, flag))) {
+        if (inlineValue === null && !words.at(n + 1)?.text.startsWith("-")) n++;
+      } else if (dynamic) continue;
       else if (inlineValue === null && flags.value.has(flag)) n++;
       // Past the script, the words are its own arguments.
       else if (!flag.startsWith("-") && !(n === 0 && flag === "run")) return;
@@ -271,9 +334,18 @@ function preloadsOf(seg: Segment): ScriptUse[] {
   // `X=y command`, and `export X=y` for the commands after it.
   const exported = seg.argv.at(0)?.text === "export" ? seg.argv.slice(1) : [];
   for (const a of [...seg.assignments, ...exported]) {
-    if (a.dynamic) continue;
-    if (a.text.startsWith("BASH_ENV=")) add(a.text.slice("BASH_ENV=".length), "BASH_ENV", true);
-    if (a.text.startsWith("NODE_OPTIONS=")) scan(a.text.slice("NODE_OPTIONS=".length).split(/\s+/), JS_FLAGS, "NODE_OPTIONS", false);
+    if (a.text.startsWith("BASH_ENV=")) add(a.text.slice("BASH_ENV=".length), "BASH_ENV", true, a.dynamic);
+    if (a.text.startsWith("NODE_OPTIONS=")) {
+      const options = a.text
+        .slice("NODE_OPTIONS=".length)
+        .split(/\s+/)
+        .map((text) => ({ text, dynamic: a.dynamic && hasExpansion(text) }))
+        // What it held already is not this command's doing.
+        .filter(({ text }) => !/^\$\{?NODE_OPTIONS\}?$/.test(text));
+      scan(options, JS_FLAGS, "node", "NODE_OPTIONS", false);
+      // Options that are all in a variable may load anything.
+      for (const o of options) if (o.dynamic && !o.text.startsWith("-")) add(o.text, "NODE_OPTIONS", false, true);
+    }
   }
   const words = unwrap(seg.argv);
   const at = words.findIndex((w) => INTERPRETERS.has(basename(w.text).replace(/\.exe$/i, "")));
@@ -281,13 +353,35 @@ function preloadsOf(seg: Segment): ScriptUse[] {
   if (at < 0 || (at > 0 && !["npx", "bunx", "pnpm", "yarn"].includes(basename(words[0].text)))) return out;
   const name = basename(words[at].text).replace(/\.exe$/i, "");
   const flags = flagsOf(name);
-  scan(words.slice(at + 1).filter((w) => !w.dynamic).map((w) => w.text), flags, name, SHELLS.has(name));
+  scan(words.slice(at + 1), flags, name, name, SHELLS.has(name));
   return out;
 }
 
 function splitFlag(word: string): [string, string | null] {
   const eq = word.indexOf("=");
   return eq < 0 ? [word, null] : [word.slice(0, eq), word.slice(eq + 1)];
+}
+
+/** What `npm start` runs when the project has no `start` script. */
+const START_DEFAULT = "server.js";
+
+/** Whether `ref` is `pnpm x` or `yarn x`, which run an installed command when
+ * the project has no script `x`. `npm run x` and `pnpm run x` then fail. */
+export function mayBeInstalled(ref: Pick<ScriptRef, "via" | "packageScript">): boolean {
+  return ref.packageScript !== undefined && (ref.via === "pnpm" || ref.via === "yarn");
+}
+
+/** The scripts one simple command runs: usually one, and for `npm start` and
+ * `pnpm tsx x` both of what it may run, for package.json to settle. */
+function scriptsOf(argv: readonly Word[]): ScriptUse[] {
+  const script = scriptOf(argv);
+  if (!script) return [];
+  const words = unwrap(argv);
+  if (script.packageScript === "start" && !script.via.startsWith("bun")) {
+    return [script, { path: START_DEFAULT, via: `${basename(words[0].text)} start`, insteadOf: "start" }];
+  }
+  const tool = mayBeInstalled(script) && INTERPRETERS.has(basename(words[1].text)) ? scriptOf(words.slice(1)) : null;
+  return tool ? [script, tool] : [script];
 }
 
 /** The script one simple command runs, if it is one of the shapes read here. */
@@ -344,7 +438,12 @@ function scriptOf(argv: readonly Word[]): ScriptUse | null {
   const flags = flagsOf(name);
   for (; i < words.length; i++) {
     const w = words[i];
-    if (w.dynamic) return null;
+    if (w.dynamic) {
+      // A flag whose value is computed is still a flag: the script follows it.
+      const flag = splitFlag(w.text)[0];
+      if ((flag !== w.text && flag.startsWith("--") && !flags.inline.has(flag)) || (flags.preload?.has("-r") && flag.startsWith("-r"))) continue;
+      return null;
+    }
     if (flags.inline.has(w.text) || inlineCluster(name, w.text)) return null;
     if (/^-File$/i.test(w.text)) {
       const target = words.at(i + 1);
@@ -459,38 +558,31 @@ function sameInCommand(a: string, b: string): boolean {
   return rel(a) && rel(b) ? posix.normalize(a) === posix.normalize(b) : samePath(a, b);
 }
 
-/** The scripts a command runs, and how many more it runs that are not read. */
-export interface CommandScripts {
-  scripts: ScriptRef[];
-  /** Past `SCRIPTS_MAX`: said to the check and the person, never dropped
-   * without a word. */
-  notRead: number;
-}
-
 /**
- * The scripts a command runs, in order, each once, at most `SCRIPTS_MAX` of
- * them to be read. None for a command it cannot parse, and for one that runs
+ * The scripts a command runs, in order, each once. All of them: `SCRIPTS_MAX`
+ * is for whoever reads them to keep to, once package.json has said which are
+ * installed commands. None for a command it cannot parse, and for one that runs
  * nothing read here: then the check judges the command alone, as before.
  *
  * A path is the file the shell will run: `cd tools && bash deploy.sh` runs
  * `tools/deploy.sh`. After a `cd` whose target is unknown, or that may not
  * have happened (`follow`), a relative path is `unresolved`.
  */
-export function scriptsRun(command: string): CommandScripts {
+export function scriptsRun(command: string): ScriptRef[] {
   const parsed = parseCommand(command);
-  if (!parsed.ok) return { scripts: [], notRead: 0 };
+  if (!parsed.ok) return [];
   const dirs = follow(parsed.segments, parsed.shells);
   const out: ScriptRef[] = [];
   const written: string[] = [];
+  let rewritten = false;
   parsed.segments.forEach((seg, n) => {
     const dir = dirs[n];
-    const script = scriptOf(seg.argv);
-    for (const found of [...preloadsOf(seg), ...(script ? [script] : [])]) {
-      const at = resolveIn(dir, found.path);
+    for (const found of [...preloadsOf(seg), ...scriptsOf(seg.argv)]) {
+      const at = found.unresolved ? null : resolveIn(dir, found.path);
       const ref: ScriptRef = {
         ...found,
         path: at ?? found.path,
-        modifiedBefore: at !== null && written.some((w) => sameInCommand(w, at)),
+        modifiedBefore: rewritten || (at !== null && written.some((w) => sameInCommand(w, at))),
         ...(at === null ? { unresolved: true as const } : {}),
       };
       if (!out.some((s) => s.path === ref.path && s.packageScript === ref.packageScript)) out.push(ref);
@@ -499,8 +591,9 @@ export function scriptsRun(command: string): CommandScripts {
       const at = resolveIn(dir, w);
       if (at !== null) written.push(at);
     }
+    rewritten ||= rewritesTree(seg);
   });
-  return { scripts: out.slice(0, SCRIPTS_MAX), notRead: Math.max(0, out.length - SCRIPTS_MAX) };
+  return out;
 }
 
 function lastIndex<T>(items: readonly T[], test: (item: T, n: number) => boolean): number {
@@ -551,6 +644,28 @@ function callWrites(call: PriorCall, path: string): boolean {
   return false;
 }
 
+/** Whether one call left nothing of what `path` held before: an `fs_write`,
+ * or a `>` into it. An edit, `sed -i` or `>>` keeps the rest. */
+function callReplaces(call: PriorCall, path: string): boolean {
+  if (call.tool === "fs_write") return callWrites(call, path);
+  if (call.tool !== "bash" || typeof call.args.command !== "string") return false;
+  const parsed = parseCommand(call.args.command);
+  const into = (r: Segment["redirects"][number]) => [">", ">|", "&>"].includes(r.op) && r.target?.dynamic === false && samePath(r.target.text, path);
+  return parsed.ok && parsed.segments.some((seg) => seg.redirects.some(into));
+}
+
+/** The calls that made `path` what it is: its newest writes, back to the one
+ * that replaced the whole file. */
+function writesBehind(calls: readonly PriorCall[], path: string, first: number): number[] {
+  const out: number[] = [];
+  for (let n = calls.length - 1; n >= first; n--) {
+    if (!callWrites(calls[n], path)) continue;
+    out.push(n);
+    if (callReplaces(calls[n], path)) break;
+  }
+  return out;
+}
+
 /** Whether the agent wrote `path` in the calls shown, and how recently. */
 export function provenance(path: string, calls: readonly PriorCall[]): Provenance {
   for (let n = calls.length - 1; n >= 0; n--) {
@@ -586,14 +701,14 @@ export function historyBudget(windowTokens: number | null, replyTokens: number, 
 /**
  * The history as the check reads it: one line per call, newest last, each
  * argument cut, the oldest left out (and counted) once `max` is reached. The
- * newest write to each of `scripts` is shown up to the script cap where it
- * fits, so the check sees what the agent put there when the file itself could
- * not be read (a temp file since removed); an earlier one was replaced.
+ * writes that made each of `scripts` what it is (`writesBehind`) are shown up
+ * to the script cap where they fit, so the check sees what the agent put there
+ * when the file itself could not be read (a temp file since removed).
  */
 export function historyText(calls: readonly PriorCall[], scripts: readonly string[], max: number = HISTORY_MAX_CHARS): string {
   if (calls.length === 0) return "";
   const first = Math.max(0, calls.length - HISTORY_MAX_CALLS);
-  const inFull = new Set(scripts.map((s) => lastIndex(calls, (c, n) => n >= first && callWrites(c, s))));
+  const inFull = new Set(scripts.flatMap((s) => writesBehind(calls, s, first)));
   const line = (call: PriorCall, argMax: number) =>
     `${call.tool} ${Object.entries(call.args)
       .map(([k, v]) => `${k}=${cut(typeof v === "string" ? v : JSON.stringify(v), argMax)}`)
@@ -630,17 +745,19 @@ const REQUEST_MIN_CHARS = 200;
 
 /**
  * The person's own messages, oldest first, each under its place among them.
- * One message may take half of `max` when there are others, so a pasted log
- * leaves room for what was asked before it. What does not fit is left out from
- * the oldest end, and said to be.
+ * One message may take what the ones before it leave of `max`, and half of it
+ * whatever they are, so a pasted log leaves room for what was asked before it
+ * and is not cut where there is room. What does not fit is left out from the
+ * oldest end, and said to be.
  */
 export function requestsText(requests: readonly string[], max: number = REQUESTS_MAX_CHARS): string {
   const all = requests.map((r) => r.trim()).filter((r) => r !== "");
-  const each = all.length > 1 ? Math.floor(max / 2) : max;
+  let older = all.reduce((sum, r) => sum + r.length, 0);
   const kept: string[] = [];
   let left = max;
   for (let n = all.length - 1; n >= 0; n--) {
-    const room = Math.min(each, left);
+    older -= all[n].length;
+    const room = Math.min(left, Math.max(Math.floor(max / 2), left - older));
     if (kept.length > 0 && all[n].length > room && room < REQUEST_MIN_CHARS) break;
     kept.unshift(`Message ${String(n + 1)}:\n${cutMiddle(all[n], room)}`);
     left -= Math.min(all[n].length, room);
@@ -676,17 +793,19 @@ export function personRequests(rows: readonly RequestRow[]): string[] {
 
 /**
  * What a package.json runs for `name`: its line, with the `pre` and `post`
- * ones that package managers run around it. `lines` is null when it has no
- * such script (`pnpm vitest` then runs an installed command); the whole is
- * null when the file cannot be read as one.
+ * ones that package managers run around it. `own` says whether it has the
+ * script itself, and `lines` is null when nothing of it runs: without one,
+ * `pnpm vitest` runs an installed command, and only `start` still runs what is
+ * around it. The whole is null when the file cannot be read as one.
  */
-export function packageScriptLines(packageJson: string, name: string): { lines: string | null } | null {
+export function packageScriptLines(packageJson: string, name: string): { own: boolean; lines: string | null } | null {
   try {
     const parsed = JSON.parse(packageJson) as { scripts?: Record<string, unknown> } | null;
     const scripts = parsed?.scripts ?? {};
     const own = (key: string) => (Object.hasOwn(scripts, key) && typeof scripts[key] === "string" ? [`"${key}": ${JSON.stringify(scripts[key])}`] : []);
-    if (own(name).length === 0) return { lines: null };
-    return { lines: [`pre${name}`, name, `post${name}`].flatMap(own).join("\n") };
+    const has = own(name).length > 0;
+    const lines = has || name === "start" ? [`pre${name}`, name, `post${name}`].flatMap(own) : [];
+    return { own: has, lines: lines.length > 0 ? lines.join("\n") : null };
   } catch {
     return null;
   }

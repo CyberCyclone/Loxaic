@@ -100,14 +100,14 @@ function scriptText(s: ScriptFile): string {
   const head = [
     s.packageScript ? `package.json script "${s.packageScript}" (run by ${s.via})` : `File: ${s.path} (run by ${s.via})`,
     `Where it came from: ${provenanceText(s.provenance)}`,
-    ...(s.modifiedBefore ? ["The action changes this file before it runs it: what runs is this content after that change."] : []),
+    ...(s.modifiedBefore ? ["The action changes this file before it runs it, or may do: what runs may not be the content below."] : []),
   ];
   const body = s.missing
     ? "It does not exist yet."
     : s.withheld
       ? "It was not read: its name or place says it may hold credentials or private settings."
       : s.unresolved
-      ? "It was not read: an earlier cd in the action goes somewhere that cannot be worked out, so which file runs is unknown."
+      ? "It was not read: its path, or an earlier cd in the action, cannot be worked out, so which file runs is unknown."
       : s.tooLarge
       ? "It was not read: package.json is too large to look the script up in."
       : s.content === null

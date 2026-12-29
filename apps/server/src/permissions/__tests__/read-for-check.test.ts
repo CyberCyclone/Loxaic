@@ -118,6 +118,11 @@ describe("READ_FOR_CHECK_SCRIPT", () => {
     "! cd missing 2>/dev/null && bash run.sh",
     "cd tools && cd .. && bash run.sh",
     "cd tools && (cd ..) && bash run.sh",
+    "echo hi | (cat)\ncd tools && bash run.sh",
+    "true && (true)\ncd tools && bash run.sh",
+    "true || (true)\ncd missing 2>/dev/null; bash run.sh",
+    "true &&\ncd tools && bash run.sh",
+    "(true) &&\ncd tools\nbash run.sh",
   ])("names the script bash runs, or says it cannot: %s", (command) => {
     const dir = path.join(root, "cd");
     mkdirSync(path.join(dir, "tools"), { recursive: true });
@@ -125,7 +130,7 @@ describe("READ_FOR_CHECK_SCRIPT", () => {
     writeFileSync(path.join(dir, "tools", "run.sh"), "echo RAN-tools\n");
     const out = execFileSync("bash", ["-c", command], { cwd: dir, encoding: "utf8" });
     const ran = /RAN-(top|tools)/.exec(out)?.[1];
-    const [script] = scriptsRun(command).scripts;
+    const [script] = scriptsRun(command);
     if (!script.unresolved) expect(script.path).toBe(ran === "tools" ? "tools/run.sh" : "run.sh");
     expect(ran).toBeDefined();
   });

@@ -79,7 +79,8 @@ export interface PermissionCheckScript {
   written_by: "agent" | "unknown";
   /** The tool that wrote it, when the agent did. */
   written_with?: string;
-  /** An earlier part of the same command changes it before it runs. */
+  /** An earlier part of the same command changes it before it runs, or may
+   * do (a branch switch). */
   modified_before: boolean;
   /** What is on disk now, cut at 8 KB; absent when missing, withheld or
    * unreadable. */
@@ -89,8 +90,9 @@ export interface PermissionCheckScript {
   /** Not read: its name or place says it may hold credentials or private
    * settings (`.env`, a key, `/proc`, a home dotfile). */
   withheld?: true;
-  /** Not read: an earlier `cd` in the command goes somewhere that cannot be
-   * worked out, so which file runs is unknown. */
+  /** Not read: its path has a variable in it, or an earlier `cd` in the
+   * command goes somewhere that cannot be worked out, so which file runs is
+   * unknown. */
   unresolved?: true;
   /** Not read: the project's package.json is too large to look the script
    * up in. */

@@ -523,6 +523,34 @@ describe("the permission check (auto mode outside isolation)", () => {
     expect(checkRequests().at(-1)?.messages[0].content).toContain("The action runs 1 more script that was not read");
   }, 30_000);
 
+  it("keeps the places for scripts the project has, not for the commands it has installed", async () => {
+    const convId = await newConversation();
+    await turn(convId, "auto", bash(`printf '{"scripts":{"lint":"eslint ."}}' > package.json; echo 'echo deploys' > deploy.sh`), null);
+    const last = await turn(convId, "auto", bash("pnpm vitest && pnpm tsc && pnpm eslint && bash deploy.sh classifier-ask"));
+    expect(last.request).toMatchObject({ check: { scripts: [{ path: "deploy.sh", content: "echo deploys\n" }] } });
+    expect(last.request).not.toHaveProperty("check.scripts_not_read");
+    const past = await turn(convId, "auto", bash("pnpm lint && node a.js && node b.js && pnpm vitest classifier-ask"));
+    expect(past.request).toMatchObject({ check: { unsure: "The mock was shown 3 scripts." } });
+    expect(past.request).not.toHaveProperty("check.scripts_not_read");
+  }, 60_000);
+
+  it("shows the file a runtime runs through pnpm, and server.js where npm start has no script", async () => {
+    const convId = await newConversation();
+    await turn(convId, "auto", bash("echo '{}' > package.json; echo 'deploys()' > deploy.ts; echo 'serves()' > server.js"), null);
+    const tool = await turn(convId, "auto", bash("pnpm tsx deploy.ts classifier-ask"));
+    expect(tool.request).toMatchObject({ check: { scripts: [{ path: "deploy.ts", via: "tsx", content: "deploys()\n" }] } });
+    const start = await turn(convId, "auto", bash("npm start -- classifier-ask"));
+    expect(start.request).toMatchObject({
+      check: { scripts: [{ package_script: "start", content: '(package.json has no "start" script)' }, { path: "server.js", content: "serves()\n" }] },
+    });
+    await turn(convId, "auto", bash(`printf '{"scripts":{"start":"node main.js"}}' > package.json`), null);
+    const own = await turn(convId, "auto", bash("npm start -- classifier-ask"));
+    expect(own.request).toMatchObject({ check: { unsure: "The mock was shown 1 script.", scripts: [{ package_script: "start", content: '"start": "node main.js"' }] } });
+    // Its own command takes the script away first, whatever is on disk now.
+    const gone = await turn(convId, "auto", bash("npm pkg delete scripts.start && npm start -- classifier-ask"));
+    expect(gone.request).toMatchObject({ check: { scripts: [{ package_script: "start", modified_before: true }, { path: "server.js" }] } });
+  }, 90_000);
+
   it("shows the scripts npm runs before and after, and takes an installed command for one", async () => {
     const convId = await newConversation();
     const write = bash(`printf '{"scripts":{"prego":"echo before","go":"echo it"}}' > package.json`);

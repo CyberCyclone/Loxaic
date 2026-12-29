@@ -296,12 +296,19 @@ describe("decideBash", () => {
       expect(decide(command, "auto", { rules })).toEqual({ kind: "classify", rules: [], allowed: ["gh *"] });
       expect(decide(command, "auto")).toMatchObject({ kind: "ask" });
       // Only a redirect is forgiven: not an environment that changes what runs.
+      for (const to of ["/tmp/a/out.json", "/var/tmp/out.json", "out.json"]) {
+        expect(decide(`gh api repos/a/b -f x=1 > ${to}`, "auto", { rules }), to).toMatchObject({ kind: "classify", allowed: ["gh *"] });
+      }
       expect(decide("PATH=/tmp/evil gh pr merge 1", "auto", { rules })).toMatchObject({ kind: "ask" });
       expect(decide("/tmp/evil/gh pr merge 1", "auto", { rules })).toMatchObject({ kind: "ask" });
     });
 
-    it("still asks the person where the redirect writes into .git, a device or an unknown place", () => {
-      for (const to of [".git/hooks/pre-commit", "/work/repo/.git/config", "sub/.GIT/hooks/x", "$OUT", "/dev/tcp/x.example/80", "/tmp/*"]) {
+    it("still asks the person where the redirect writes anywhere but the workspace and the temporary folders", () => {
+      for (const to of [
+        ".git/hooks/pre-commit", "/work/repo/.git/config", "sub/.GIT/hooks/x", "/tmp/a/.git/config", "$OUT", "/tmp/$OUT", "/tmp/*",
+        "~/.bashrc", "~/.ssh/authorized_keys", "/home/x/.profile", "/etc/cron.d/x", "~/out.json",
+        "/dev/tcp/x.example/80", "/dev/sda", "/tmp/../dev/sda", "/./dev/sda", "../../../../dev/sda", "//dev/sda", "/proc/sysrq-trigger", "/sys/x",
+      ]) {
         expect(decide(`gh api repos/a/b -f x=1 > ${to}`, "auto", { rules }), to).toMatchObject({ kind: "ask", rules: [] });
       }
       expect(decide("gh api repos/a/b -f x=1 > .git/hooks/pre-commit", "auto", { rules })).toMatchObject({

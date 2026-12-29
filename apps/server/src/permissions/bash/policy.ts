@@ -135,9 +135,10 @@ export function decideBash(input: {
   if (askRule) return { kind: "ask", rules: [], reason: `Your rule \`${askRule.rule}\` asks about this command.` };
   if (mode === "planning") return { kind: "run", by: "readonly" };
 
-  // A redirect to an ordinary file is no reason to ask about a push or a
+  // A redirect to a temporary file is no reason to ask about a push or a
   // GitHub write a rule covers: in auto mode the check sees where it writes.
-  // One into `.git` still asks: what it writes there could run later.
+  // One anywhere else outside the workspace, or into `.git`, still asks: what
+  // it writes there could run later.
   if (parts.some((p) => p.state === "builtin-ask" && !(mode === "auto" && p.butRedirect?.checkable === true))) {
     return { kind: "ask", rules: proposals(segments, parts), reason: redirectReason(parts) ?? BUILTIN_ASK_REASON };
   }

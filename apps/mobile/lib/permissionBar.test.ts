@@ -333,7 +333,7 @@ describe('the scripts a call runs', () => {
 
   it('says when it is cut, changed first, missing, unreadable or not the agent’s', () => {
     expect(scriptViews([script({ truncated: true })])[0].content).toBe('console.log(1)\n[… only the first 8 KB is shown]');
-    expect(scriptViews([script({ modified_before: true })])[0].changedFirst).toBe('This command changes it before running it.');
+    expect(scriptViews([script({ modified_before: true })])[0].changedFirst).toBe('This command changes it before running it, or may do.');
     expect(scriptViews([script({ content: undefined, missing: true })])[0]).toMatchObject({ content: 'It does not exist yet.', hasContent: false });
     expect(scriptViews([script({ content: undefined })])[0]).toMatchObject({ content: 'It could not be read.', hasContent: false });
     expect(scriptViews([script({ path: '.env', content: undefined, withheld: true })])[0]).toMatchObject({
@@ -341,7 +341,7 @@ describe('the scripts a call runs', () => {
       hasContent: false,
     });
     expect(scriptViews([script({ content: undefined, unresolved: true })])[0]).toMatchObject({
-      content: 'Not read: the command changes directory to somewhere that cannot be worked out first, so which file runs is unknown.',
+      content: 'Not read: its path, or a folder the command changes to first, cannot be worked out, so which file runs is unknown.',
       hasContent: false,
     });
     expect(scriptViews([script({ path: 'package.json', content: undefined, too_large: true })])[0]).toMatchObject({

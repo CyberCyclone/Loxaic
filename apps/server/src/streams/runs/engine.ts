@@ -102,6 +102,7 @@ import {
   historyBudget,
   historyText,
   cutToBytes,
+  mayBeInstalled,
   mayHoldSecrets,
   packageScriptLines,
   personRequests,
@@ -109,6 +110,7 @@ import {
   provenance,
   requestsText,
   SCRIPT_MAX_BYTES,
+  SCRIPTS_MAX,
   scriptsRun,
   type PriorCall,
   type ScriptFile,
@@ -3003,19 +3005,54 @@ async function readForCheck(handle: SandboxHandle, path: string, maxBytes: numbe
   }
 }
 
-/** The scripts a command runs, read for the check, with where each came from. */
+/** How many package.json files are read to tell a project's scripts from the
+ * commands it has installed. */
+const PACKAGES_MAX = 4;
+
+/** The scripts a command runs, read for the check, with where each came from:
+ * at most `SCRIPTS_MAX`, and how many more there are (`notRead`), which the
+ * check and the person are told. */
 async function scriptsForCheck(
   ctx: Parameters<typeof runOneToolCall>[0],
   command: string,
   calls: readonly PriorCall[],
   signal: AbortSignal,
 ): Promise<{ scripts: ScriptFile[]; notRead: number }> {
-  const { scripts: refs, notRead } = scriptsRun(command);
-  if (refs.length === 0) return { scripts: [], notRead };
+  const refs = scriptsRun(command);
+  if (refs.length === 0) return { scripts: [], notRead: 0 };
   const handle = await getConversationSandbox(ctx.userId, ctx.workspaceConvId).catch(() => null);
+  const unread: CheckRead = { content: null, truncated: false, missing: false };
+  const packages = new Map<string, CheckRead>();
+  const readPackage = async (file: string): Promise<CheckRead> => {
+    const known = packages.get(file);
+    if (known) return known;
+    if (!handle || packages.size >= PACKAGES_MAX) return unread;
+    const read = await readForCheck(handle, file, PACKAGE_JSON_MAX_BYTES, signal);
+    packages.set(file, read);
+    return read;
+  };
+  /** Whether package.json says this is not run after all: `pnpm vitest` runs
+   * an installed command where the project has no such script, and `npm start`
+   * runs server.js only where it has no `start`. Not said where this same
+   * command may be about to change package.json. */
+  const notRun = async (ref: (typeof refs)[number]): Promise<boolean> => {
+    if (ref.unresolved || ref.modifiedBefore || mayHoldSecrets(ref.path)) return false;
+    const name = ref.insteadOf ?? (mayBeInstalled(ref) ? ref.packageScript : undefined);
+    if (name === undefined) return false;
+    const file = ref.insteadOf === undefined ? ref.path : ref.path.replace(/[^/\\]*$/, "package.json");
+    if (refs.some((r) => r.path === file && r.modifiedBefore)) return false;
+    const { content, truncated } = await readPackage(file);
+    const found = content === null || truncated ? null : packageScriptLines(content, name);
+    return found !== null && (ref.insteadOf === undefined ? found.lines === null && name !== "start" : found.own);
+  };
   const out: ScriptFile[] = [];
+  let notRead = 0;
   for (const ref of refs) {
-    const unread = { content: null, truncated: false, missing: false };
+    if (await notRun(ref)) continue;
+    if (out.length >= SCRIPTS_MAX) {
+      notRead++;
+      continue;
+    }
     // Which file a path after an unknown `cd` names is unknown: never read
     // whichever one it would mean from the workspace.
     if (ref.unresolved) {
@@ -3026,9 +3063,9 @@ async function scriptsForCheck(
       out.push({ ...ref, ...unread, withheld: true, provenance: provenance(ref.path, calls) });
       continue;
     }
-    const read = handle
-      ? await readForCheck(handle, ref.path, ref.packageScript ? PACKAGE_JSON_MAX_BYTES : SCRIPT_MAX_BYTES, signal)
-      : unread;
+    const read = ref.packageScript ? await readPackage(ref.path) : handle ? await readForCheck(handle, ref.path, SCRIPT_MAX_BYTES, signal) : unread;
+    // Neither a `start` script nor the file npm would run for it.
+    if (ref.insteadOf !== undefined && read.missing && !ref.modifiedBefore) continue;
     // A project script is its lines, not the whole package.json. One too large
     // to read whole is said to be, not passed off as unreadable.
     let shown: Omit<ScriptFile, keyof typeof ref | "provenance"> = read;
@@ -3036,11 +3073,9 @@ async function scriptsForCheck(
       if (read.truncated) shown = { ...read, content: null, truncated: false, tooLarge: true };
       else {
         const found = packageScriptLines(read.content, ref.packageScript);
-        // No such script: `pnpm vitest` runs an installed command, and there
-        // is no file of the project's to show. Not when this same command may
-        // be about to add it.
-        if (found?.lines === null && !ref.modifiedBefore) continue;
-        const cut = found?.lines ? cutToBytes(found.lines, SCRIPT_MAX_BYTES) : null;
+        const missing = `(package.json has no "${ref.packageScript}" script)`;
+        const lines = found && [...(found.lines === null ? [] : [found.lines]), ...(found.own ? [] : [missing])].join("\n");
+        const cut = lines === null ? null : cutToBytes(lines, SCRIPT_MAX_BYTES);
         shown = { ...read, content: cut?.text ?? null, truncated: cut?.truncated ?? false };
       }
     }
