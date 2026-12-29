@@ -563,6 +563,36 @@ describe("downloads", () => {
     expect((after.meta as Record<string, unknown>).thinkingVersion).toBeUndefined();
   });
 
+  it("retries a control stored as none once its file can be opened, but not a file that is no GGUF", async () => {
+    // An older parse found no levels here; this one does.
+    const id = `${qwen4Repo}:Q4_K_M`;
+    const current = async () => {
+      invalidateLocalModelCache();
+      const r = await getLocalModelRow(id);
+      if (!r) throw new Error("row missing");
+      return r;
+    };
+    const none = { ...((await current()).meta as Record<string, unknown>), thinking: null, thinkingVersion: THINKING_PARSE_VERSION - 1 };
+    const file = modelFilePath(qwen4Repo, REV, "Qwenny-Q4_K_M.gguf");
+    renameSync(file, `${file}.away`);
+    try {
+      await db.update(localModels).set({ meta: none }).where(eq(localModels.id, id));
+      await backfillHeaderFacts([await current()]);
+      expect(staleThinking((await current()).meta as LocalModelMeta)).toBe(true);
+      // Read, and not a model: there is nothing to come back for.
+      writeFileSync(file, "not a model");
+      await backfillHeaderFacts([await current()]);
+      expect((await current()).meta).toMatchObject({ thinking: null, thinkingVersion: THINKING_PARSE_VERSION });
+    } finally {
+      rmSync(file, { force: true });
+      renameSync(`${file}.away`, file);
+    }
+    // The disk is back on the boot after the unopened one.
+    await db.update(localModels).set({ meta: none }).where(eq(localModels.id, id));
+    await backfillHeaderFacts([await current()]);
+    expect((await current()).meta).toMatchObject({ thinking: { levels: ["None", "Low", "High", "Xhigh"] }, thinkingVersion: THINKING_PARSE_VERSION });
+  });
+
   it("refuses the same model twice", async () => {
     await expect(queueDownload({ repo, quant: "Q4_K_M" }, userId)).rejects.toMatchObject({ status: 409 });
   });
