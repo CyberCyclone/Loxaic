@@ -149,6 +149,7 @@ import {
 } from "./progress-review.ts";
 import { recordRunReview } from "./run-reviews.ts";
 import { streamForcingTool } from "./forced-tool.ts";
+import { repeatedReadNote } from "./repeat-read.ts";
 import { newestTodos, TodoStaleness } from "./todo-staleness.ts";
 import { clampWaitTimeoutMs, effectiveTimeoutMs, serverDefaultTimeoutMs } from "./timeouts.ts";
 
@@ -2637,6 +2638,11 @@ async function runOneToolCall(
         : {}),
     },
   );
+  // Read again and unchanged, with the first copy still in the prompt: a line
+  // that says so. Before the instructions below, which are not the file's.
+  if (builtinName === "fs_read" && result.ok) {
+    result.output = repeatedReadNote(ctx.messages, args, jsonbSafe(result.output)) ?? result.output;
+  }
   // A read inside a subdirectory with its own AGENTS.md brings that file
   // along, once — appended here so the live event and the persisted row carry
   // the same text, and the replay reproduces it (agent/instructions.ts).
