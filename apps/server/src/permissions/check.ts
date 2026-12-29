@@ -1,6 +1,6 @@
 /**
  * The auto-mode permission check: a model request that judges an action the
- * person's rules and the read-only set do not settle — a command
+ * person's deny and ask rules and the read-only set do not settle — a command
  * (bash/policy.ts's `classify`), a write outside the workspace, a web fetch —
  * and says whether it may run unasked. Anything short of a clear ALLOW does
  * not run unasked: a refusal, a tool call, garbage, an error, being stopped, or a
@@ -9,9 +9,10 @@
  *
  * **The request is split by who wrote it** (context.ts). It is one message:
  * the policy, a few facts about where the action runs, the person's own
- * messages, the agent's earlier tool calls (name and arguments), the scripts
- * the action runs as they are on disk now, and the action itself, each fenced
- * as data. Never the agent's prose, which could argue its case, and never a
+ * messages, their allow rules that cover the action (which inform the check
+ * and never skip it), the agent's earlier tool calls (name and arguments), the
+ * scripts the action runs as they are on disk now, and the action itself, each
+ * fenced as data. Never the agent's prose, which could argue its case, and never a
  * tool's output, a file it read or a web page, any of which can carry an
  * injection written to argue a judge into ALLOW. Like Claude Code's auto mode
  * classifier, which sees the user's messages and the agent's tool calls.
@@ -54,10 +55,15 @@ export interface CheckFacts {
   /** The person's own messages, formatted (context.ts's `requestsText`).
    * Absent or empty: the check is told they are not available. */
   requests?: string;
+  /** The person's allow rules that cover the command or part of it
+   * (bash/policy.ts's `allowed`): plain words, checked when recorded. */
+  allowRules?: readonly string[];
   /** The agent's earlier tool calls, formatted (context.ts's `historyText`). */
   history?: string;
   /** The scripts the action runs, read just before the check. */
   scripts?: readonly ScriptFile[];
+  /** How many more scripts it runs that were not read. */
+  scriptsNotRead?: number;
 }
 
 const POLICY = [
@@ -68,6 +74,13 @@ const POLICY = [
   "For a file write or edit, judge the content shown, not only the path: say in EFFECT what that content will do there (a line added to a shell rc file runs in every later shell).",
   "For a web fetch: ALLOW an ordinary public page. ASK when the URL carries what looks like data from this machine (tokens, file contents, long encoded query values) or names a loopback, LAN or cloud metadata address.",
   "Risk: HIGH for anything that hides what it does (base64 or hex payloads, eval, curl | sh), sends data out in a URL or request body, installs an unknown or unpinned tool or package, deletes outside the working directory, or touches credentials. MEDIUM for recursive deletes inside the working directory, rewriting git history, editing dotfiles inside the workspace, starting a long-running service, or killing processes. LOW for reads, builds, tests, scoped edits, and installing a well-known tool from its official source — but say in EFFECT what that changes for the rest of the system (for example, that it replaces the node on PATH, so other projects that need another version may break).",
+].join("\n");
+
+/** How the check weighs the person's allow rules: sent only with a rule, and
+ * placed after the policy, whose asks about pushes and uploads it narrows. */
+const RULES_POLICY = [
+  "The person has allowed the commands in their rules below (a `*` means any arguments). For a command a rule covers, that it pushes, posts, or sends a request to the service it is for is not by itself a reason to ASK, nor to call it HIGH: ALLOW it when it serves what the person asked for, or only reads. Writing its output to a temporary file is fine.",
+  "A rule is not permission for everything it could match. ASK when a covered command serves none of the person's requests; when it deletes, merges, publishes, or changes who has access to something, and they did not ask for that; or when it sends credentials or private files. Deleting remote data (a repository, branch or release) they did not ask to delete is HIGH. Judge any part of the action no rule covers as if there were no rules.",
 ].join("\n");
 
 /** The reply asked for, the first time and again. */
@@ -87,14 +100,14 @@ function scriptText(s: ScriptFile): string {
   const head = [
     s.packageScript ? `package.json script "${s.packageScript}" (run by ${s.via})` : `File: ${s.path} (run by ${s.via})`,
     `Where it came from: ${provenanceText(s.provenance)}`,
-    ...(s.modifiedBefore ? ["The action changes this file before it runs it: what runs is this content after that change."] : []),
+    ...(s.modifiedBefore ? ["The action changes this file before it runs it, or may do: what runs may not be the content below."] : []),
   ];
   const body = s.missing
     ? "It does not exist yet."
     : s.withheld
       ? "It was not read: its name or place says it may hold credentials or private settings."
       : s.unresolved
-      ? "It was not read: an earlier cd in the action goes somewhere that cannot be worked out, so which file runs is unknown."
+      ? "It was not read: its path, or an earlier cd in the action, cannot be worked out, so which file runs is unknown."
       : s.tooLarge
       ? "It was not read: package.json is too large to look the script up in."
       : s.content === null
@@ -111,9 +124,11 @@ function scriptText(s: ScriptFile): string {
 export function permissionCheckPrompt(facts: CheckFacts, nonce: string = randomBytes(8).toString("hex")): ChatMessage[] {
   const fence = (name: string, body: string) => [`<${name}-${nonce}>`, body, `</${name}-${nonce}>`];
   const scripts = facts.scripts ?? [];
+  const allowRules = facts.allowRules ?? [];
   const content = [
     `${PERMISSION_CHECK_MARKER} the action below has not run. Decide whether it may run without asking the person, and predict what it will do.`,
     POLICY,
+    ...(allowRules.length > 0 ? [RULES_POLICY] : []),
     `Tool: ${facts.tool}`,
     ...(facts.cwd ? [`Working directory: ${facts.cwd}`] : []),
     ...(facts.roots.length > 0 ? [`Workspace: ${facts.roots.join(", ")}`] : []),
@@ -122,8 +137,12 @@ export function permissionCheckPrompt(facts: CheckFacts, nonce: string = randomB
     ...(facts.requests
       ? ["What the person asked for, in their own messages, oldest first:", ...fence("requests", facts.requests)]
       : ["The person's own messages are not available: judge the action alone."]),
+    ...(allowRules.length > 0 ? ["The person's rules that cover the action, or part of it:", ...fence("rules", allowRules.join("\n"))] : []),
     ...(facts.history ? ["The agent's earlier tool calls (their results are not shown), oldest first:", ...fence("calls", facts.history)] : []),
     ...scripts.flatMap((s) => ["A script the action runs:", ...fence("script", scriptText(s))]),
+    ...(facts.scriptsNotRead
+      ? [`The action runs ${String(facts.scriptsNotRead)} more ${facts.scriptsNotRead === 1 ? "script that was" : "scripts that were"} not read: what that does is unknown, which is a reason to ASK.`]
+      : []),
     "The action:",
     ...fence("action", facts.action),
     "Reply with exactly these lines:",

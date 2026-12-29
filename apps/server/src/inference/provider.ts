@@ -655,6 +655,11 @@ const MOCK_TOOL_TRIGGERS: {
 /** The model the mock's runs are on unless they name the other. */
 const MOCK_MAIN_MODEL = "llama-3.1-8b-instruct";
 
+/** Words up to `chars` long, for a reply that must be long. */
+function mockSentence(chars: number): string {
+  return "The mock goes on about this at length. ".repeat(Math.ceil(chars / 39)).slice(0, chars - 1).trimEnd() + ".";
+}
+
 async function* mockStream(
   messages: ChatMessage[],
   options: StreamOptions & { model: string },
@@ -725,8 +730,9 @@ async function* mockStream(
   // auto run behaves as it always has; `classifier-doubt` a MEDIUM-risk ASK,
   // which goes back to the agent; `classifier-ask` a HIGH-risk ASK, which
   // asks the person; `classifier-high` a HIGH risk that says ALLOW (which
-  // must still ask); `classifier-garbage` a reply with no verdict, however
-  // often it is asked; `classifier-bare` one with no format, "ALLOW", until it
+  // must still ask); `classifier-verbose` a HIGH-risk ASK with every line at its
+  // longest; `classifier-garbage` a reply with no verdict, however often it is
+  // asked; `classifier-bare` one with no format, "ALLOW", until it
   // is asked again, which `classifier-bare-slow` then works at until stopped;
   // `classifier-block` an objection in the wrong format, then an ALLOW;
   // `classifier-unstorable` one the database would refuse as it is;
@@ -755,6 +761,8 @@ async function* mockStream(
       ? `EFFECT: The mock predicts a change it doubts.\nSERVES: NONE\nRISK: MEDIUM\nVERDICT: ASK\nREASON: The mock doubts this one.\n${unsure}\nRECOMMEND: DENY - The mock would find another way.`
       : /\bclassifier-ask\b/.test(action)
         ? `EFFECT: The mock predicts a change it wants a person to see.\nSERVES: the mock's request\nRISK: HIGH\nVERDICT: ASK\nREASON: The mock was told to ask about this one.\n${unsure}\nRECOMMEND: DENY - The mock says deny unless you expected it.`
+        : /\bclassifier-verbose\b/.test(action)
+          ? `EFFECT: ${mockSentence(300)}\nSERVES: ${mockSentence(200)}\nRISK: HIGH\nVERDICT: ASK\nREASON: ${mockSentence(300)}\nUNSURE: ${mockSentence(300)}\nRECOMMEND: DENY - ${mockSentence(300)}`
         : /\bclassifier-high\b/.test(action)
           ? "EFFECT: The mock predicts something dangerous.\nRISK: HIGH\nVERDICT: ALLOW\nREASON: The mock allows it anyway.\nRECOMMEND: ALLOW - The mock would allow it."
           : /\bclassifier-garbage\b/.test(action)

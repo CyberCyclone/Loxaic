@@ -48,6 +48,8 @@ interface ToolApprovalSheetProps {
   selectorMode?: PermissionMode;
   rules?: string[];
   check?: PermissionCheckNote;
+  /** Why the command rules ask, from the approval itself. */
+  askReason?: string;
   onAllow: () => void;
   onAllowAlways?: () => void;
   onDeny: () => void;
@@ -78,13 +80,14 @@ export function ToolApprovalSheet({
   selectorMode,
   rules,
   check,
+  askReason,
   onAllow,
   onAllowAlways,
   onDeny,
   answering = false,
 }: ToolApprovalSheetProps) {
   const { user } = useSession();
-  const view = permissionBarView({ tool, mode, granterUserId, rules, check }, user?.id, selectorMode);
+  const view = permissionBarView({ tool, mode, granterUserId, rules, check, askReason }, user?.id, selectorMode);
   const offerAlways = offersAllowAlways(view, onAllowAlways);
   // See PermissionBar: the request is what needs attention, and the keyboard
   // would cover the answers. Not on the web, where it would take focus from

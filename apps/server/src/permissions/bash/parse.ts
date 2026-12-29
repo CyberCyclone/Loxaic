@@ -42,6 +42,31 @@ export interface Redirect {
   target: Word | null;
 }
 
+/** What stands between two commands. A newline counts as `;`, and `|&` as `|`. */
+export type Join = "&&" | "||" | "|" | "&" | ";";
+
+/** Where a command sits among the others, for a reader that has to know
+ * whether an earlier one (a `cd`) took effect for it. */
+export interface Flow {
+  /** The shell it runs in: 0 is the command's own, and each `( … )`, `$( … )`
+   * and backtick pair is a new one, whose `cd` ends with it. */
+  shell: number;
+  /** The operators since the last command of the same shell, in order: more
+   * than one when a `( … )` stood between them. */
+  joins: Join[];
+  /** Part of a pipeline, so it runs in a subshell of its own. */
+  piped: boolean;
+  /** Written after `!`. */
+  negated: boolean;
+}
+
+/** A subshell: where it was opened from. */
+export interface Shell {
+  parent: number | null;
+  /** The parent's operators since its last command, when it was opened. */
+  joins: Join[];
+}
+
 export interface Segment {
   /** `NAME=value` words before the command. */
   assignments: Word[];
@@ -50,9 +75,10 @@ export interface Segment {
   redirects: Redirect[];
   /** The command's own source text, for display. */
   text: string;
+  flow: Flow;
 }
 
-export type ParseResult = { ok: true; segments: Segment[] } | { ok: false; reason: string };
+export type ParseResult = { ok: true; segments: Segment[]; shells: Shell[] } | { ok: false; reason: string };
 
 class Unparseable extends Error {}
 
@@ -69,8 +95,21 @@ interface PendingHeredoc {
   stripTabs: boolean;
 }
 
+/** A shell being parsed. */
+interface Frame {
+  id: number;
+  /** Operators read since its last command. */
+  pending: Join[];
+  /** Its last item, when that was a simple command. */
+  last: Segment | null;
+  /** A `( … )` has followed those operators, so they wait for nothing more. */
+  subshell: boolean;
+}
+
 class Parser {
   private i = 0;
+  private frame: Frame = { id: 0, pending: [], last: null, subshell: false };
+  readonly shells: Shell[] = [{ parent: null, joins: [] }];
   private readonly heredocs: PendingHeredoc[] = [];
   readonly segments: Segment[] = [];
 
@@ -82,6 +121,23 @@ class Parser {
 
   private fail(reason: string): never {
     throw new Unparseable(reason);
+  }
+
+  private join(op: Join): void {
+    const f = this.frame;
+    if (op === "|" && f.last) f.last.flow.piped = true;
+    f.last = null;
+    f.subshell = false;
+    f.pending.push(op);
+  }
+
+  /** A list of commands in a subshell of the one being parsed. */
+  private parseSubshell(term: ")" | "`", depth: number): void {
+    const outer = this.frame;
+    this.shells.push({ parent: outer.id, joins: [...outer.pending] });
+    this.frame = { id: this.shells.length - 1, pending: [], last: null, subshell: false };
+    this.parseList(term, depth);
+    this.frame = outer;
   }
 
   /** A list of commands, up to `term` (consumed) or the end of input. */
@@ -102,20 +158,28 @@ class Parser {
       if (c === ")" || c === "`") this.fail(`unexpected ${c}`);
       if (c === "\n") {
         this.i++;
+        // After `&&`, `||` or `|` the line goes on.
+        const open = this.frame.subshell ? undefined : this.frame.pending.at(-1);
+        if (open !== "&&" && open !== "||" && open !== "|") this.join(";");
         this.readHeredocBodies();
         continue;
       }
       if (c === ";") {
         if (this.peek(1) === ";") this.fail("case syntax");
         this.i++;
+        this.join(";");
         continue;
       }
       if (c === "&" && this.peek(1) !== ">") {
-        this.i += this.peek(1) === "&" ? 2 : 1;
+        const and = this.peek(1) === "&";
+        this.i += and ? 2 : 1;
+        this.join(and ? "&&" : "&");
         continue;
       }
       if (c === "|") {
-        this.i += this.peek(1) === "|" || this.peek(1) === "&" ? 2 : 1;
+        const or = this.peek(1) === "|";
+        this.i += or || this.peek(1) === "&" ? 2 : 1;
+        this.join(or ? "||" : "|");
         continue;
       }
       if (c === "#") {
@@ -126,7 +190,8 @@ class Parser {
         if (this.peek(1) === "(") this.fail("arithmetic");
         this.i++;
         const before = this.segments.length;
-        this.parseList(")", depth + 1);
+        this.parseSubshell(")", depth + 1);
+        this.frame.subshell = true;
         // Redirects after a subshell apply to every command inside it.
         const redirects = this.readTrailingRedirects(depth);
         for (const seg of this.segments.slice(before)) seg.redirects.push(...redirects);
@@ -151,7 +216,10 @@ class Parser {
 
   private parseSimpleCommand(term: ")" | "`" | null, depth: number): void {
     const start = this.i;
-    const seg: Segment = { assignments: [], argv: [], redirects: [], text: "" };
+    const seg: Segment = {
+      assignments: [], argv: [], redirects: [], text: "",
+      flow: { shell: this.frame.id, joins: [], piped: false, negated: false },
+    };
     for (;;) {
       this.skipBlanks();
       const c = this.peek();
@@ -178,7 +246,10 @@ class Parser {
       if (seg.argv.length === 0) {
         const raw = this.src.slice(wordStart, this.i);
         if (!word.quoted && !word.dynamic && RESERVED.has(word.text)) this.fail(`\`${word.text}\``);
-        if (!word.quoted && word.text === "!" ) continue;
+        if (!word.quoted && word.text === "!") {
+          seg.flow.negated = !seg.flow.negated;
+          continue;
+        }
         if (ASSIGNMENT.test(raw)) {
           // `NAME=(…)` arrays and the like are not worth understanding.
           seg.assignments.push(word);
@@ -188,7 +259,13 @@ class Parser {
       seg.argv.push(word);
     }
     seg.text = this.src.slice(start, this.i).trim();
-    if (seg.argv.length > 0 || seg.assignments.length > 0 || seg.redirects.length > 0) this.segments.push(seg);
+    if (seg.argv.length > 0 || seg.assignments.length > 0 || seg.redirects.length > 0) {
+      seg.flow.joins = this.frame.pending;
+      seg.flow.piped = seg.flow.joins.at(-1) === "|";
+      this.frame.pending = [];
+      this.frame.last = seg;
+      this.segments.push(seg);
+    }
   }
 
   /**
@@ -287,7 +364,7 @@ class Parser {
         this.readExpansion(word, depth);
       } else if (c === "`") {
         this.i++;
-        this.parseList("`", depth + 1);
+        this.parseSubshell("`", depth + 1);
         word.text += "`…`";
         word.dynamic = true;
       } else {
@@ -321,7 +398,7 @@ class Parser {
         this.readExpansion(word, depth);
       } else if (c === "`") {
         this.i++;
-        this.parseList("`", depth + 1);
+        this.parseSubshell("`", depth + 1);
         word.text += "`…`";
         word.dynamic = true;
       } else {
@@ -336,7 +413,7 @@ class Parser {
     if (next === "(") {
       if (this.peek(2) === "(") this.fail("arithmetic");
       this.i += 2;
-      this.parseList(")", depth + 1);
+      this.parseSubshell(")", depth + 1);
       word.text += "$(…)";
       word.dynamic = true;
       return;
@@ -387,5 +464,5 @@ export function parseCommand(command: string): ParseResult {
     const head = seg.argv.at(0);
     if (head && (head.dynamic || head.glob)) return { ok: false, reason: "a command name that is computed" };
   }
-  return { ok: true, segments: parser.segments };
+  return { ok: true, segments: parser.segments, shells: parser.shells };
 }

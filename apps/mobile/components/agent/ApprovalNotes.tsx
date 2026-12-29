@@ -124,6 +124,11 @@ export function ApprovalNotes({
       ) : null}
       <RiskBadge risk={view.risk} testID={`${testIDBase}.risk`} />
       {/* Why it is asking comes first, then what it would do. */}
+      {view.askNote ? (
+        <Text testID={`${testIDBase}.askNote`} size="2xs" className="text-foreground">
+          {view.askNote}
+        </Text>
+      ) : null}
       {view.checkNote ? (
         <Text testID={`${testIDBase}.checkNote`} size="2xs" className="text-foreground">
           {view.checkNote}
@@ -168,6 +173,11 @@ export function ApprovalNotes({
         </Text>
       ) : null}
       {scripts === 'full' ? <CheckScripts view={view} testIDBase={testIDBase} /> : null}
+      {view.notReadNote ? (
+        <Text testID={`${testIDBase}.notRead`} size="2xs" className="text-warning">
+          {view.notReadNote}
+        </Text>
+      ) : null}
       {offerAlways && view.note ? (
         <Text testID={`${testIDBase}.alwaysNote`} size="2xs" className="text-muted-foreground">
           {view.note}

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   checkedBy,
   effectNote,
+  notReadNote,
   permissionBadge,
   permissionBarView,
   permissionCheckNote,
@@ -86,6 +87,26 @@ describe('bash approvals', () => {
         alwaysLabel: null,
       });
     }
+  });
+
+  it('says in an auto run that a rule informs the check, and promises nothing in a manual one', () => {
+    const view = (mode: 'manual' | 'auto', viewer = ME) =>
+      permissionBarView({ tool: 'bash', mode, granterUserId: ME, rules: ['make *'] }, viewer);
+    expect(view('auto').note).toContain('can still ask');
+    expect(view('manual').note).toBeNull();
+    expect(view('auto', 'someone-else').note).toBeNull();
+  });
+
+  it('says why the command rules ask, unless the check has its own reason', () => {
+    const askReason = 'Your rule `gh *` allows this command, but not where it redirects.';
+    expect(permissionBarView({ tool: 'bash', mode: 'manual', askReason }, ME).askNote).toBe(askReason);
+    expect(permissionBarView({ tool: 'bash', mode: 'manual', askReason: ' ' }, ME).askNote).toBeNull();
+    expect(permissionBarView({ tool: 'bash', mode: 'manual' }, ME).askNote).toBeNull();
+    const check = { by: 'classifier' as const, outcome: 'ask' as const };
+    expect(permissionBarView({ tool: 'bash', mode: 'auto', askReason, check }, ME)).toMatchObject({
+      askNote: null,
+      checkNote: expect.stringContaining('permission check') as string,
+    });
   });
 
   it('offers it to nobody but the granter', () => {
@@ -312,7 +333,7 @@ describe('the scripts a call runs', () => {
 
   it('says when it is cut, changed first, missing, unreadable or not the agent’s', () => {
     expect(scriptViews([script({ truncated: true })])[0].content).toBe('console.log(1)\n[… only the first 8 KB is shown]');
-    expect(scriptViews([script({ modified_before: true })])[0].changedFirst).toBe('This command changes it before running it.');
+    expect(scriptViews([script({ modified_before: true })])[0].changedFirst).toBe('This command changes it before running it, or may do.');
     expect(scriptViews([script({ content: undefined, missing: true })])[0]).toMatchObject({ content: 'It does not exist yet.', hasContent: false });
     expect(scriptViews([script({ content: undefined })])[0]).toMatchObject({ content: 'It could not be read.', hasContent: false });
     expect(scriptViews([script({ path: '.env', content: undefined, withheld: true })])[0]).toMatchObject({
@@ -320,7 +341,7 @@ describe('the scripts a call runs', () => {
       hasContent: false,
     });
     expect(scriptViews([script({ content: undefined, unresolved: true })])[0]).toMatchObject({
-      content: 'Not read: the command changes directory to somewhere that cannot be worked out first, so which file runs is unknown.',
+      content: 'Not read: its path, or a folder the command changes to first, cannot be worked out, so which file runs is unknown.',
       hasContent: false,
     });
     expect(scriptViews([script({ path: 'package.json', content: undefined, too_large: true })])[0]).toMatchObject({
@@ -339,6 +360,14 @@ describe('the scripts a call runs', () => {
     expect(scriptsNote([script({ path: 'package.json', via: 'npm run', package_script: 'build', written_by: 'unknown' })])).toBe(
       'Runs npm run build. Details shows what is in it.',
     );
+  });
+
+  it('says how many more were not read', () => {
+    expect(notReadNote(1)).toBe('It runs 1 more script that was not read.');
+    expect(notReadNote(3)).toBe('It runs 3 more scripts that were not read.');
+    expect(notReadNote(0)).toBeNull();
+    expect(permissionBarView({ tool: 'bash', check: { by: 'classifier', outcome: 'ask', scripts_not_read: 2 } }, ME).notReadNote).toContain('2 more');
+    expect(permissionBarView({ tool: 'bash' }, ME).notReadNote).toBeNull();
   });
 
   it('names them on the bar in one line, or not at all', () => {

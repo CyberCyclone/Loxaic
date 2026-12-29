@@ -85,6 +85,18 @@ function isWorkspaceRedirect(r: Redirect): boolean {
   return !t.text.startsWith("/") && !parts.some(isParentSegment) && !parts.some(isGitSegment) && t.text.length > 0;
 }
 
+/** Whether auto mode's check may be left to weigh a redirect an allow rule
+ * does not carry: one into a temporary folder. Said as the places that are
+ * allowed, not those that are not: a startup file, a key, a cron entry or a
+ * device is one of many, and each can be spelled many ways. */
+export function isCheckableRedirect(r: Redirect): boolean {
+  if (isWorkspaceRedirect(r)) return true;
+  const t = r.target;
+  if (!t || t.dynamic || t.glob || r.op.startsWith("<") || !/^\/(var\/)?tmp\//.test(t.text)) return false;
+  const parts = t.text.split(/[\\/]/);
+  return !parts.some(isParentSegment) && !parts.some(isGitSegment);
+}
+
 const basename = (text: string) => text.slice(text.lastIndexOf("/") + 1);
 
 /**

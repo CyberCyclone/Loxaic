@@ -47,6 +47,10 @@ export interface ApprovalContext {
   /** Why an auto-mode command is asking: the permission check said ASK, or
    * could not answer. Absent when the mode simply asks. */
   check?: PermissionCheckNote;
+  /** For `bash`: why the command rules ask, in a sentence for the person (a
+   * push always asks; an ask rule names it). Absent when the mode simply asks,
+   * with `check`, and from a server that predates it. */
+  ask_reason?: string;
 }
 
 /** How risky the auto-mode permission check judged an action. A HIGH risk is
@@ -75,7 +79,8 @@ export interface PermissionCheckScript {
   written_by: "agent" | "unknown";
   /** The tool that wrote it, when the agent did. */
   written_with?: string;
-  /** An earlier part of the same command changes it before it runs. */
+  /** An earlier part of the same command changes it before it runs, or may
+   * do (a branch switch). */
   modified_before: boolean;
   /** What is on disk now, cut at 8 KB; absent when missing, withheld or
    * unreadable. */
@@ -85,8 +90,9 @@ export interface PermissionCheckScript {
   /** Not read: its name or place says it may hold credentials or private
    * settings (`.env`, a key, `/proc`, a home dotfile). */
   withheld?: true;
-  /** Not read: an earlier `cd` in the command goes somewhere that cannot be
-   * worked out, so which file runs is unknown. */
+  /** Not read: its path has a variable in it, or an earlier `cd` in the
+   * command goes somewhere that cannot be worked out, so which file runs is
+   * unknown. */
   unresolved?: true;
   /** Not read: the project's package.json is too large to look the script
    * up in. */
@@ -159,6 +165,8 @@ export interface PermissionCheckNote extends PermissionCheckJudgement {
   outcome: "ask" | "timeout" | "unparseable" | "error" | "cancelled";
   /** The scripts the action runs, as the check was shown them. */
   scripts?: PermissionCheckScript[];
+  /** How many more it runs that were not read. */
+  scripts_not_read?: number;
   /** How many of the agent's calls in a row the check had already sent back
    * to it before asking the person about this one. */
   refusals?: number;
