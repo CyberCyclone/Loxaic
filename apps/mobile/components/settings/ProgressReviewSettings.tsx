@@ -21,7 +21,7 @@ type Save = (patch: Partial<UserPrefs>, onSettled?: (ok: boolean) => void) => vo
 
 /**
  * The progress review: a second model call that looks at a long run every so
- * often and steers it, or tells it to answer, when it is stuck. It replaced
+ * often and leaves it alone, steers it, or tells it to answer. It replaced
  * the step check-in and the loop check, and asks nobody anything.
  *
  * Each row hides itself when the server does not report its field.
@@ -56,9 +56,9 @@ export function ProgressReviewSettings({
       </Text>
       <Text size="xs" className="text-muted-foreground">
         Every so often a second model call reads a summary of a long run and decides whether it is
-        still getting somewhere. A run that is stuck, or keeps going after it already has its answer,
-        is told so; if the next check says the same, it is told to answer. Sub-agents are told to
-        report back at the first. Nobody is asked to press anything.
+        still getting somewhere. A run that is going round in circles, or keeps going after it already
+        has its answer, is told so and carries on. It is told to stop and answer only when an
+        earlier warning led nowhere. Nobody is asked to press anything.
       </Text>
 
       {prefs.progressReview !== undefined && (

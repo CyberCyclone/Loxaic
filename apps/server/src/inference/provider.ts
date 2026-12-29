@@ -818,7 +818,8 @@ async function* mockStream(
   }
   // A progress review (streams/runs/progress-review.ts), answered from
   // keywords in the task its digest quotes: `review-stuck`, `review-finished`,
-  // `review-garbage` (no verdict), `review-slow` (past any deadline), else
+  // `review-wanders` (stuck, and redirected however often), `review-garbage`
+  // (no verdict), `review-slow` (past any deadline), else
   // progressing. `review-linger` takes twelve seconds over it, long enough
   // for a spec on a phone to watch the review under way; `review-brief` two,
   // so a review beside a slow run decides while the run is mid-reply. The reason quotes
@@ -838,11 +839,15 @@ async function* mockStream(
       await sleepUnlessAborted(delayMs, options.signal);
       throwIfAborted(options.signal);
     }
-    const verdict = /\breview-stuck\b/.test(digest) ? "stuck" : /\breview-finished\b/.test(digest) ? "finished" : "progressing";
+    const wanders = /\breview-wanders\b/.test(digest);
+    const verdict = wanders || /\breview-stuck\b/.test(digest) ? "stuck" : /\breview-finished\b/.test(digest) ? "finished" : "progressing";
+    // As the instructions ask of a real one: stop only a run it is shown an
+    // earlier redirect of, which these drills never make anything of.
+    const next = verdict === "progressing" ? "continue" : !wanders && digest.includes(", redirected") ? "stop" : "redirect";
     const said = system.slice(0, 60).replace(/\s+/g, " ").trim();
     const reply = /\breview-garbage\b/.test(digest)
       ? "I would rather not say."
-      : JSON.stringify({ verdict, reason: `The mock reviewer says ${verdict} (instructions: "${said}").` });
+      : JSON.stringify({ verdict, reason: `The mock reviewer says ${verdict} (instructions: "${said}").`, next });
     yield { type: "delta", content: reply };
     const tokens = mockPromptTokens(digest);
     yield {

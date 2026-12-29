@@ -81,6 +81,10 @@ export const NEW_PROJECT_SCENARIO_DONE = 'node --test passes';
 export const REVIEW_STEADY_PROMPT = 'Work steadily through the review drill.';
 export const REVIEW_STEADY_DONE = 'Worked through it steadily';
 export const REVIEW_STUCK_PROMPT = 'review-stuck: circle the review drill until told otherwise.';
+/** A drill the mock's reviewer redirects at every review and never stops: a run
+ * that gets there in the end. */
+export const REVIEW_WANDERS_PROMPT = 'review-wanders: work through the review drill.';
+export const REVIEW_WANDERS_DONE = 'It got there in the end';
 /** A drill the mock's reviewer calls finished at every review: a run that has
  * its answer and keeps rechecking it. */
 export const REVIEW_FINISHED_PROMPT = 'review-finished: recheck the review drill until told otherwise.';

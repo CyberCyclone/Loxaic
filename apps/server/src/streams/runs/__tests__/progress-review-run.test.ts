@@ -6,6 +6,7 @@ import { v4 as uuid } from "uuid";
 import { and, db, eq, inArray } from "@loxaic/db";
 import { conversations, messages, runReviews, usageRecords, user, userPrefs } from "@loxaic/db/schema";
 import {
+  PLAN_ACCEPTED_MESSAGE,
   SUBAGENT_TOOL_NAME,
   parseProgressNote,
   type ContentBlock,
@@ -259,7 +260,7 @@ describe("progress review", () => {
     expect(rows.some((r) => JSON.stringify(r.content).includes("## The task"))).toBe(false);
   });
 
-  it("steers a stuck run once, then has it answer when it is stuck again", async () => {
+  it("steers a stuck run, then has it answer when nothing came of the warning", async () => {
     useScenarios([{ match: "review-stuck", steps: steps(12), finalText: "[Mock] never reached.\n" }]);
     const convId = await newConversation();
     const streamId = await run("review-stuck: keep reading the same file", convId);
@@ -315,16 +316,48 @@ describe("progress review", () => {
     expect(rows.at(-1)?.status).toBe("complete");
   });
 
-  it("leaves a run alone on one missing verdict, and has it answer on the second", async () => {
-    useScenarios([{ match: "review-garbage", steps: steps(12), finalText: "[Mock] never reached.\n" }]);
+  it("shows the reviewer the plan a run was told to carry out, behind the time its message was sent", async () => {
+    useScenarios([{ match: "go ahead and implement", steps: steps(4), finalText: "[Mock] built it.\n" }]);
+    const convId = await newConversation();
+    const at = (ms: number) => ({ lamport: ms, createdAt: new Date(ms), status: "complete" as const, conversationId: convId });
+    await db.insert(messages).values([
+      { id: uuid(), authorType: "user", authorUserId: userId, content: [{ kind: "text", text: "Add a dark mode" }], ...at(1) },
+      { id: uuid(), authorType: "assistant", content: [{ kind: "tool_call", call_id: "p1", tool: "propose_plan", args: { plan: "1. Tokens\n2. The toggle" } }], ...at(2) },
+      { id: uuid(), authorType: "tool", content: [{ kind: "tool_result", call_id: "p1", output: "shown", ok: true }], ...at(3) },
+    ]);
+    const { streamId } = await startAgentRun({ userId, content: PLAN_ACCEPTED_MESSAGE, model: MODEL, mode: "auto", conversationId: convId, localTime: { utc_offset_min: 600, tz: "Australia/Brisbane" } });
+    await waitFor("the run to register", () => getRunByConversation(convId) !== undefined);
+    await waitFor("the run to end", () => getRunByConversation(convId) === undefined);
+    expect((await getStreamBroker().getMeta(streamId))?.status).toBe("complete");
+
+    // The prompt does carry the time: that is what hid the acceptance.
+    expect((await rowsOf(convId)).some((row) => (row.content as ContentBlock[]).some((b) => b.kind === "local_time"))).toBe(true);
+    const [record] = await recordsOf(convId);
+    expect(record.digest).toContain(`${PLAN_ACCEPTED_MESSAGE}\n\nThe plan that message accepts:\n1. Tokens\n2. The toggle`);
+    expect(record.digest).toContain("What the user first asked in this conversation:\nAdd a dark mode");
+    expect(record.digest).not.toContain("local-time");
+  });
+
+  it("redirects a run as often as it takes, and lets it finish", async () => {
+    useScenarios([{ match: "review-wanders", steps: steps(10), finalText: "[Mock] got there.\n" }]);
+    const convId = await newConversation();
+    const streamId = await run("review-wanders: a long way round", convId);
+
+    expect(reviewsIn(await eventsOf(streamId)).map((e) => e.action)).toEqual(["steer", "steer", "steer"]);
+    expect((await notesOf(convId)).map((n) => n.note?.action)).toEqual(["steer", "steer", "steer"]);
+    const rows = await rowsOf(convId);
+    expect(rows.filter((row) => row.authorType === "tool")).toHaveLength(10);
+    expect(textOf(rows.at(-1)?.content)).toContain("got there");
+  });
+
+  it("never stops a run because its reviews failed", async () => {
+    useScenarios([{ match: "review-garbage", steps: steps(12), finalText: "[Mock] finished all the same.\n" }]);
     const convId = await newConversation();
     const streamId = await run("review-garbage: anything", convId);
 
-    expect(reviewsIn(await eventsOf(streamId)).map((e) => [e.verdict, e.action])).toEqual([
-      [null, "none"],
-      [null, "answer"],
-    ]);
-    expect((await rowsOf(convId)).filter((r) => r.authorType === "tool")).toHaveLength(6);
+    expect(reviewsIn(await eventsOf(streamId)).map((e) => [e.verdict, e.action])).toEqual(Array.from({ length: 4 }, () => [null, "none"]));
+    expect(await notesOf(convId)).toEqual([]);
+    expect((await rowsOf(convId)).filter((r) => r.authorType === "tool")).toHaveLength(12);
   });
 
   it("counts a review past its deadline as no verdict", async () => {
@@ -599,8 +632,8 @@ describe("progress review", () => {
 
     const [child] = await db.query.conversations.findMany({ where: eq(conversations.parentConversationId, convId) });
     // The setting is for runs its user is in. Nobody is in this one.
-    expect((await notesOf(child.id)).map((n) => n.note?.action)).toEqual(["answer"]);
-    expect((await rowsOf(child.id)).filter((r) => r.authorType === "tool")).toHaveLength(3);
+    expect((await notesOf(child.id)).map((n) => n.note?.action)).toEqual(["steer", "answer"]);
+    expect((await rowsOf(child.id)).filter((r) => r.authorType === "tool")).toHaveLength(6);
   });
 
   it("still reviews a routine's run whose user has turned reviews off", async () => {
@@ -662,7 +695,7 @@ describe("progress review", () => {
     90_000,
   );
 
-  it("has a sub-agent report when its review gives no verdict in time", async () => {
+  it("lets a sub-agent finish when its review gives no verdict in time", async () => {
     process.env.REVIEW_DEADLINE_MS = "300";
     useScenarios([
       {
@@ -670,21 +703,23 @@ describe("progress review", () => {
         steps: [{ tool: SUBAGENT_TOOL_NAME, args: { description: "Dig", prompt: "child review-slow: dig in" } }],
         finalText: "[Mock] parent finished.\n",
       },
-      { match: "child review-slow", steps: steps(9), finalText: "[Mock] child never reached this.\n" },
+      { match: "child review-slow", steps: steps(7), finalText: "[Mock] child finished its work.\n" },
     ]);
     const convId = await newConversation();
     const streamId = await run("parent hands off", convId);
 
     const [child] = await db.query.conversations.findMany({ where: eq(conversations.parentConversationId, convId) });
-    const notes = await notesOf(child.id);
-    // No verdict and no reason: it is told to answer all the same.
-    expect(notes.map((n) => n.note?.action)).toEqual(["answer"]);
-    expect(notes[0].note?.reason).toMatch(/does not look like/);
-    expect((await rowsOf(child.id)).filter((r) => r.authorType === "tool")).toHaveLength(3);
+    // A check that failed says nothing about the child, so its parent gets the
+    // report of work that was done and not of work cut short.
+    expect((await recordsOf(child.id)).map((r) => [r.verdict, r.action])).toEqual([[null, "none"], [null, "none"]]);
+    expect(await notesOf(child.id)).toEqual([]);
+    const childRows = await rowsOf(child.id);
+    expect(childRows.filter((r) => r.authorType === "tool")).toHaveLength(7);
+    expect(textOf(childRows.at(-1)?.content)).toContain("child finished its work");
     expect((await getStreamBroker().getMeta(streamId))?.status).toBe("complete");
   });
 
-  it("tells a stuck sub-agent to report, and its parent carries on", async () => {
+  it("redirects a stuck sub-agent, then has it report, and its parent carries on", async () => {
     useScenarios([
       {
         match: "parent hands off",
@@ -698,11 +733,10 @@ describe("progress review", () => {
 
     const [child] = await db.query.conversations.findMany({ where: eq(conversations.parentConversationId, convId) });
     expect(child).toBeDefined();
-    // A sub-agent is not steered: its parent is waiting, so the first stuck
-    // verdict has it answer.
+    // Warned like any run, and stopped once the warning led nowhere.
     const notes = await notesOf(child.id);
-    expect(notes.map((n) => n.note?.action)).toEqual(["answer"]);
-    expect((await rowsOf(child.id)).filter((r) => r.authorType === "tool")).toHaveLength(3);
+    expect(notes.map((n) => n.note?.action)).toEqual(["steer", "answer"]);
+    expect((await rowsOf(child.id)).filter((r) => r.authorType === "tool")).toHaveLength(6);
 
     // The parent got the report and ended normally.
     expect((await getStreamBroker().getMeta(streamId))?.status).toBe("complete");

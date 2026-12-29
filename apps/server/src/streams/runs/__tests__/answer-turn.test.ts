@@ -437,11 +437,11 @@ describe("a run that only thinks", () => {
     const streamId = await run("parent hands off", convId);
 
     const [child] = await db.query.conversations.findMany({ where: eq(conversations.parentConversationId, convId) });
-    // A sub-agent is told to answer at its first stuck verdict; it thought,
-    // was asked once more with thinking off, thought again, and was ended.
+    // Warned, then told to answer; it thought, was asked once more, thought
+    // again, and was ended.
     const notes = await notesOf(child.id);
-    expect(notes.map((n) => n.note?.action)).toEqual(["answer", "answer", "ended"]);
-    expect((await rowsOf(child.id)).at(-1)?.id).toBe(notes[2].row.id);
+    expect(notes.map((n) => n.note?.action)).toEqual(["steer", "answer", "answer", "ended"]);
+    expect((await rowsOf(child.id)).at(-1)?.id).toBe(notes[3].row.id);
 
     // The parent did not hang and was not handed nothing: its call's result
     // says the child never answered, why it was ended and where it had got to,
@@ -454,7 +454,7 @@ describe("a run that only thinks", () => {
     expect(results).toHaveLength(1);
     expect(results[0].ok).toBe(false);
     expect(results[0].output).toContain("never wrote one");
-    expect(results[0].output).toContain(notes[2].note?.reason);
+    expect(results[0].output).toContain(notes[3].note?.reason);
     expect(results[0].output).toContain(INTERRUPTED);
     expect(results[0].output).toContain("Thought ");
     expect(textOf(parentRows.filter((r) => r.authorType === "assistant").at(-1)?.content)).toContain("parent finished");

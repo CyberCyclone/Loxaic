@@ -122,6 +122,19 @@ export class TodoStaleness {
   }
 }
 
+/** The newest todo list in `messages`, or null for none. */
+export function newestTodos(messages: readonly ChatMessage[]): Todo[] | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role !== "assistant") continue;
+    const last = m.tool_calls?.filter((c) => c.function.name === "todo_write").at(-1);
+    // A call the tool refused is not a list; keep looking further back.
+    const todos = last ? parseTodoList(safeParse(last.function.arguments)) : null;
+    if (todos) return todos;
+  }
+  return null;
+}
+
 function safeParse(json: string): unknown {
   try {
     return JSON.parse(json);

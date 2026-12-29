@@ -45,6 +45,8 @@ import {
   REVIEW_SUBAGENT_DONE,
   REVIEW_SUBAGENT_PROMPT,
   REVIEW_THINKS_AT_ANY_LEVEL_PROMPT,
+  REVIEW_WANDERS_DONE,
+  REVIEW_WANDERS_PROMPT,
   chooseScratchWorkspace,
   closeThreadKeyboard,
   getMessageTexts,
@@ -435,6 +437,20 @@ describe('the progress review', () => {
     }
   });
 
+  it('redirects a run as often as it takes, and lets it finish', async function () {
+    this.timeout(3 * 60_000);
+    const conversationId = await runIn(creds, 'agent', REVIEW_WANDERS_PROMPT);
+    await waitForRunDone(creds, conversationId, 120_000);
+    await waitForTextIn('chat.messageList', REVIEW_WANDERS_DONE, 60_000);
+    await expectNobodyAsked();
+    // Three bad verdicts in a row, and all ten steps ran.
+    const reviews = await waitForRunReviews(creds, conversationId, 3);
+    expect(reviews.map((r) => [r.verdict, r.action])).toEqual(Array.from({ length: 3 }, () => ['stuck', 'steer']));
+    expect((await getToolResults(creds, conversationId)).length).toBe(10);
+    await waitForFreshText(cardTitle(reviews[2].id), 'Progress check · stuck · told to change approach');
+    await shot('progress-review-redirected-three-times');
+  });
+
   it('gets an answer from a model that cannot be told not to think', async function () {
     this.timeout(3 * 60_000);
     const conversationId = await runIn(creds, 'chat', REVIEW_THINKS_AT_ANY_LEVEL_PROMPT);
@@ -563,7 +579,7 @@ describe('the progress review', () => {
     });
   });
 
-  it("tells a stuck sub-agent to report, and its parent carries on", async function () {
+  it("redirects a stuck sub-agent, then has it report, and its parent carries on", async function () {
     this.timeout(3 * 60_000);
     const conversationId = await runIn(creds, 'agent', REVIEW_SUBAGENT_PROMPT);
     await waitForRunDone(creds, conversationId, 150_000);
@@ -580,8 +596,12 @@ describe('the progress review', () => {
     // sheet goes over another).
     expect(await waitForRunReviews(creds, conversationId, 0)).toEqual([]);
     const [child] = await waitForSubAgents(creds, conversationId, 1);
-    const [review] = await waitForRunReviews(creds, child.conversation_id, 1);
-    expect([review.verdict, review.action]).toEqual(['stuck', 'answer']);
+    const reviews = await waitForRunReviews(creds, child.conversation_id, 2);
+    expect(reviews.map((r) => [r.verdict, r.action])).toEqual([
+      ['stuck', 'steer'],
+      ['stuck', 'answer'],
+    ]);
+    const review = reviews[1];
     await tap(`subagent.card.${child.call_id}.open`);
     await waitForFreshText(cardTitle(review.id), 'Progress check · stuck · told to answer', 30_000);
     await shot('progress-review-subagent-card');
