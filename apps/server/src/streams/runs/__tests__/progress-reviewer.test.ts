@@ -282,7 +282,7 @@ describe("ProgressReviewer", () => {
   });
 
   it("gives a run a person started no ceiling", async () => {
-    const { reviewer, state, step } = await track(make({ everySteps: 500, task: "an ordinary task" }));
+    const { reviewer, state, step } = await track(make({ everySteps: 2, task: "an ordinary task" }));
     state.worked = 100 * HOURS;
     step();
     // Due on time, so it is reviewed (progressing), but never cut off.
@@ -319,7 +319,9 @@ describe("ProgressReviewer", () => {
   });
 
   it("reviews a reply that outlasts the time cadence, beside it, and cuts it short on the verdict", async () => {
-    const { reviewer, state, events } = await track(make({ slots: 2, everyMs: 300, everySteps: 500 }));
+    const { reviewer, state, events, step } = await track(make({ slots: 2, everyMs: 300, everySteps: 4 }));
+    step();
+    step();
     state.realTime = Date.now();
     const interrupt = vi.fn();
     reviewer.interrupt = interrupt;
@@ -449,7 +451,7 @@ describe("ProgressReviewer", () => {
     state.realTime = Date.now();
     const interrupt = vi.fn();
     reviewer.interrupt = interrupt;
-    const stop = reviewer.watchRequest(() => ({ text: "", thinking: "long but fine", startedAt: Date.now() }));
+    const stop = reviewer.watchRequest(() => ({ text: "", thinking: "y".repeat(REPLY_REVIEW_CHARS * 2), startedAt: Date.now() }));
     await new Promise((r) => setTimeout(r, 1_000));
     stop();
     // The one slot is the run's own, and a reply cannot be paused half-written.
@@ -457,10 +459,48 @@ describe("ProgressReviewer", () => {
     expect(interrupt).not.toHaveBeenCalled();
   });
 
+  it("does not review a run for the time alone: not a few slow steps, nor a prompt still being read", async () => {
+    const { reviewer, state, events, step } = await track(make({ slots: 2, everyMs: 200, everySteps: 20 }));
+    state.realTime = Date.now() - 5 * HOURS;
+    step();
+    step();
+    expect(await reviewer.atStepEnd()).toBeNull();
+    const reply = { text: "", thinking: "", startedAt: Date.now() };
+    const stop = reviewer.watchRequest(() => reply);
+    await new Promise((r) => setTimeout(r, 600));
+    expect(events).toEqual([]);
+    // Nor for ten steps while the next prompt is read: nothing is new since.
+    for (let i = 0; i < 8; i++) step();
+    await new Promise((r) => setTimeout(r, 600));
+    expect(events).toEqual([]);
+    // Its first words are enough, with ten steps behind them.
+    reply.thinking = "So,";
+    await waitFor("the review", () => events.length > 0);
+    stop();
+    expect(events[0]).toMatchObject({ kind: "run.review.start", review: { trigger: "time", step: 10 } });
+  });
+
+  it("counts what a reply wrote before it was cut short once, and not against the next", async () => {
+    const { reviewer, state, records } = await track(make({ slots: 2, everyMs: 200, everySteps: 500, task: "an ordinary task" }));
+    state.realTime = Date.now();
+    const reply = { text: "", thinking: "y".repeat(REPLY_REVIEW_CHARS), startedAt: Date.now() };
+    let stop = reviewer.watchRequest(() => reply);
+    await waitFor("the first review", () => records.length === 1);
+    stop();
+    // The next reply is due once it has written as much itself.
+    const next = { text: "", thinking: "z".repeat(REPLY_REVIEW_CHARS - 1), startedAt: Date.now() };
+    stop = reviewer.watchRequest(() => next);
+    await new Promise((r) => setTimeout(r, 600));
+    expect(records).toHaveLength(1);
+    next.thinking += "z";
+    await waitFor("the second review", () => records.length === 2);
+    stop();
+  });
+
   it("stops looking once the request is over", async () => {
     const { reviewer, state, events } = await track(make({ slots: 2, everyMs: 300, everySteps: 500 }));
     state.realTime = Date.now();
-    reviewer.watchRequest(() => ({ text: "", thinking: "", startedAt: Date.now() }))();
+    reviewer.watchRequest(() => ({ text: "", thinking: "y".repeat(REPLY_REVIEW_CHARS * 2), startedAt: Date.now() }))();
     await new Promise((r) => setTimeout(r, 800));
     expect(events).toEqual([]);
   });
@@ -555,7 +595,7 @@ describe("ProgressReviewer", () => {
       state.realTime = Date.now();
       const interrupt = vi.fn();
       reviewer.interrupt = interrupt;
-      const stop = reviewer.watchRequest(() => ({ text: "", thinking: "long but fine", startedAt: Date.now() }));
+      const stop = reviewer.watchRequest(() => ({ text: "", thinking: "y".repeat(REPLY_REVIEW_CHARS * 2), startedAt: Date.now() }));
       await new Promise((r) => setTimeout(r, 1_000));
       stop();
       expect(events.filter((e) => e.kind === "run.review.start")).toHaveLength(1);
@@ -654,7 +694,7 @@ describe("ProgressReviewer", () => {
     });
 
     it("names the cadence that made it due: time at a step, time or size mid-reply", async () => {
-      const onTime = await track(make({ everyMs: 1_000, everySteps: 500, task: "an ordinary task" }));
+      const onTime = await track(make({ everyMs: 1_000, everySteps: 2, task: "an ordinary task" }));
       onTime.state.worked = 1_000;
       onTime.step();
       await onTime.reviewer.atStepEnd();
@@ -670,7 +710,8 @@ describe("ProgressReviewer", () => {
       expect(bySize.records[0].digest).toContain("xxxxxxxx");
 
       __resetSchedulerForTest();
-      const midReply = await track(make({ slots: 2, everyMs: 300, everySteps: 500, task: "an ordinary task" }));
+      const midReply = await track(make({ slots: 2, everyMs: 300, everySteps: 2, task: "an ordinary task" }));
+      midReply.step();
       midReply.state.realTime = Date.now();
       const stopTime = midReply.reviewer.watchRequest(() => ({ text: "", thinking: "short", startedAt: Date.now() }));
       await waitFor("the review on time", () => midReply.records.length === 1);

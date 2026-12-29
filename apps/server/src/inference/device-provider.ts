@@ -15,6 +15,7 @@ import { DeviceOfflineError, NodeCallError, streamNodeCall } from "../devices/re
 import type { CompleteParams } from "../node/protocol.ts";
 import { ContextOverflowError } from "./context-overflow.ts";
 import { RequestRefusedError } from "./request-refused.ts";
+import { inferenceSilenceMs } from "./transport.ts";
 import type { ChatMessage, CompletionResult, LlamaTimings, StreamEvent, StreamOptions, ToolCall } from "./provider.ts";
 import { ModelRefError, type ResolvedProvider } from "./providers.ts";
 
@@ -195,7 +196,7 @@ export async function* deviceStream(
   if (!provider.deviceId) throw new Error("Not a device provider");
   let finished = false;
   try {
-    const stream = streamNodeCall(provider.deviceId, "complete", completeParams(upstreamModel, messages, options), options.signal);
+    const stream = streamNodeCall(provider.deviceId, "complete", completeParams(upstreamModel, messages, options), options.signal, inferenceSilenceMs());
     for await (const raw of stream) {
       const event = checkStreamEvent(raw);
       // Nothing follows a reply's `done`: more text, or a second result,

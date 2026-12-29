@@ -16,12 +16,12 @@ import {
   ANSWER_UNWRITTEN_REASON,
   CARRIED_REPLY_CHARS,
   DEFAULT_REVIEW_PROMPT,
-  DEFAULT_UNATTENDED_RUN_LIMIT_MS,
   DIGEST_PAST_REVIEWS,
   DIGEST_STEPS,
   PAUSED_STEP_REVIEW_MAX_CONTEXT,
   REPLY_REVIEW_CHARS,
   REVIEW_OUTPUT_CONTRACT,
+  TIME_REVIEW_STEPS,
   answerOverdue,
   answerStarted,
   answerThinkingChars,
@@ -34,7 +34,6 @@ import {
   onlyToolCallMarkup,
   parseVerdict,
   resolveReviewPrefs,
-  reviewDeadlineMs,
   reviewDigest,
   reviewDue,
   reviewMessages,
@@ -58,17 +57,29 @@ afterEach(() => {
   delete process.env.ANSWER_THINKING_CHARS;
   delete process.env.PROGRESS_CHECK_MS;
   delete process.env.PROGRESS_CHECK_STEPS;
-  delete process.env.REVIEW_DEADLINE_MS;
   delete process.env.UNATTENDED_RUN_LIMIT_MS;
 });
 
 describe("reviewTrigger", () => {
-  const every = { everyMs: 60_000, everySteps: 5 };
+  const every = { everyMs: 60_000, everySteps: 30 };
+  const since = (stepsSinceReview: number, workedMsSinceReview: number, charsSinceReview = 0) => ({ stepsSinceReview, workedMsSinceReview, charsSinceReview });
   it("names the cadence that made a review due, time first", () => {
-    expect(reviewTrigger({ stepsSinceReview: 4, workedMsSinceReview: 59_999, ...every })).toBeNull();
-    expect(reviewTrigger({ stepsSinceReview: 5, workedMsSinceReview: 0, ...every })).toBe("steps");
-    expect(reviewTrigger({ stepsSinceReview: 1, workedMsSinceReview: 60_000, ...every })).toBe("time");
-    expect(reviewTrigger({ stepsSinceReview: 9, workedMsSinceReview: 90_000, ...every })).toBe("time");
+    expect(reviewTrigger({ ...since(29, 59_999), ...every })).toBeNull();
+    expect(reviewTrigger({ ...since(30, 0), ...every })).toBe("steps");
+    expect(reviewTrigger({ ...since(TIME_REVIEW_STEPS, 60_000), ...every })).toBe("time");
+    expect(reviewTrigger({ ...since(40, 90_000), ...every })).toBe("time");
+  });
+  it("never reviews a run for the time alone: there must be work to look at", () => {
+    // Hours into three steps, as on a machine busy with other conversations.
+    expect(reviewTrigger({ ...since(3, 5 * 60 * 60_000), ...every })).toBeNull();
+    expect(reviewTrigger({ ...since(TIME_REVIEW_STEPS - 1, 5 * 60 * 60_000, REPLY_REVIEW_CHARS - 1), ...every })).toBeNull();
+    // A lot of writing is work too, whatever the steps.
+    expect(reviewTrigger({ ...since(0, 60_000, REPLY_REVIEW_CHARS), ...every })).toBe("time");
+  });
+  it("takes half a shorter step cadence for enough", () => {
+    expect(reviewTrigger({ ...since(2, 60_000), everyMs: 60_000, everySteps: 6 })).toBeNull();
+    expect(reviewTrigger({ ...since(3, 60_000), everyMs: 60_000, everySteps: 6 })).toBe("time");
+    expect(reviewTrigger({ ...since(2, 60_000), everyMs: 60_000, everySteps: 3 })).toBe("time");
   });
 });
 
@@ -252,14 +263,13 @@ describe("who is reviewed", () => {
   it("always reviews a run nobody is watching, whatever the setting", () => {
     expect(reviewsOn({ enabled: false }, true)).toBe(true);
   });
-  it("caps an unattended run at four hours unless the operator says otherwise", () => {
-    expect(unattendedRunLimitMs()).toBe(DEFAULT_UNATTENDED_RUN_LIMIT_MS);
-    expect(DEFAULT_UNATTENDED_RUN_LIMIT_MS).toBe(4 * 60 * 60 * 1000);
+  it("caps the time of a run nobody is watching only when the operator says so", () => {
+    expect(unattendedRunLimitMs()).toBeNull();
     process.env.UNATTENDED_RUN_LIMIT_MS = "9000";
     expect(unattendedRunLimitMs()).toBe(9000);
-    for (const bad of ["0", "-5", "soon"]) {
+    for (const bad of ["0", "-5", "soon", ""]) {
       process.env.UNATTENDED_RUN_LIMIT_MS = bad;
-      expect(unattendedRunLimitMs()).toBe(DEFAULT_UNATTENDED_RUN_LIMIT_MS);
+      expect(unattendedRunLimitMs()).toBeNull();
     }
   });
 });
@@ -367,13 +377,14 @@ describe("taskEntries", () => {
 describe("reviewDue", () => {
   const every = { everyMs: 60_000, everySteps: 5 };
   it("waits until either the steps or the working time are reached", () => {
-    expect(reviewDue({ stepsSinceReview: 4, workedMsSinceReview: 59_999, ...every })).toBe(false);
+    expect(reviewDue({ stepsSinceReview: 4, workedMsSinceReview: 59_999, charsSinceReview: 0, ...every })).toBe(false);
   });
   it("is due on steps alone", () => {
-    expect(reviewDue({ stepsSinceReview: 5, workedMsSinceReview: 0, ...every })).toBe(true);
+    expect(reviewDue({ stepsSinceReview: 5, workedMsSinceReview: 0, charsSinceReview: 0, ...every })).toBe(true);
   });
-  it("is due on working time alone, as for one very slow step", () => {
-    expect(reviewDue({ stepsSinceReview: 1, workedMsSinceReview: 60_000, ...every })).toBe(true);
+  it("is due sooner on working time, once there is something to look at", () => {
+    expect(reviewDue({ stepsSinceReview: 3, workedMsSinceReview: 60_000, charsSinceReview: 0, ...every })).toBe(true);
+    expect(reviewDue({ stepsSinceReview: 1, workedMsSinceReview: 60_000, charsSinceReview: 0, ...every })).toBe(false);
   });
 });
 
@@ -410,11 +421,6 @@ describe("resolveReviewPrefs", () => {
   it("caps the operator's default at the longest a user could choose", () => {
     process.env.PROGRESS_CHECK_MS = String(MAX_PROGRESS_CHECK_MS * 10);
     expect(serverDefaultProgressCheckMs()).toBe(MAX_PROGRESS_CHECK_MS);
-  });
-  it("reads the review deadline at call time, five minutes by default", () => {
-    expect(reviewDeadlineMs()).toBe(5 * 60 * 1000);
-    process.env.REVIEW_DEADLINE_MS = "300";
-    expect(reviewDeadlineMs()).toBe(300);
   });
 });
 

@@ -43,6 +43,13 @@ export interface InferenceTimeouts {
  */
 export const INFERENCE_TIMEOUT_CEILING_MS = 60 * 60 * 1000;
 
+/** The same ceiling where the wait is this server's to time: a reply from a
+ * device's model. Shorter only for a test, which cannot wait an hour. */
+export function inferenceSilenceMs(): number {
+  const raw = Number(process.env.INFERENCE_SILENCE_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : INFERENCE_TIMEOUT_CEILING_MS;
+}
+
 const DEFAULT_TIMEOUTS: InferenceTimeouts = {
   headersTimeout: INFERENCE_TIMEOUT_CEILING_MS,
   bodyTimeout: INFERENCE_TIMEOUT_CEILING_MS,

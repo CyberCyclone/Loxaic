@@ -19,9 +19,15 @@
  * slot when the backend has one (`slotBesideRun`), and otherwise the run
  * pauses at a step boundary and lends it its own.
  *
+ * Nothing here is decided by the clock alone. A slow model, or a machine this
+ * run shares with other conversations and with its own reviewer, makes every
+ * part of a run take longer and none of it worse, so a review waits for work
+ * to look at, is waited for however long it takes, and is never told how long
+ * anything took the model.
+ *
  * A run nobody is watching (a sub-agent, a routine) is reviewed whatever its
- * user's settings say, and has a ceiling on its working time besides: the one
- * bound here that no setting and no verdict lifts (`unattendedRunLimitMs`).
+ * user's settings say. An operator can cap its working time besides
+ * (`unattendedRunLimitMs`).
  *
  * Everything that decides is pure and exported for the unit tests; the
  * `ProgressReviewer` class only sequences them for the engine.
@@ -76,13 +82,6 @@ export const DEFAULT_REVIEW_PROMPT = [
 // a review request by it.
 export { REVIEW_OUTPUT_CONTRACT };
 
-/** How long a review may take before it counts as no verdict. Read at call
- * time, so a test can shorten it. */
-export function reviewDeadlineMs(): number {
-  const raw = Number(process.env.REVIEW_DEADLINE_MS);
-  return Number.isFinite(raw) && raw > 0 ? raw : 5 * 60 * 1000;
-}
-
 /** The working time between reviews when the user has not chosen one: the
  * operator's `PROGRESS_CHECK_MS`, else 30 minutes. No lower bound, so a test
  * can set a few seconds; read at call time for the same reason. */
@@ -97,20 +96,21 @@ export function serverDefaultProgressCheckSteps(): number {
   return Number.isInteger(raw) && raw > 0 ? Math.min(raw, MAX_PROGRESS_CHECK_STEPS) : DEFAULT_PROGRESS_CHECK_STEPS;
 }
 
-/** The working time a run nobody is watching may take when the operator has
- * not said: four hours. */
-export const DEFAULT_UNATTENDED_RUN_LIMIT_MS = 4 * 60 * 60 * 1000;
-
 /**
- * The most working time a sub-agent or a routine gets: the operator's
- * `UNATTENDED_RUN_LIMIT_MS`, else four hours. Past it the run is told to
- * answer, whatever its reviews said and whatever its user's settings are — a
- * review is a model's opinion, and a run with nobody to press Stop needs one
- * bound that is not. Not a user setting on purpose. Read at call time.
+ * The most working time a sub-agent or a routine gets, when the operator sets
+ * one (`UNATTENDED_RUN_LIMIT_MS`); null, for none, when not. Past it the run is
+ * told to answer, whatever its reviews said and whatever its user's settings
+ * are.
+ *
+ * None by default: it was four hours, which a healthy run on a slow model, or
+ * on a machine it shares, can need. What a run has done says whether to stop
+ * it (the reviews), and a model that has gone silent is given up on for that
+ * (`INFERENCE_TIMEOUT_CEILING_MS`). Not a user setting on purpose. Read at
+ * call time.
  */
-export function unattendedRunLimitMs(): number {
+export function unattendedRunLimitMs(): number | null {
   const raw = Number(process.env.UNATTENDED_RUN_LIMIT_MS);
-  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_UNATTENDED_RUN_LIMIT_MS;
+  return Number.isFinite(raw) && raw > 0 ? raw : null;
 }
 
 /** Stored values made safe, on read as well as on write: the columns are
@@ -159,15 +159,34 @@ export function reviewsOn(prefs: Pick<ReviewPrefs, "enabled">, unattended: boole
 
 interface DueInput {
   stepsSinceReview: number;
+  /** Characters written since the last review, thinking, words and tool calls
+   * together, a reply still being written included. */
+  charsSinceReview: number;
   workedMsSinceReview: number;
   everyMs: number;
   everySteps: number;
 }
 
-/** Which cadence makes a review due, if either: `everyMs` of working time or
- * `everySteps` steps since the last one. Time is named when both do. */
+/** The steps that are enough work for the time cadence to look at. */
+export const TIME_REVIEW_STEPS = 10;
+
+/**
+ * Whether a run has done enough since its last review for time to make the
+ * next one due: half its step cadence, `TIME_REVIEW_STEPS` at most, or as much
+ * writing as a long reply. Time alone used to, and on a busy machine reviewed
+ * a run after two or three steps, or while its prompt was still being read:
+ * every review that then ran out of time, and the "89 minutes and 5 steps"
+ * that called a run stuck, came of that.
+ */
+function enoughToReview(input: Pick<DueInput, "stepsSinceReview" | "charsSinceReview" | "everySteps">): boolean {
+  return input.stepsSinceReview >= Math.min(TIME_REVIEW_STEPS, Math.ceil(input.everySteps / 2)) || input.charsSinceReview >= REPLY_REVIEW_CHARS;
+}
+
+/** Which cadence makes a review due, if either: `everyMs` of working time with
+ * enough done in it, or `everySteps` steps since the last one. Time is named
+ * when both do. */
 export function reviewTrigger(input: DueInput): "time" | "steps" | null {
-  if (input.workedMsSinceReview >= input.everyMs) return "time";
+  if (input.workedMsSinceReview >= input.everyMs && enoughToReview(input)) return "time";
   return input.stepsSinceReview >= input.everySteps ? "steps" : null;
 }
 
@@ -798,12 +817,16 @@ export const VERDICT_SCHEMA = {
 /** The reviewer's token budget. Room for a model that cannot be told not to
  * think to do so and still answer; a model that can answers in a few dozen. */
 const REVIEW_MAX_TOKENS = 4_000;
+/** How soon a backend that will not take a request says so. */
+const REFUSED_WITHIN_MS = 60_000;
 /** The most reviews in a row a chosen model that keeps failing sits out. */
 const MOST_SAT_OUT = 8;
 
 /**
  * Sends one review and reads its verdict. `read` is null for no verdict: the
- * deadline passed, the request failed, or the reply could not be read.
+ * request failed, or the reply could not be read. It is waited for however long
+ * it takes: `REVIEW_MAX_TOKENS` is what ends it, at any speed, and one starved
+ * by another conversation on its machine is late and not wrong.
  * `result` is the finished request, for its usage record. Never throws.
  */
 export async function reviewRun(input: {
@@ -815,7 +838,7 @@ export async function reviewRun(input: {
   capsThinking?: boolean;
   signal: AbortSignal;
 }): Promise<{ read: ReadVerdict | null; result: CompletionResult | null }> {
-  const signal = AbortSignal.any([input.signal, AbortSignal.timeout(reviewDeadlineMs())]);
+  const { signal } = input;
   let text = "";
   let reasoning = "";
   let result: CompletionResult | null = null;
@@ -825,6 +848,7 @@ export async function reviewRun(input: {
   // a whole verdict 64 times in 64. A backend that refuses the field is asked
   // once more without it.
   for (const constrained of [true, false]) {
+    const askedAt = Date.now();
     text = "";
     reasoning = "";
     try {
@@ -848,7 +872,9 @@ export async function reviewRun(input: {
       break;
     } catch (err) {
       if (signal.aborted) return { read: null, result };
-      if (constrained) continue;
+      // A refusal comes at once. One that failed after working for a while
+      // would only be worked on again.
+      if (constrained && Date.now() - askedAt < REFUSED_WITHIN_MS) continue;
       console.warn(`progress review failed: ${(err as Error).message}`);
       return { read: null, result };
     }
@@ -967,6 +993,11 @@ export function answerStarted(reply: { text: string; call?: WritingCall }): bool
   return reply.text.trim() !== "" && !reply.call;
 }
 
+/** How much a reply still being written has written. */
+function liveChars(reply: LiveRequest): number {
+  return reply.thinking.length + reply.text.length + (reply.call?.text.length ?? 0);
+}
+
 /** How soon a look that could do nothing is tried again. */
 const RECHECK_MS = 30_000;
 /** How often a streaming reply's size is looked at. */
@@ -985,6 +1016,10 @@ export class ProgressReviewer {
   private stepsDone = 0;
   private stepsAtLast = 0;
   private workedAtLast = 0;
+  /** Characters written by every request that has ended, a cut one included,
+   * and by the last review. */
+  private written = 0;
+  private writtenAtLast = 0;
   /** Whether this run has been told to change approach. */
   private warned = false;
   private tokens: number | null = null;
@@ -1262,8 +1297,7 @@ export class ProgressReviewer {
     if (over) return over;
     if (this.inFlight || !this.on || this.opts.switchedOff()) return null;
     const trigger = reviewTrigger({
-      stepsSinceReview: this.stepsDone - this.stepsAtLast,
-      workedMsSinceReview: workedMs - this.workedAtLast,
+      ...this.sinceReview(workedMs, 0),
       everyMs: this.opts.prefs.everyMs,
       everySteps: this.opts.prefs.everySteps,
     });
@@ -1303,7 +1337,9 @@ export class ProgressReviewer {
   watchRequest(live: () => LiveRequest): () => void {
     this.watched = live;
     const unwatch = (): void => {
-      if (this.watched === live) this.watched = null;
+      if (this.watched !== live) return;
+      this.watched = null;
+      this.written += liveChars(live());
     };
     // Nothing a look could do: no timer at all.
     if (!this.on && this.opts.limitMs === null) return unwatch;
@@ -1332,12 +1368,24 @@ export class ProgressReviewer {
     };
   }
 
+  /** What the run has done since its last review, `live` characters of a reply
+   * still being written included. */
+  private sinceReview(workedMs: number, live: number): Pick<DueInput, "stepsSinceReview" | "workedMsSinceReview" | "charsSinceReview"> {
+    return {
+      stepsSinceReview: this.stepsDone - this.stepsAtLast,
+      workedMsSinceReview: workedMs - this.workedAtLast,
+      charsSinceReview: this.written + live - this.writtenAtLast,
+    };
+  }
+
   /** How long until there could be something to do mid-reply. */
   private nextLookMs(): number {
     const worked = this.opts.workedMs();
     const waits: number[] = [];
     if (this.opts.limitMs !== null && !this.limitSaid) waits.push(this.opts.limitMs - worked);
-    if (this.on) waits.push(this.opts.prefs.everyMs - (worked - this.workedAtLast));
+    // Once the time is up it is work that is waited for, which the size poll sees.
+    const left = this.opts.prefs.everyMs - (worked - this.workedAtLast);
+    if (this.on && left > 0) waits.push(left);
     const soonest = waits.length > 0 ? Math.min(...waits) : RECHECK_MS;
     // Never longer than a size poll while reviews are on: how much a reply
     // has written is only known by looking.
@@ -1358,8 +1406,9 @@ export class ProgressReviewer {
     const now = live();
     // The answer is arriving: nothing reviews it, on either cadence.
     if (answerStarted(now)) return;
-    const written = now.thinking.length + now.text.length + (now.call?.text.length ?? 0);
-    const timeDue = workedMs - this.workedAtLast >= this.opts.prefs.everyMs;
+    const written = liveChars(now);
+    // The step cadence is for a step's end: a reply being written is one step.
+    const timeDue = written > 0 && reviewTrigger({ ...this.sinceReview(workedMs, written), everyMs: this.opts.prefs.everyMs, everySteps: this.opts.prefs.everySteps }) === "time";
     const due = timeDue || replyReviewDue(written, seen.chars);
     if (!due) return;
     // Due. Where nothing can be done about it just now, look again in a while.
@@ -1405,6 +1454,7 @@ export class ProgressReviewer {
     if (action === "steer") this.warned = true;
     this.stepsAtLast = this.stepsDone;
     this.workedAtLast = this.opts.workedMs();
+    this.writtenAtLast = this.written + (this.watched ? liveChars(this.watched()) : 0);
     // The cadence starts again from here, so the next look is its to time.
     this.retryAt = 0;
     this.earlier.push({ step: this.stepsDone, done: todosDone(this.todos), verdict, action, ...(reason ? { reason } : {}) });

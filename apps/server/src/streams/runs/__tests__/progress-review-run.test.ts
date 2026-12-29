@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { v4 as uuid } from "uuid";
 import { and, db, eq, inArray } from "@loxaic/db";
 import { conversations, messages, runReviews, usageRecords, user, userPrefs } from "@loxaic/db/schema";
@@ -33,6 +33,8 @@ import { reportBackendSlots } from "../../../inference/__tests__/fake-backend-sl
 process.env.MOCK_INFERENCE = "true";
 
 const MODEL = "llama-3.1-8b-instruct";
+/** The mock's other model, whose window has room for a long reply. */
+const ROOMY_MODEL = "qwen2.5-14b-instruct";
 const DEADLINE_MS = 20_000;
 
 function todoStep(text: string) {
@@ -87,7 +89,6 @@ describe("progress review", () => {
         await waitFor("a leftover run to end", () => getRunByConversation(id) === undefined, DEADLINE_MS);
       }
     }
-    delete process.env.REVIEW_DEADLINE_MS;
     delete process.env.INFERENCE_MAX_CONCURRENT_RUNS;
     delete process.env.PROGRESS_CHECK_STEPS;
     delete process.env.PROGRESS_CHECK_MS;
@@ -137,8 +138,8 @@ describe("progress review", () => {
     __resetMockScenariosForTest();
   }
 
-  async function run(content: string, convId: string, timeoutMs = DEADLINE_MS): Promise<string> {
-    const { streamId } = await startAgentRun({ userId, content, model: MODEL, mode: "auto", conversationId: convId });
+  async function run(content: string, convId: string, timeoutMs = DEADLINE_MS, model = MODEL): Promise<string> {
+    const { streamId } = await startAgentRun({ userId, content, model, mode: "auto", conversationId: convId });
     await waitFor("the run to register", () => getRunByConversation(convId) !== undefined);
     await waitFor("the run to end", () => getRunByConversation(convId) === undefined, timeoutMs);
     return streamId;
@@ -360,18 +361,20 @@ describe("progress review", () => {
     expect((await rowsOf(convId)).filter((r) => r.authorType === "tool")).toHaveLength(12);
   });
 
-  it("counts a review past its deadline as no verdict", async () => {
-    process.env.REVIEW_DEADLINE_MS = "300";
-    useScenarios([{ match: "review-slow", steps: steps(4), finalText: "[Mock] done slowly.\n" }]);
+  it("waits for a slow check, and puts no deadline on it", async () => {
+    const deadlines = vi.spyOn(AbortSignal, "timeout");
+    useScenarios([{ match: "review-linger", steps: steps(4), finalText: "[Mock] done slowly.\n" }]);
     const convId = await newConversation();
-    const startedAt = Date.now();
-    const streamId = await run("review-slow: take a while", convId);
+    const streamId = await run("review-linger: take a while", convId, 60_000);
 
-    expect(reviewsIn(await eventsOf(streamId)).map((e) => [e.verdict, e.action])).toEqual([[null, "none"]]);
-    // The mock sleeps ten minutes on a slow review; the deadline is what ended it.
-    expect(Date.now() - startedAt).toBeLessThan(DEADLINE_MS);
+    // Twelve seconds of the mock's, and it counts. Five minutes were allowed
+    // once, which a check on a busy machine ran out of before it had begun.
+    expect(reviewsIn(await eventsOf(streamId)).map((e) => [e.verdict, e.action])).toEqual([["progressing", "none"]]);
+    expect((await recordsOf(convId))[0].totalMs).toBeGreaterThan(11_000);
+    expect(deadlines.mock.calls.filter(([ms]) => ms >= 60_000)).toEqual([]);
+    deadlines.mockRestore();
     expect((await rowsOf(convId)).filter((r) => r.authorType === "tool")).toHaveLength(4);
-  });
+  }, 75_000);
 
   it("hands the reviewer the user's own instructions, ahead of the fixed format", async () => {
     await setPrefs({ progressReviewPrompt: "Custom reviewer instructions: be strict about repeats." });
@@ -485,21 +488,22 @@ describe("progress review", () => {
   );
 
   it(
-    "reviews on working time alone, however few the steps",
+    "reviews a slow run sooner than its steps would, but never for the time alone",
     async () => {
-      // Five hundred steps between reviews, three seconds of work: only the
-      // clock can make this one due. One slow step is eight seconds.
-      await setPrefs({ progressCheckMs: null, progressCheckSteps: 500 });
+      // Every request takes eight seconds, and a review may be due after three
+      // of work: the time is up long before the first step ends. Half the step
+      // setting is work enough, so it is taken after the second.
+      await setPrefs({ progressCheckMs: null, progressCheckSteps: 4 });
       process.env.PROGRESS_CHECK_MS = "3000";
-      useScenarios([{ match: "take your time", steps: steps(1), finalText: "[Mock] done slowly.\n" }]);
+      useScenarios([{ match: "take your time", steps: steps(2), finalText: "[Mock] took its time.\n" }]);
       const convId = await newConversation();
-      const streamId = await run("take your time over one step", convId, 60_000);
+      const streamId = await run("take your time over these", convId, 60_000);
 
       const events = await eventsOf(streamId);
       expect(events.filter((e) => e.kind === "run.review.start")).toMatchObject([{ kind: "run.review.start", mode: "paused" }]);
-      expect((await recordsOf(convId)).map((r) => [r.trigger, r.mode])).toEqual([["time", "paused"]]);
       expect(reviewsIn(events).map((e) => [e.verdict, e.action])).toEqual([["progressing", "none"]]);
-      expect((await rowsOf(convId)).filter((r) => r.authorType === "tool")).toHaveLength(1);
+      expect((await recordsOf(convId)).map((r) => [r.trigger, r.step])).toEqual([["time", 2]]);
+      expect((await rowsOf(convId)).filter((r) => r.authorType === "tool")).toHaveLength(2);
     },
     90_000,
   );
@@ -509,14 +513,13 @@ describe("progress review", () => {
     async () => {
       process.env.INFERENCE_MAX_CONCURRENT_RUNS = "2";
       resetSlotProbe();
-      // Every reply takes eight seconds and a review is due after two of
-      // work, so each review starts and decides inside a reply: no step ever
-      // finishes for a review to wait for.
+      // Every reply only thinks, for sixteen seconds, and a review is due after
+      // two of work with enough written to look at, so each starts and decides
+      // inside a reply: no step ever finishes for a review to wait for.
       await setPrefs({ progressCheckMs: null, progressCheckSteps: 500 });
       process.env.PROGRESS_CHECK_MS = "2000";
-      useScenarios([{ match: "take your time", steps: steps(6), finalText: "[Mock] never reached.\n" }]);
       const convId = await newConversation();
-      const streamId = await run("take your time, review-stuck", convId, 75_000);
+      const streamId = await run("think it over, review-stuck", convId, 75_000, ROOMY_MODEL);
 
       const events = await eventsOf(streamId);
       expect(events.filter((e) => e.kind === "run.review.start")).toMatchObject([
@@ -534,17 +537,17 @@ describe("progress review", () => {
       // Not one tool ran: both replies were cut short before their call.
       const rows = await rowsOf(convId);
       expect(rows.filter((r) => r.authorType === "tool")).toEqual([]);
+      // Told to answer it only thinks again, and nothing caps this model's
+      // thinking (it is served, not loaded): asked once more, it answers.
       const notes = await notesOf(convId);
-      expect(notes.map((n) => n.note?.action)).toEqual(["steer", "answer"]);
-      for (const [i, { row }] of notes.entries()) {
+      expect(notes.map((n) => n.note?.action)).toEqual(["steer", "answer", "answer"]);
+      for (const [i, { row }] of notes.slice(0, 2).entries()) {
         const cut = rows.filter((r) => r.lamport < row.lamport).at(-1);
-        expect(cut).toMatchObject({ authorType: "assistant", status: "cancelled", content: [] });
+        expect(cut).toMatchObject({ authorType: "assistant", status: "cancelled", content: [{ kind: "thinking" }] });
         expect(taken[i].lamport).toBe(cut?.lamport);
-        // Nothing of it was written (the mock is slow to its first word), so
-        // a client is told to drop it, not to show a blank stopped reply
-        // above the note.
+        // What it had thought stays on screen, as a reply that was cut off.
         expect(events.filter((e) => e.kind === "message.end" && e.message_id === cut?.id)).toEqual([
-          { kind: "message.end", message_id: cut?.id, status: "cancelled", discard: true },
+          { kind: "message.end", message_id: cut?.id, status: "cancelled" },
         ]);
       }
       expect(rows.at(-1)).toMatchObject({ authorType: "assistant", status: "complete" });
@@ -560,13 +563,12 @@ describe("progress review", () => {
       // happening (a reply cannot be paused half-written).
       process.env.INFERENCE_MAX_CONCURRENT_RUNS = "1";
       // The run's model has the two slots; a second model is served, not loaded.
-      const { undo } = await reportBackendSlots([{ id: MODEL, slots: 2 }, { slots: null }]);
+      const { undo } = await reportBackendSlots([{ id: ROOMY_MODEL, slots: 2 }, { slots: null }]);
       try {
         await setPrefs({ progressCheckMs: null, progressCheckSteps: 500 });
         process.env.PROGRESS_CHECK_MS = "2000";
-        useScenarios([{ match: "take your time", steps: steps(6), finalText: "[Mock] never reached.\n" }]);
         const convId = await newConversation();
-        const streamId = await run("take your time, review-stuck", convId, 75_000);
+        const streamId = await run("think it over, review-stuck", convId, 75_000, ROOMY_MODEL);
 
         const taken = await recordsOf(convId);
         expect(taken.map((r) => [r.trigger, r.mode, r.action])).toEqual([
@@ -576,7 +578,7 @@ describe("progress review", () => {
         // Both replies were cut short before their call, as with a spare run slot.
         const rows = await rowsOf(convId);
         expect(rows.filter((r) => r.authorType === "tool")).toEqual([]);
-        expect((await notesOf(convId)).map((n) => n.note?.action)).toEqual(["steer", "answer"]);
+        expect((await notesOf(convId)).map((n) => n.note?.action)).toEqual(["steer", "answer", "answer"]);
         expect(rows.at(-1)).toMatchObject({ authorType: "assistant", status: "complete" });
         expect((await getStreamBroker().getMeta(streamId))?.status).toBe("complete");
       } finally {
@@ -595,12 +597,12 @@ describe("progress review", () => {
       // reviewer would say stuck: everything that cut a thinking reply short.
       await setPrefs({ progressCheckMs: null, progressCheckSteps: 500 });
       process.env.PROGRESS_CHECK_MS = "1000";
-      // The mock echoes its prompt at twenty milliseconds a word: about six
-      // seconds of answer, and never a thought.
-      const prompt = `review-stuck review-brief ${Array.from({ length: 300 }, (_, i) => `item${String(i)}`).join(" ")}`;
+      // The mock echoes its prompt at twenty milliseconds a word: six seconds
+      // of answer, more of it than any review waits for, and never a thought.
+      const prompt = `review-stuck review-brief ${Array.from({ length: 300 }, (_, i) => `item${String(i)}`.padEnd(100, "_")).join(" ")}`;
       const convId = await newConversation();
       const startedAt = Date.now();
-      const streamId = await run(prompt, convId, 60_000);
+      const streamId = await run(prompt, convId, 60_000, ROOMY_MODEL);
       expect(Date.now() - startedAt).toBeGreaterThan(4_000);
 
       const events = await eventsOf(streamId);
@@ -675,6 +677,13 @@ describe("progress review", () => {
       expect(childRows.filter((r) => r.authorType === "tool")).toEqual([]);
       expect(childRows.filter((r) => r.lamport < notes[0].row.lamport).at(-1)).toMatchObject({ authorType: "assistant", status: "cancelled" });
       expect(childRows.at(-1)).toMatchObject({ authorType: "assistant", status: "complete" });
+      // Nothing of it was written (the mock is slow to its first word), so a
+      // client is told to drop it, not to show a blank stopped reply.
+      const cutId = childRows.filter((r) => r.lamport < notes[0].row.lamport).at(-1)?.id;
+      const childEvents = await eventsOf((await getStreamBroker().driver.listConvStreams(child.id))[0]);
+      expect(childEvents.filter((e) => e.kind === "message.end" && e.message_id === cutId)).toEqual([
+        { kind: "message.end", message_id: cutId, status: "cancelled", discard: true },
+      ]);
       // The ceiling asked no model, and still leaves a record and a card: the
       // child's thread says why it ended. Under the child's own conversation.
       await waitFor("the ceiling's record", async () => (await recordsOf(child.id)).length === 1);
@@ -695,15 +704,14 @@ describe("progress review", () => {
     90_000,
   );
 
-  it("lets a sub-agent finish when its review gives no verdict in time", async () => {
-    process.env.REVIEW_DEADLINE_MS = "300";
+  it("lets a sub-agent finish when its reviews fail", async () => {
     useScenarios([
       {
         match: "parent hands off",
-        steps: [{ tool: SUBAGENT_TOOL_NAME, args: { description: "Dig", prompt: "child review-slow: dig in" } }],
+        steps: [{ tool: SUBAGENT_TOOL_NAME, args: { description: "Dig", prompt: "child review-garbage: dig in" } }],
         finalText: "[Mock] parent finished.\n",
       },
-      { match: "child review-slow", steps: steps(7), finalText: "[Mock] child finished its work.\n" },
+      { match: "child review-garbage", steps: steps(7), finalText: "[Mock] child finished its work.\n" },
     ]);
     const convId = await newConversation();
     const streamId = await run("parent hands off", convId);

@@ -314,6 +314,18 @@ describe("a device's model through the host", () => {
     }
   });
 
+  it("ends a reply from a device whose model has gone silent, as the failure it is", async () => {
+    process.env.INFERENCE_SILENCE_MS = "200";
+    try {
+      answer = (call, socket) => {
+        socket.send(JSON.stringify({ type: "chunk", id: call.id, event: { type: "delta", content: "Let me" } }));
+      };
+      await expect(collect(streamCompletion(ref, msgs, { userId: OWNER }))).rejects.toThrow(/"Owner Laptop" sent nothing for/);
+    } finally {
+      delete process.env.INFERENCE_SILENCE_MS;
+    }
+  });
+
   it("says a device out of memory is the device's, not the host's pinned models", async () => {
     answer = (call, socket) => {
       socket.send(JSON.stringify({ type: "result", id: call.id, ok: false, error: "Pinned models leave no room.", code: "no_room" }));

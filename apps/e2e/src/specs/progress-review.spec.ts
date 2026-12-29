@@ -521,15 +521,16 @@ describe('the progress review', () => {
 
   it('reviews on the clock alone when the steps are slow, with nobody asked', async function () {
     this.timeout(5 * 60_000);
-    // Five seconds of work between reviews, five hundred steps: only the
-    // clock can make one due. Every step of this drill takes eight seconds.
-    await patchPrefs(creds, { progressCheckMs: 5_000, progressCheckSteps: 500 });
+    // Five seconds of work between reviews, or four steps. Every step of this
+    // drill takes eight seconds, so the time is up after the first; but time
+    // alone reviews nothing, and half the step setting is work enough.
+    await patchPrefs(creds, { progressCheckMs: 5_000, progressCheckSteps: 4 });
     try {
       const conversationId = await runIn(creds, 'agent', REVIEW_STUCK_SLOW_PROMPT);
       await waitForRunDone(creds, conversationId, 240_000);
-      // Steered after its first slow step and told to answer after its
-      // second. On the step cadence it would have run all twelve.
-      expect((await getToolResults(creds, conversationId)).length).toBe(2);
+      // Steered after its second slow step and told to answer after its
+      // fourth. On the step cadence it would have run eight.
+      expect((await getToolResults(creds, conversationId)).length).toBe(4);
       const notes = notesIn(await getMessageTexts(creds, conversationId));
       expect(notes).toHaveLength(2);
       expect(notes[0]).toContain('Change your approach');
@@ -537,6 +538,10 @@ describe('the progress review', () => {
       // Read once the run is over: on Android a lookup beside a slow step
       // takes longer than the step.
       const reviews = await waitForRunReviews(creds, conversationId, 2);
+      expect(reviews.map((r) => [r.trigger, r.step])).toEqual([
+        ['time', 2],
+        ['time', 4],
+      ]);
       await waitForFreshText(cardTitle(reviews[1].id), 'Progress check · stuck · told to answer', 60_000);
       await expectNotesLeaveTheToldLineToCards();
       await shot('progress-review-on-the-clock');

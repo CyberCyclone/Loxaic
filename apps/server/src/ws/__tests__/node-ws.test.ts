@@ -344,6 +344,32 @@ describe("/ws/node", () => {
     expect(await box.next("cancel")).toEqual({ type: "cancel", id: call.id });
   });
 
+  it("gives a call up when its node has gone silent, though it answers pings, and never one that is only slow", async () => {
+    const { ws, box, welcome } = await connectedNode();
+    const chunks: unknown[] = [];
+    const read = (silenceMs: number) => (async () => {
+      for await (const c of registry.streamNodeCall(welcome.deviceId, "complete", { model: model.id }, undefined, silenceMs)) chunks.push(c);
+    })();
+    // A piece at a time, for longer in all than the silence allowed.
+    const slow = read(400);
+    const first = await box.next("call");
+    for (let i = 0; i < 5; i++) {
+      await new Promise((r) => setTimeout(r, 150));
+      ws.send(JSON.stringify({ type: "chunk", id: first.id, event: { type: "delta", content: String(i) } }));
+    }
+    ws.send(JSON.stringify({ type: "result", id: first.id, ok: true, value: null }));
+    await slow;
+    expect(chunks).toHaveLength(5);
+
+    const silent = read(200);
+    const second = await box.next("call");
+    ws.send(JSON.stringify({ type: "chunk", id: second.id, event: { type: "delta", content: "Let me" } }));
+    // Not an AbortError, which the run would take for a person's Stop.
+    await expect(silent).rejects.toMatchObject({ name: "NodeCallError", message: expect.stringMatching(/sent nothing for .+ given up on/) as unknown });
+    expect(await box.next("cancel")).toEqual({ type: "cancel", id: second.id });
+    expect(ws.readyState).toBe(ws.OPEN);
+  });
+
   it("turns a node's failure into an error carrying its code", async () => {
     const { ws, box, welcome } = await connectedNode();
     const pending = registry.callNode(welcome.deviceId, "complete", {});

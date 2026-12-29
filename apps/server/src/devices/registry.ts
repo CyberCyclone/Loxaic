@@ -319,6 +319,11 @@ export function callNode(
   });
 }
 
+function minutesText(ms: number): string {
+  const minutes = Math.round(ms / 60_000);
+  return minutes < 1 ? "too long" : minutes === 1 ? "a minute" : minutes === 60 ? "an hour" : `${String(minutes)} minutes`;
+}
+
 /**
  * A call whose chunks are consumed as they arrive: yields each chunk, and
  * returns the call's result. Ending the iteration early (a `break`, or the
@@ -329,6 +334,10 @@ export async function* streamNodeCall(
   method: NodeMethod,
   params: unknown,
   signal?: AbortSignal,
+  /** Give the call up once nothing has arrived for this long. A connected
+   * device answers pings whatever its model is doing, so a call could wait
+   * for good on one that had stopped. Any chunk starts it again. */
+  silenceMs?: number,
 ): AsyncGenerator<unknown, unknown, unknown> {
   const queue: unknown[] = [];
   let wake: (() => void) | null = null;
@@ -364,10 +373,16 @@ export async function* streamNodeCall(
         if (done.ok) return done.value;
         throw done.error;
       }
-      await new Promise<void>((r) => {
-        wake = r;
+      const silent = await new Promise<boolean>((r) => {
+        const timer = silenceMs ? setTimeout(() => { r(true); }, silenceMs) : null;
+        timer?.unref();
+        wake = () => {
+          if (timer) clearTimeout(timer);
+          r(false);
+        };
       });
       wake = null;
+      if (silent) throw new NodeCallError(`"${byId.get(deviceId)?.conn.name ?? "The device"}" sent nothing for ${minutesText(silenceMs ?? 0)}, so its reply was given up on.`);
     }
   } finally {
     signal?.removeEventListener("abort", forward);
