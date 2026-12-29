@@ -23,19 +23,21 @@ import { clampLines } from '@/lib/truncate';
 export function CheckBar({
   call,
   actions,
+  startedAt,
   source,
   testIDBase = 'permissionCheck',
 }: {
   call: CheckingCall;
   actions: WaitActions;
+  /** When the check began. Until its conversation is known, the bar counts
+   * from its own appearance. */
+  startedAt?: number;
   /** The sub-agent whose call it is, when it is not the run's own. */
   source?: string;
   testIDBase?: string;
 }) {
   const reachable = useServerReachable();
-  // Since the bar appeared: it is keyed by the call (`WaitBar`), and the
-  // server does not say when the check began.
-  const [since] = useState(() => Date.now());
+  const [shownAt] = useState(() => Date.now());
   const answering = call.answeringAt !== undefined;
   const held = !reachable || answering;
   const summary = revealHidden(toolSummary(call.tool, call.args ?? {}));
@@ -63,7 +65,7 @@ export function CheckBar({
         <Text testID={`${testIDBase}.model`} size="2xs" className="min-w-0 shrink text-muted-foreground">
           {checkingWith(call)}
         </Text>
-        <LiveElapsed since={since} size="2xs" testID={`${testIDBase}.elapsed`} className="shrink-0 text-muted-foreground" />
+        <LiveElapsed since={startedAt ?? shownAt} size="2xs" testID={`${testIDBase}.elapsed`} className="shrink-0 text-muted-foreground" />
       </HStack>
       {answering ? (
         <Text testID={`${testIDBase}.answering`} size="xs" className="text-muted-foreground">

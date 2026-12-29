@@ -19,13 +19,26 @@
 import { provisionAdmin, uniqueCreds, apiToken, type Credentials } from '../helpers/auth.ts';
 import { shot } from '../helpers/screenshot.ts';
 import { browser } from '@wdio/globals';
-import { platform, tap, waitForAbsent, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
-import { MOCK_TOOL_DONE, TOOL_PROMPT, goToSurface, resetInferenceSettings, sendMessage, signUp, startNewThread } from '../helpers/app.ts';
+import { platform, tap, waitForAbsent, waitForFreshText, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
+import {
+  MOCK_TOOL_DONE,
+  TOOL_PROMPT,
+  getToolCalls,
+  goToSurface,
+  resetInferenceSettings,
+  sendInNewRun,
+  sendMessage,
+  signUp,
+  startNewThread,
+} from '../helpers/app.ts';
 import { BASE_URL } from '../../scripts/standup.ts';
 
 const MODEL = 'llama-3.1-8b-instruct';
 /** The mock's `fs_write`, with no "[Mock] I'll use…" before it. */
 const WORDLESS_WRITE = 'without a word, write a file called notes';
+
+/** fixtures/scenarios.json: a command that takes twenty seconds, and asks. */
+const SLOW_COMMAND = 'count for a while, then note it';
 
 /** Holds the slot long enough to be seen in line behind (the mock's
  * "take your time N": N ms before it replies). */
@@ -131,5 +144,30 @@ describe('queued after an approval', () => {
   it('says it for a reply that wrote something before its call, too', async function () {
     this.timeout(3 * 60_000);
     await expectQueuedAfterAllowing(TOOL_PROMPT, 'queued-after-approval-with-words');
+  });
+
+  it('stops saying it once the slot is free, though the command it allowed is still running', async function () {
+    this.timeout(3 * 60_000);
+    await goToSurface('chat');
+    await startNewThread('chat');
+    await tap('chat.mode.manual');
+    const conversationId = await sendInNewRun(creds, SLOW_COMMAND, 'chat');
+    await waitForVisible('chat.approval.bar', 30_000);
+    const [call] = await getToolCalls(creds, conversationId);
+
+    const holder = await holdTheSlot(creds);
+    try {
+      await tap('chat.approval.allowOnce');
+      await waitForAbsent('chat.approval.bar');
+      await waitForTextIn('chat.status', 'Queued', 10_000);
+      await holder.done;
+      // The run's own stream says nothing between queueing and the result.
+      await waitForAbsent('chat.status', 8_000);
+      await waitForFreshText(`chat.toolCall.running.${call.call_id}`, 'Running…', 5_000);
+      await shot('queued-after-approval-command-running');
+      await waitForTextIn('chat.messageList', '[Mock] Counted and noted.', 60_000);
+    } finally {
+      holder.close();
+    }
   });
 });

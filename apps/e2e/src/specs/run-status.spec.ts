@@ -201,9 +201,12 @@ describe('a run says what it is doing or waiting for', () => {
       await waitForFreshText('permissionCheck.summary', 'Auto mode is checking', 30_000);
       await waitForFreshText(`chat.toolCall.checking.${callId}`, 'Checking…');
       // The check has no time limit, and only this says how long it has been.
-      const checkedFor = async () => elapsedSeconds(await byTestId('permissionCheck.elapsed').getText());
-      const first = await checkedFor();
-      expect(first).toBeGreaterThanOrEqual(0);
+      const checkedFor = async () => elapsedSeconds(await byTestId('permissionCheck.elapsed').getText().catch(() => ''));
+      let first = Number.NaN;
+      await browser.waitUntil(async () => !Number.isNaN((first = await checkedFor())), {
+        timeout: 10_000,
+        timeoutMsg: 'the bar never said how long the check has taken',
+      });
       await browser.waitUntil(async () => (await checkedFor()) >= first + 1, {
         timeout: 15_000,
         timeoutMsg: "the check's elapsed time does not count up",
