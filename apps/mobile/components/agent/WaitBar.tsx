@@ -54,6 +54,7 @@ export function WaitBar({
       granterUserId={wait.granterUserId}
       rules={wait.rules}
       check={wait.check}
+      askReason={wait.askReason}
       answering={wait.answeringAt !== undefined}
       onAllow={actions.onAllow}
       onAllowAlways={actions.onAllowAlways}

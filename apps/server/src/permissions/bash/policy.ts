@@ -8,17 +8,20 @@
  * allow, then the built-in "always ask" commands (rules.ts), then the
  * built-in read-only set (readonly.ts). What nothing covers falls to the
  * mode:
- * - manual (and chat) asks;
+ * - manual asks;
  * - auto runs it where the sandbox is truly isolated (a container with no
  *   network: the worst it can do is wreck a disposable directory), and
- *   otherwise sends it to the permission check (classifier.ts);
+ *   otherwise sends it to the permission check (check.ts). There an allow
+ *   rule does not skip the check: `gh *` covers a comment and deleting a
+ *   repository alike, so the check is told the rule and judges the command.
+ *   What a rule does settle is "always ask": a push it covers is checked;
  * - planning refuses anything that is not built-in read-only. A person's
  *   allow rules do not count there: planning is for looking, and its
  *   description says so.
  */
 import { parseCommand, type Segment } from "./parse.ts";
 import { isReadOnlySegment } from "./readonly.ts";
-import { isBuiltinAsk, proposeRule, ruleMatches, type CommandRule } from "./rules.ts";
+import { isBuiltinAsk, isCheckableRedirect, proposeRule, ruleMatches, type CommandRule } from "./rules.ts";
 
 export type BashMode = "manual" | "auto" | "planning";
 
@@ -29,15 +32,18 @@ export type BashDecision =
   | { kind: "refuse"; reason: string }
   | { kind: "run"; by: RanBy; rule?: string }
   | { kind: "ask"; rules: string[]; reason: string }
-  | { kind: "classify"; rules: string[] };
+  /** `allowed`: the person's allow rules that cover part of the command, for
+   * the check to weigh. */
+  | { kind: "classify"; rules: string[]; allowed: string[] };
 
 type Part =
   | { state: "deny"; rule: string }
   | { state: "ask-rule"; rule: string }
   | { state: "allowed"; rule: string }
-  | { state: "builtin-ask" }
   | { state: "readonly" }
-  | { state: "open" };
+  /** `butRedirect`: an allow rule that covers all of it but a redirect, and
+   * whether the check may weigh that redirect (`isCheckableRedirect`). */
+  | { state: "builtin-ask" | "open"; butRedirect?: { rule: string; checkable: boolean } };
 
 function judge(seg: Segment, rules: readonly CommandRule[]): Part {
   const first = (action: CommandRule["action"], strict: boolean) =>
@@ -48,9 +54,24 @@ function judge(seg: Segment, rules: readonly CommandRule[]): Part {
   if (ask) return { state: "ask-rule", rule: ask.pattern };
   const allow = first("allow", true);
   if (allow) return { state: "allowed", rule: allow.pattern };
-  if (isBuiltinAsk(seg)) return { state: "builtin-ask" };
-  if (isReadOnlySegment(seg)) return { state: "readonly" };
-  return { state: "open" };
+  const state = isBuiltinAsk(seg) ? "builtin-ask" : isReadOnlySegment(seg) ? "readonly" : "open";
+  if (state === "readonly") return { state };
+  const butRedirect = rules.find((r) => r.action === "allow" && ruleMatches(r.pattern, { ...seg, redirects: [] }, true));
+  return {
+    state,
+    ...(butRedirect ? { butRedirect: { rule: butRedirect.pattern, checkable: seg.redirects.every(isCheckableRedirect) } } : {}),
+  };
+}
+
+/** The allow rules the check is told of: those covering a part that is not
+ * read-only, a redirect aside, which the check sees for itself. */
+function allowedBy(segments: readonly Segment[], parts: readonly Part[]): string[] {
+  const out = new Set<string>();
+  parts.forEach((p, n) => {
+    const rule = p.state === "allowed" ? p.rule : "butRedirect" in p && p.butRedirect?.checkable ? p.butRedirect.rule : undefined;
+    if (rule !== undefined && !isReadOnlySegment(segments[n])) out.add(rule);
+  });
+  return [...out];
 }
 
 /** The rules "Allow always" would record: one per part that needs approval,
@@ -66,6 +87,17 @@ function proposals(segments: readonly Segment[], parts: readonly Part[]): string
   return out;
 }
 
+const BUILTIN_ASK_REASON = "Pushing, GitHub writes and sudo always ask, unless one of your rules allows them.";
+
+/** Why a command a rule seems to allow still asks: only its redirect is left
+ * uncovered. Null when anything else about it asks too. */
+function redirectReason(parts: readonly Part[]): string | null {
+  const asking = parts.filter((p): p is Extract<Part, { butRedirect?: unknown }> => p.state === "builtin-ask" || p.state === "open");
+  const rule = asking.at(0)?.butRedirect?.rule;
+  if (rule === undefined || asking.some((p) => p.butRedirect === undefined)) return null;
+  return `Your rule \`${rule}\` allows this command, but not where it redirects.`;
+}
+
 export function decideBash(input: {
   command: string;
   mode: BashMode;
@@ -78,7 +110,7 @@ export function decideBash(input: {
   if (!parsed.ok) {
     const reason = `Loxaic can't check this command by its parts (${parsed.reason}).`;
     if (mode === "planning") return { kind: "refuse", reason: `${reason} Planning mode runs only read-only commands.` };
-    if (mode === "auto") return isolated ? { kind: "run", by: "isolated" } : { kind: "classify", rules: [] };
+    if (mode === "auto") return isolated ? { kind: "run", by: "isolated" } : { kind: "classify", rules: [], allowed: [] };
     return { kind: "ask", rules: [], reason };
   }
   const segments = parsed.segments;
@@ -103,16 +135,23 @@ export function decideBash(input: {
   if (askRule) return { kind: "ask", rules: [], reason: `Your rule \`${askRule.rule}\` asks about this command.` };
   if (mode === "planning") return { kind: "run", by: "readonly" };
 
-  if (parts.some((p) => p.state === "builtin-ask")) {
-    return { kind: "ask", rules: proposals(segments, parts), reason: "Pushing, GitHub writes and sudo always ask." };
+  // A redirect to an ordinary file is no reason to ask about a push or a
+  // GitHub write a rule covers: in auto mode the check sees where it writes.
+  // One into `.git` still asks: what it writes there could run later.
+  if (parts.some((p) => p.state === "builtin-ask" && !(mode === "auto" && p.butRedirect?.checkable === true))) {
+    return { kind: "ask", rules: proposals(segments, parts), reason: redirectReason(parts) ?? BUILTIN_ASK_REASON };
   }
   if (parts.every((p) => p.state === "readonly")) return { kind: "run", by: "readonly" };
-  const open = parts.some((p) => p.state === "open");
+  if (mode === "auto" && !isolated) {
+    // Read-only runs unchecked even where a rule matched it first.
+    if (segments.every(isReadOnlySegment)) return { kind: "run", by: "readonly" };
+    return { kind: "classify", rules: proposals(segments, parts), allowed: allowedBy(segments, parts) };
+  }
+  const open = parts.some((p) => p.state === "open" || p.state === "builtin-ask");
   if (!open) {
     const rule = parts.find((p): p is Extract<Part, { state: "allowed" }> => p.state === "allowed")?.rule;
     return { kind: "run", by: "rule", ...(rule ? { rule } : {}) };
   }
-  const proposed = proposals(segments, parts);
-  if (mode === "auto") return isolated ? { kind: "run", by: "isolated" } : { kind: "classify", rules: proposed };
-  return { kind: "ask", rules: proposed, reason: "" };
+  if (mode === "auto") return { kind: "run", by: "isolated" };
+  return { kind: "ask", rules: proposals(segments, parts), reason: redirectReason(parts) ?? "" };
 }

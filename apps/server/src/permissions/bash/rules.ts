@@ -85,6 +85,16 @@ function isWorkspaceRedirect(r: Redirect): boolean {
   return !t.text.startsWith("/") && !parts.some(isParentSegment) && !parts.some(isGitSegment) && t.text.length > 0;
 }
 
+/** Whether auto mode's check may be left to weigh a redirect an allow rule
+ * does not carry: one that only writes a file outside the working directory.
+ * Never one into `.git`, to a device, or to a place not known until it runs. */
+export function isCheckableRedirect(r: Redirect): boolean {
+  if (isWorkspaceRedirect(r)) return true;
+  const t = r.target;
+  if (!t || t.dynamic || /[*?[{]/.test(t.text) || r.op.startsWith("<")) return false;
+  return !t.text.split(/[\\/]/).some(isGitSegment) && !/^[\\/]+dev([\\/]|$)/.test(t.text);
+}
+
 const basename = (text: string) => text.slice(text.lastIndexOf("/") + 1);
 
 /**

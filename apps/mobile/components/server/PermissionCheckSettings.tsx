@@ -36,9 +36,9 @@ export function PermissionCheckSettings({
         Auto mode permission check
       </Text>
       <Text size="xs" className="text-muted-foreground">
-        In auto mode, a command that is not read-only and that no rule covers is checked by a model before it
-        runs, wherever the workspace is not sealed off. This is the default for everyone; each person can choose
-        their own under Approvals &amp; progress, including a model on their own device.
+        In auto mode, a command that is not read-only is checked by a model before it runs, even when a rule
+        allows it, wherever the workspace is not sealed off. This is the default for everyone; each person can
+        choose their own under Approvals &amp; progress, including a model on their own device.
       </Text>
       <ReviewerChoice
         model={model}

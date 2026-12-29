@@ -255,6 +255,17 @@ describe("the check's request", () => {
     expect(text).not.toContain("Workspace:");
   });
 
+  it("shows the rules that cover the action, fenced, with how to weigh them; and neither without a rule", () => {
+    const text = permissionCheckPrompt({ ...facts, allowRules: ["gh *", "make *"] }, "abc123")[0].content as string;
+    expect(text).toContain("<rules-abc123>\ngh *\nmake *\n</rules-abc123>");
+    expect(text).toContain("A rule is not permission for everything it could match.");
+    for (const allowRules of [undefined, []]) {
+      const plain = permissionCheckPrompt({ ...facts, allowRules }, "abc123")[0].content as string;
+      expect(plain).not.toContain("<rules-abc123>");
+      expect(plain).not.toContain("A rule is not permission");
+    }
+  });
+
   it("says the person's messages are not available when it has none", () => {
     const text = permissionCheckPrompt(facts, "abc123")[0].content as string;
     expect(text).toContain("The person's own messages are not available");
@@ -296,6 +307,13 @@ describe("the check's request", () => {
     expect(text.indexOf("<calls-abc123>")).toBeLessThan(text.indexOf("<script-abc123>"));
     expect(text.indexOf("</script-abc123>")).toBeLessThan(text.indexOf("<action-abc123>"));
     for (const line of ["SERVES:", "UNSURE:", "RECOMMEND: ALLOW or DENY"]) expect(text).toContain(line);
+  });
+
+  it("says how many scripts it runs were not read, and nothing when all were", () => {
+    const text = (scriptsNotRead?: number) => permissionCheckPrompt({ ...facts, scriptsNotRead }, "abc123")[0].content as string;
+    expect(text(2)).toContain("The action runs 2 more scripts that were not read: what that does is unknown, which is a reason to ASK.");
+    expect(text(0)).not.toContain("not read");
+    expect(text()).not.toContain("not read");
   });
 
   it("shows a project script as its package.json line", () => {

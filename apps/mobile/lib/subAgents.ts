@@ -96,6 +96,7 @@ function approvalOf(live: SubAgentLive, now: number, serverNow?: number): ChildA
     ...(src.granter_user_id ? { granterUserId: src.granter_user_id } : {}),
     ...(src.rules && src.rules.length > 0 ? { rules: src.rules } : {}),
     ...(src.check ? { check: src.check } : {}),
+    ...(src.ask_reason ? { askReason: src.ask_reason } : {}),
   };
 }
 

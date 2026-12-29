@@ -47,6 +47,10 @@ export interface ApprovalContext {
   /** Why an auto-mode command is asking: the permission check said ASK, or
    * could not answer. Absent when the mode simply asks. */
   check?: PermissionCheckNote;
+  /** For `bash`: why the command rules ask, in a sentence for the person (a
+   * push always asks; an ask rule names it). Absent when the mode simply asks,
+   * with `check`, and from a server that predates it. */
+  ask_reason?: string;
 }
 
 /** How risky the auto-mode permission check judged an action. A HIGH risk is
@@ -159,6 +163,8 @@ export interface PermissionCheckNote extends PermissionCheckJudgement {
   outcome: "ask" | "timeout" | "unparseable" | "error" | "cancelled";
   /** The scripts the action runs, as the check was shown them. */
   scripts?: PermissionCheckScript[];
+  /** How many more it runs that were not read. */
+  scripts_not_read?: number;
   /** How many of the agent's calls in a row the check had already sent back
    * to it before asking the person about this one. */
   refusals?: number;

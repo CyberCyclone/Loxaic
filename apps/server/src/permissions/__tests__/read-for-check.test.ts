@@ -8,16 +8,17 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { READ_FOR_CHECK_SCRIPT } from "../../streams/runs/engine.ts";
+import { scriptsRun } from "../context.ts";
 
 let root = "";
 let home = "";
 let work = "";
 
 /** What the script prints for `target`, run from the workspace. */
-function read(target: string, max = 100): string {
+function read(target: string, max = 100, HOME = home): string {
   return execFileSync("bash", ["-c", READ_FOR_CHECK_SCRIPT, "_", target, String(max)], {
     cwd: work,
-    env: { ...process.env, HOME: home },
+    env: { ...process.env, HOME },
     encoding: "utf8",
   });
 }
@@ -63,9 +64,70 @@ describe("READ_FOR_CHECK_SCRIPT", () => {
     expect(read(target)).toBe("P\n");
   });
 
+  it("never reads one when the home folder is reached by a link", (ctx) => {
+    const linked = path.join(root, "linked-home");
+    try {
+      symlinkSync(home, linked, "junction");
+    } catch {
+      ctx.skip();
+    }
+    // The shell must see it as a link, or the case proves nothing.
+    const real = (p: string) => execFileSync("bash", ["-c", 'cd "$1" && pwd -P', "_", p], { encoding: "utf8" }).trim();
+    if (real(linked) !== real(home)) ctx.skip();
+    expect(read("~/.bash_history", 100, linked)).toBe("P\n");
+    expect(read("run.sh", 100, linked).startsWith("F")).toBe(true);
+  });
+
+  it("never reads one by its absolute path, however that is written", () => {
+    const history = path.join(home, ".bash_history");
+    const forms = process.platform === "win32" ? [history, history.replace(/\\/g, "/"), history.replace(/\\/g, "/").toUpperCase()] : [history];
+    for (const form of forms) expect(read(form), form).toBe("P\n");
+  });
+
+  it("protects everything outside the workspace when the home folder cannot be resolved", () => {
+    const nowhere = path.join(root, "gone", "deeper", "home");
+    expect(read("../../.bash_history", 100, nowhere)).toBe("P\n");
+    expect(read("run.sh", 100, nowhere).startsWith("F")).toBe(true);
+  });
+
   it("never reads a process's environment", () => {
     if (!existsSync("/proc/self/environ")) return;
     expect(read("/proc/self/environ")).toBe("P\n");
+  });
+
+  /**
+   * What the check is shown against what bash runs. Both folders hold a run.sh
+   * that says which it is: a path given for a command must be the one bash ran.
+   */
+  it.each([
+    "cd tools && bash run.sh",
+    "cd tools & bash run.sh",
+    "cd tools && true & bash run.sh",
+    "cd tools | cat; bash run.sh",
+    "echo $(cd tools); bash run.sh",
+    "(cd tools); bash run.sh",
+    "(cd tools && bash run.sh)",
+    "cd tools || exit 1; bash run.sh",
+    "cd missing || bash run.sh",
+    "cd missing 2>/dev/null || exit 1 | cat; bash run.sh",
+    "cd missing 2>/dev/null || return 2>/dev/null; bash run.sh",
+    "cd missing 2>/dev/null; bash run.sh",
+    "false && cd tools; bash run.sh",
+    "true || cd tools && bash run.sh",
+    "cd missing 2>/dev/null || (true) && bash run.sh",
+    "! cd missing 2>/dev/null && bash run.sh",
+    "cd tools && cd .. && bash run.sh",
+    "cd tools && (cd ..) && bash run.sh",
+  ])("names the script bash runs, or says it cannot: %s", (command) => {
+    const dir = path.join(root, "cd");
+    mkdirSync(path.join(dir, "tools"), { recursive: true });
+    writeFileSync(path.join(dir, "run.sh"), "echo RAN-top\n");
+    writeFileSync(path.join(dir, "tools", "run.sh"), "echo RAN-tools\n");
+    const out = execFileSync("bash", ["-c", command], { cwd: dir, encoding: "utf8" });
+    const ran = /RAN-(top|tools)/.exec(out)?.[1];
+    const [script] = scriptsRun(command).scripts;
+    if (!script.unresolved) expect(script.path).toBe(ran === "tools" ? "tools/run.sh" : "run.sh");
+    expect(ran).toBeDefined();
   });
 
   it("never follows a link, wherever it points", (ctx) => {

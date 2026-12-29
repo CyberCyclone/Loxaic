@@ -38,6 +38,8 @@ export interface PendingApproval {
   rules?: string[];
   /** Why an auto-mode command is asking (the permission check's answer). */
   check?: PermissionCheckNote;
+  /** For `bash`: why the command rules ask, when the mode alone is not why. */
+  askReason?: string;
   /** The run that asked. The answer has to name it — see `approvalStreamId`. */
   streamId?: string;
   /** Local epoch ms this device sent an answer at, until the server says it
@@ -119,6 +121,7 @@ export function toPendingApproval(
     granter_user_id?: string;
     rules?: string[];
     check?: PermissionCheckNote;
+    ask_reason?: string;
   },
   now: number,
   serverNow?: number,
@@ -134,6 +137,7 @@ export function toPendingApproval(
     ...(src.granter_user_id ? { granterUserId: src.granter_user_id } : {}),
     ...(src.rules && src.rules.length > 0 ? { rules: src.rules } : {}),
     ...(src.check ? { check: src.check } : {}),
+    ...(src.ask_reason ? { askReason: src.ask_reason } : {}),
     ...(streamId ? { streamId } : {}),
   };
 }
