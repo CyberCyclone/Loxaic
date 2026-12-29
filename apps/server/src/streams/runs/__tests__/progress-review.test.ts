@@ -91,6 +91,19 @@ describe("answerStarted", () => {
   });
 });
 
+describe("a reply writing a tool call", () => {
+  const call = { tool: "fs_write", text: '{"path":"a.ts"' };
+  it("has not started its answer, whatever it said on the way", () => {
+    expect(answerStarted({ text: "Let me verify that.", call })).toBe(false);
+    expect(answerStarted({ text: "Let me verify that." })).toBe(true);
+  });
+  it("leaves word of the call it lost when it is cut, and never what was in it", () => {
+    const carried = carriedReply({ text: "Let me write it.", thinking: "", call });
+    expect(carried).toBe("Your reply was interrupted. It had written:\nLet me write it.\n\nIt was writing a call to fs_write, cut off after 14 characters. That call never ran.");
+    expect(carriedReply({ text: "", thinking: "", call })).toBe("Your reply was interrupted. It was writing a call to fs_write, cut off after 14 characters. That call never ran.");
+  });
+});
+
 describe("a tool call written out as text", () => {
   const REAL = "<tool_call>\n<function=bash>\n<parameter=command>\ncat > /tmp/solve.py <<'EOF'\nprint(1)\nEOF\npython3 /tmp/solve.py\n</parameter>\n</function>\n</tool_call>";
 
@@ -541,6 +554,20 @@ describe("reviewDigest", () => {
     expect(digest.length).toBeLessThan(9_000);
     // With no words of its own yet, the last step's still stand.
     expect(digest).toContain("Looking at the sheet now.");
+  });
+
+  it("shows the call a reply is writing, by its ends, and says when it goes on saying the same", () => {
+    const short = reviewDigest({ ...base, inFlight: { text: "", thinking: "", call: { tool: "bash", text: '{"command":"»ls"}' } } });
+    expect(short).toContain("step 3, 0 characters of thinking, now writing a call to bash");
+    expect(short).toContain("### The call it is writing: bash, 17 characters of arguments so far, not run\n«{\"command\":\"'ls\"}»");
+    const file = Array.from({ length: 3_000 }, (_, i) => `const value${String(i)} = compute(${String(i * 7)});`).join("\n");
+    const long = reviewDigest({ ...base, inFlight: { text: "", thinking: "", call: { tool: "fs_write", text: `START${file}END` } } });
+    expect(long).toContain("«START");
+    expect(long).toContain("END»");
+    expect(long.length).toBeLessThan(7_000);
+    expect(long).not.toContain("% of it repeats");
+    const round = reviewDigest({ ...base, inFlight: { text: "", thinking: "", call: { tool: "fs_write", text: "and then we check the value of the next item in the list ".repeat(500) } } });
+    expect(round).toMatch(/(?:9\d|100)% of it repeats, word for word, something earlier in the same call\./);
   });
 
   it("says how much of a reply in progress repeats itself, only when much does", () => {

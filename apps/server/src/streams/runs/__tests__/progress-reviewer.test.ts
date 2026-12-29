@@ -382,6 +382,23 @@ describe("ProgressReviewer", () => {
     expect(events[0]).toMatchObject({ kind: "run.review.start", mode: "alongside" });
   });
 
+  it("reviews a reply that wrote a line and has been writing a tool call since, by how much it has written", async () => {
+    const { reviewer, events, records } = await track(make({ slots: 2, everySteps: 500 }));
+    const interrupt = vi.fn();
+    reviewer.interrupt = interrupt;
+    const words = "Let me write it.";
+    const call = { tool: "fs_write", text: "x".repeat(REPLY_REVIEW_CHARS - words.length - 1) };
+    const stop = reviewer.watchRequest(() => ({ text: words, thinking: "", call, startedAt: Date.now() }));
+    await new Promise((r) => setTimeout(r, 500));
+    // Words before a call and a long file are both ordinary: not yet.
+    expect(events).toEqual([]);
+    call.text += "x";
+    await waitFor("the reply to be cut short", () => interrupt.mock.calls.length > 0);
+    stop();
+    expect(records[0]).toMatchObject({ trigger: "in-reply", verdict: "stuck", action: "steer" });
+    expect(records[0].digest).toContain("### The call it is writing: fs_write");
+  });
+
   it("does not cut a reply that began its answer while the review of its thinking ran", async () => {
     // The mock's reviewer takes two seconds ("review-brief") to say stuck.
     const { reviewer, events, step } = await track(make({ slots: 2, everySteps: 500, task: "review-stuck review-brief: go round" }));

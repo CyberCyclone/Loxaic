@@ -345,6 +345,7 @@ export function snapshotMessageToMessage(
     errorText: sm.status === 'error' ? sm.error : undefined,
     ...(sm.status === 'error' && sm.error_code ? { errorCode: sm.error_code } : {}),
     stopped: sm.status === 'cancelled',
+    ...(sm.writing && sm.status === 'streaming' ? { writing: sm.writing } : {}),
     compaction: role === 'summary' ? sm.compaction : undefined,
     attachments: role === 'user' ? sm.attachments : undefined,
     ...('author_user_id' in sm ? { authorUserId: sm.author_user_id } : {}),
@@ -438,6 +439,8 @@ export function applyEventToMsgs(msgs: Message[], event: StreamEventKind, now = 
       return msgs.map((m) => (m.id === event.message_id ? { ...m, text: m.text + event.text } : m));
     case 'thinking.delta':
       return msgs.map((m) => (m.id === event.message_id ? { ...m, thinking: (m.thinking ?? '') + event.text } : m));
+    case 'tool.writing':
+      return msgs.map((m) => (m.id === event.message_id ? { ...m, writing: { tool: event.tool, chars: event.chars } } : m));
     case 'instructions.update':
       return msgs.map((m) =>
         m.id === event.message_id ? { ...m, instructionsUpdate: { path: event.path, summary: event.summary } } : m,
@@ -465,6 +468,7 @@ export function applyEventToMsgs(msgs: Message[], event: StreamEventKind, now = 
         m.id === event.message_id
           ? {
               ...m,
+              writing: undefined,
               usage: event.usage ? usageFromTurn(event.usage) : m.usage,
               error: event.status === 'error',
               errorText: event.status === 'error' ? event.error : undefined,
@@ -478,6 +482,7 @@ export function applyEventToMsgs(msgs: Message[], event: StreamEventKind, now = 
         m.id === event.message_id
           ? {
               ...m,
+              writing: undefined,
               tools: [
                 ...(m.tools ?? []),
                 {

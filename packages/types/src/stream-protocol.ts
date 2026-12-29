@@ -756,6 +756,14 @@ export type StreamEventKind =
     }
   | { kind: "text.delta"; message_id: string; text: string }
   | { kind: "thinking.delta"; message_id: string; text: string }
+  /**
+   * The reply is writing a tool call: which tool, and how many characters of
+   * its arguments so far. A call is announced only once it is whole
+   * (`tool.call`), and a long file takes a slow model many minutes to write, in
+   * which the run looked stopped. Sent at most once a second, and never for a
+   * call written within one. A client that predates it ignores it.
+   */
+  | { kind: "tool.writing"; message_id: string; tool: string; chars: number }
   | {
       kind: "message.end";
       message_id: string;
@@ -964,6 +972,9 @@ export interface StreamSnapshotMessage {
     notice?: ToolNotice;
     device?: ToolDeviceInfo;
   }[];
+  /** The call being written right now (`tool.writing`); gone once it is whole
+   * or the message ends. */
+  writing?: { tool: string; chars: number };
   status: "streaming" | "complete" | "error" | "cancelled";
   usage?: TurnUsage;
   error?: string;

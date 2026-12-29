@@ -106,6 +106,10 @@ export const REVIEW_LINGER_DONE = 'The slow review drill finished';
  * request), so a run reviewed beside it is still working while the review
  * lingers — at full speed it would finish, and drop the review, in a second. */
 export const REVIEW_LINGER_SLOW_PROMPT = 'review-linger: take the slow review drill, and take your time over each step.';
+/** One `todo_write` the mock takes eight seconds to write, a character at a
+ * time as a slow model writes a long file. */
+export const LONG_CALL_PROMPT = 'Write the long call out slowly.';
+export const LONG_CALL_DONE = 'The long call is written';
 /** An agent run whose one sub-agent gets stuck; the parent's own wrap-up. */
 export const REVIEW_SUBAGENT_PROMPT = 'Delegate a stuck investigation.';
 export const REVIEW_SUBAGENT_DONE = 'Parent finished after the report';

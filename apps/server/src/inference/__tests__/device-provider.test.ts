@@ -297,6 +297,23 @@ describe("a device's model through the host", () => {
     expect(calls.at(-1)?.params).not.toHaveProperty("thinkingBudget");
   });
 
+  it("asks a device for a call as it is written, and reads it; anything malformed ends the reply", async () => {
+    const args = { type: "tool_args", index: 0, tool: "fs_write", content: '{"path"' };
+    let sendArgs: unknown = args;
+    answer = (call, socket) => {
+      socket.send(JSON.stringify({ type: "chunk", id: call.id, event: sendArgs }));
+      answerHi(call, socket);
+    };
+    const events: unknown[] = [];
+    for await (const e of streamCompletion(ref, msgs, { userId: OWNER, reportToolArgs: true })) events.push(e);
+    expect(calls.at(-1)?.params).toMatchObject({ reportToolArgs: true });
+    expect(events[0]).toEqual(args);
+    for (const bad of [{ ...args, tool: 1 }, { ...args, index: "0" }, { ...args, content: null }]) {
+      sendArgs = bad;
+      await expect(collect(streamCompletion(ref, msgs, { userId: OWNER, reportToolArgs: true }))).rejects.toThrow(/not part of a reply/);
+    }
+  });
+
   it("says a device out of memory is the device's, not the host's pinned models", async () => {
     answer = (call, socket) => {
       socket.send(JSON.stringify({ type: "result", id: call.id, ok: false, error: "Pinned models leave no room.", code: "no_room" }));

@@ -36,8 +36,16 @@ export function liveCounterStart(
  * used to count as empty, so its card was hidden behind "Processing prompt…"
  * for as long as the tools ran, counting the whole run's age.
  */
-export function isEmptyGenerating(msg: Pick<Message, 'role' | 'thinking' | 'text' | 'tools'> | undefined): boolean {
-  return !!msg && msg.role === 'assistant' && !msg.thinking && !msg.text && !msg.tools?.length;
+export function isEmptyGenerating(msg: Pick<Message, 'role' | 'thinking' | 'text' | 'tools' | 'writing'> | undefined): boolean {
+  return !!msg && msg.role === 'assistant' && !msg.thinking && !msg.text && !msg.tools?.length && !msg.writing;
+}
+
+/** "Writing fs_write · 12K characters": what a reply is doing between its
+ * last word and the card of a call that takes minutes to write. */
+export function writingLabel(writing: NonNullable<Message['writing']>): string {
+  const { chars, tool } = writing;
+  const size = chars < 1000 ? String(chars) : `${chars < 10_000 ? (Math.floor(chars / 100) / 10).toFixed(1) : String(Math.floor(chars / 1000))}K`;
+  return `Writing ${tool} · ${size} characters`;
 }
 
 /**
@@ -58,11 +66,11 @@ export function isEmptyGenerating(msg: Pick<Message, 'role' | 'thinking' | 'text
  * request's arrive after its own `message.start`, on a new, empty message.
  */
 export function typingIndicatorFor(
-  newest: Pick<Message, 'role' | 'thinking' | 'text' | 'tools'> | undefined,
+  newest: Pick<Message, 'role' | 'thinking' | 'text' | 'tools' | 'writing'> | undefined,
   run: { queuePosition?: number | null; loadingModel?: boolean },
 ): boolean {
   if (!newest || newest.role === 'user') return true;
-  if (newest.role !== 'assistant' || newest.thinking || newest.text) return false;
+  if (newest.role !== 'assistant' || newest.thinking || newest.text || newest.writing) return false;
   if (!newest.tools?.length) return true;
   return !!run.queuePosition || !!run.loadingModel;
 }

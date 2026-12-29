@@ -119,6 +119,12 @@ export function checkStreamEvent(raw: unknown): StreamEvent | null {
       const content = text(raw.content);
       return content === null ? null : { type: raw.type, content };
     }
+    case "tool_args": {
+      const content = text(raw.content);
+      const tool = text(raw.tool);
+      const index = count(raw.index);
+      return content === null || tool === null || index === null ? null : { type: "tool_args", index, tool, content };
+    }
     case "progress": {
       const progress = checkProgress(raw.progress);
       return progress ? { type: "progress", progress } : null;
@@ -140,6 +146,7 @@ export function completeParams(upstreamModel: string, messages: ChatMessage[], o
     ...(options.tools ? { tools: options.tools } : {}),
     ...(options.toolChoice ? { toolChoice: options.toolChoice } : {}),
     ...(options.reportProgress ? { reportProgress: true } : {}),
+    ...(options.reportToolArgs ? { reportToolArgs: true } : {}),
     ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
     ...(options.jsonSchema ? { jsonSchema: options.jsonSchema } : {}),
     ...(options.thinkingBudget ? { thinkingBudget: options.thinkingBudget } : {}),

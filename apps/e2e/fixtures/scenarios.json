@@ -1683,6 +1683,24 @@
     "finalText": "[Mock] It got there in the end.\n"
   },
   {
+    "match": "write the long call out slowly",
+    "steps": [
+      {
+        "tool": "todo_write",
+        "args": {
+          "todos": [
+            {
+              "id": "1",
+              "text": "The long call",
+              "status": "completed"
+            }
+          ]
+        }
+      }
+    ],
+    "finalText": "[Mock] The long call is written.\n"
+  },
+  {
     "match": "review-finished: recheck the review drill",
     "steps": [
       {

@@ -214,13 +214,17 @@ export const CARRIED_REPLY_CHARS = 6_000;
  * token, which adds nothing. Goes into a persisted row, so everything here is
  * a function of the reply alone.
  */
-export function carriedReply(reply: { text: string; thinking: string }): string {
+export function carriedReply(reply: { text: string; thinking: string; call?: WritingCall }): string {
   const end = (said: string): string => (said.length > CARRIED_REPLY_CHARS ? `[…] ${said.slice(said.length - CARRIED_REPLY_CHARS).trimStart()}` : said);
   const thinking = reply.thinking.trim();
   const text = reply.text.trim();
   const parts: string[] = [];
   if (thinking) parts.push(`Your reply was interrupted. Its thinking ended with:\n${end(thinking)}`);
   if (text) parts.push(`${thinking ? "It" : "Your reply was interrupted. It"} had written:\n${end(text)}`);
+  if (reply.call) {
+    const n = String(reply.call.text.length);
+    parts.push(`${parts.length > 0 ? "It" : "Your reply was interrupted. It"} was writing a call to ${reply.call.tool}, cut off after ${n} characters. That call never ran.`);
+  }
   return parts.join("\n\n");
 }
 
@@ -376,6 +380,8 @@ const PAST_REASON_CHARS = 300;
 const REPLY_START_CHARS = 1_200;
 const REPLY_MIDDLE_CHARS = 1_200;
 const REPLY_END_CHARS = 3_000;
+const CALL_START_CHARS = 1_000;
+const CALL_END_CHARS = 2_000;
 
 /** Head and tail of a long string, so both the ask and its end survive. */
 export function clip(text: string, max: number): string {
@@ -388,6 +394,12 @@ function minutes(ms: number): string {
   const m = ms / 60_000;
   if (m >= 90) return `${(m / 60).toFixed(1)} h`;
   return m < 1 ? `${String(Math.round(ms / 1000))} s` : `${m.toFixed(m < 10 ? 1 : 0)} min`;
+}
+
+/** A tool call a reply is still writing: the tool, and its arguments so far. */
+export interface WritingCall {
+  tool: string;
+  text: string;
 }
 
 /** What a run has to show for itself so far, beyond its last few steps. */
@@ -559,7 +571,7 @@ export function reviewDigest(input: {
   earlier: readonly PastReview[];
   /** The reply being written right now, for a review taken mid-reply: how
    * long it has been going, and everything it has thought and said so far. */
-  inFlight?: { text: string; thinking: string } | null;
+  inFlight?: { text: string; thinking: string; call?: WritingCall } | null;
 }): string {
   const { work } = input;
   const out: string[] = [];
@@ -629,7 +641,7 @@ export function reviewDigest(input: {
     out.push("");
     out.push(
       `## The reply it is writing now: step ${String(work.step + 1)}, ` +
-        `${String(t.length)} characters of thinking, no tool call yet`,
+        `${String(t.length)} characters of thinking, ${live.call ? `now writing a call to ${live.call.tool}` : "no tool call yet"}`,
     );
     // Three excerpts can each land on different words of a reply that is
     // going round between two paragraphs; this cannot.
@@ -647,6 +659,14 @@ export function reviewDigest(input: {
       out.push(`[…] ${t.slice(mid, mid + REPLY_MIDDLE_CHARS)} […]`);
       out.push("### Its thinking now");
       out.push(`[…] ${t.slice(t.length - REPLY_END_CHARS)}`);
+    }
+    if (live.call) {
+      // A long file is long; a call that never ends goes on saying the same.
+      const c = live.call.text;
+      const again = repeatedShare(c);
+      out.push(`### The call it is writing: ${live.call.tool}, ${String(c.length)} characters of arguments so far, not run`);
+      if (again >= REPEATED_SHARE_SHOWN) out.push(`${String(Math.round(again * 100))}% of it repeats, word for word, something earlier in the same call.`);
+      out.push(c.length <= CALL_START_CHARS + CALL_END_CHARS ? quoted(c) : `${quoted(c.slice(0, CALL_START_CHARS))} […] ${quoted(c.slice(c.length - CALL_END_CHARS))}`);
     }
   } else if (input.thinkingTail.trim()) {
     out.push("");
@@ -926,6 +946,8 @@ export interface ReviewModel {
 export interface LiveRequest {
   text: string;
   thinking: string;
+  /** The tool call it is writing, once it has begun one. */
+  call?: WritingCall;
   startedAt: number;
 }
 
@@ -937,10 +959,12 @@ export interface LiveRequest {
  * design document was called `finished` ("only re-checking") and steered, the
  * cut left a cancelled row and a note with its last 6,000 characters, and the
  * model began the whole document again. A reply that is still only thinking
- * has delivered nothing, and is reviewed and cut as ever.
+ * has delivered nothing, and is reviewed and cut as ever. So is one that wrote
+ * a line and went on to a tool call: that line was no answer, and one run sat
+ * for four hours behind one while nothing looked at it.
  */
-export function answerStarted(reply: { text: string }): boolean {
-  return reply.text.trim() !== "";
+export function answerStarted(reply: { text: string; call?: WritingCall }): boolean {
+  return reply.text.trim() !== "" && !reply.call;
 }
 
 /** How soon a look that could do nothing is tried again. */
@@ -1165,7 +1189,7 @@ export class ProgressReviewer {
         thinkingTail: this.thinkingTail,
         contextTokens: this.contextTokens,
         earlier: this.earlier,
-        inFlight: live ? { text: live.text, thinking: live.thinking } : null,
+        inFlight: live ? { text: live.text, thinking: live.thinking, ...(live.call ? { call: live.call } : {}) } : null,
       }),
     );
   }
@@ -1272,7 +1296,7 @@ export class ProgressReviewer {
    * half-written), reading the reply so far; and the ceiling of an unattended
    * run cuts the reply short.
    *
-   * Only while the reply is thinking. Once it has written a word of its
+   * Only while the reply is thinking or writing a call. Once it has written a word of its
    * answer (`answerStarted`) no review starts on it, and a verdict already on
    * its way does not cut it: the ceiling alone still does.
    */
@@ -1334,7 +1358,7 @@ export class ProgressReviewer {
     const now = live();
     // The answer is arriving: nothing reviews it, on either cadence.
     if (answerStarted(now)) return;
-    const written = now.thinking.length + now.text.length;
+    const written = now.thinking.length + now.text.length + (now.call?.text.length ?? 0);
     const timeDue = workedMs - this.workedAtLast >= this.opts.prefs.everyMs;
     const due = timeDue || replyReviewDue(written, seen.chars);
     if (!due) return;

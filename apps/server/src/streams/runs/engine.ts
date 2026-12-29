@@ -145,6 +145,7 @@ import {
   type DigestStep,
   type ReviewDecision,
   type ReviewPrefs,
+  type WritingCall,
 } from "./progress-review.ts";
 import { recordRunReview } from "./run-reviews.ts";
 import { streamForcingTool } from "./forced-tool.ts";
@@ -1335,6 +1336,11 @@ export async function runToolLoop(ctx: {
 
       let text = "";
       let thinking = "";
+      // The calls being written, by index, for the review and the thread: a
+      // call is run and announced only once it is whole.
+      const callsSoFar = new Map<number, WritingCall>();
+      let writingSaidAt = 0;
+      const writingCall = (): WritingCall | undefined => [...callsSoFar.values()].at(-1);
       let toolCalls: ToolCall[] = [];
       const streamedBlocks = (): ContentBlock[] => {
         const out: ContentBlock[] = [];
@@ -1395,7 +1401,7 @@ export async function runToolLoop(ctx: {
       let answerCut = false;
       // The review's time cadence, and an unattended run's ceiling, do not
       // wait for this reply to end: it may take an hour, or never end.
-      const stopWatching = reviewer.watchRequest(() => ({ text, thinking, startedAt: requestStartedAt }));
+      const stopWatching = reviewer.watchRequest(() => ({ text, thinking, call: writingCall(), startedAt: requestStartedAt }));
       try {
         // markBackendErrors is what separates the backend's words from ours:
         // only what the stream itself throws is stored as the reason, since
@@ -1414,6 +1420,7 @@ export async function runToolLoop(ctx: {
           thinking: lastAnswer.asked && (!capsThinking || lastAnswer.budgetIgnored) ? leastThinkingBody : thinkingBody,
           ...(answerNow && capsThinking ? { thinkingBudget: lastAnswer.asked ? LAST_ANSWER_THINKING : ANSWER_THINKING } : {}),
           reportProgress,
+          reportToolArgs: true,
           conversationId: convId,
           // Whose run this is: a device's model is re-checked per request.
           userId,
@@ -1448,6 +1455,18 @@ export async function runToolLoop(ctx: {
               answerCut = true;
               lastAnswer.budgetIgnored = true;
               interrupt.abort();
+            }
+          } else if (event.type === "tool_args") {
+            const call = callsSoFar.get(event.index) ?? { tool: event.tool, text: "" };
+            call.tool = event.tool;
+            call.text += event.content;
+            callsSoFar.set(event.index, call);
+            // Once a second, from a second in: most calls are whole by then.
+            const now = Date.now();
+            if (writingSaidAt === 0) writingSaidAt = now;
+            else if (now - writingSaidAt >= 1_000) {
+              writingSaidAt = now;
+              producer.emit({ kind: "tool.writing", message_id: assistantMsgId, tool: call.tool, chars: call.text.length });
             }
           } else if (event.type === "progress") {
             emitProgress(event.progress);
@@ -1501,7 +1520,7 @@ export async function runToolLoop(ctx: {
             if (await answerUnwritten({ text, thinking }, assistantMsgId)) continue;
             break;
           }
-          await writeProgressNote(decision, assistantMsgId, carriedReply({ text, thinking }));
+          await writeProgressNote(decision, assistantMsgId, carriedReply({ text, thinking, call: writingCall() }));
           answerNow = decision.action === "answer";
           continue;
         }

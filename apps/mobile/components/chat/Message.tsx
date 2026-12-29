@@ -20,6 +20,7 @@ import { useSession } from '@/lib/session';
 import { promptReuse } from '@/lib/usage';
 import { describeMtpAcceptance } from '@/lib/mtp';
 import { answerNowNotice } from '@/lib/checkinNotice';
+import { writingLabel } from '@/lib/liveTimer';
 import { progressNoteView } from '@/lib/progressReview';
 import { instructionsUpdateLine } from '@/lib/projectInstructions';
 import { COMPACTION_CONTINUE_NUDGE, isRetryNote, PLAN_REQUIRED_NUDGE, RUN_ANSWER_AGAIN_NUDGE } from '@loxaic/types';
@@ -329,6 +330,11 @@ function MessageInner({ msg, onFork, liveThinking, elapsedSince, isNewest, liveC
             {!isUser && !msg.usage && !!elapsedSince && !liveThinking && (
               <HStack space="xs" className="items-center pt-1">
                 <Box className="h-1.5 w-1.5 rounded-full bg-primary" />
+                {msg.writing && (
+                  <Text testID="chat.message.writing" size="xs" className="shrink text-muted-foreground">
+                    {writingLabel(msg.writing)}
+                  </Text>
+                )}
                 <LiveElapsed since={elapsedSince} testID="chat.message.elapsed" />
               </HStack>
             )}

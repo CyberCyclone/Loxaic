@@ -151,6 +151,9 @@ export interface CompletionResult {
 export type StreamEvent =
   | { type: "delta"; content: string }
   | { type: "thinking"; content: string }
+  /** More of a tool call's arguments, as they are written; only when asked
+   * (`reportToolArgs`). `index` tells the calls of one reply apart. */
+  | { type: "tool_args"; index: number; tool: string; content: string }
   /** The backend's own prompt-evaluation progress — only ever sent when
    * `reportProgress` asked for it, and only before the first output. */
   | { type: "progress"; progress: PromptProgress }
@@ -198,6 +201,13 @@ export interface StreamOptions {
    * Adds a request-body field, never a message, so the prompt is unchanged.
    */
   reportProgress?: boolean;
+  /**
+   * Yield a tool call's arguments as they arrive (`tool_args`), beside the
+   * whole calls the result ends with. Nothing in the request changes: it says
+   * what the caller can read. A device is told of it, and sends the events only
+   * to a host that asked, since an older host refuses an event it does not know.
+   */
+  reportToolArgs?: boolean;
   /**
    * Cap the reply. Only the context-stage warm-up sets it (to 1): it sends a
    * conversation's prompt so the backend caches it after a reload, and the
@@ -497,6 +507,11 @@ const MOCK_ANSWER_NOW = "[Mock] Answering now without tools.";
 const MOCK_SPELLED_CALL_MATCH = /\bwrite the call out as text\b/i;
 const MOCK_SPELLED_CALL_ONCE_MATCH = /\bwrite the call out as text once\b/i;
 const MOCK_SPELLED_CALL = "<tool_call>\n<function=bash>\n<parameter=command>\npython3 /tmp/solve.py\n</parameter>\n</function>\n</tool_call>";
+
+/** A prompt whose tool call the mock takes eight seconds to write, 20,000
+ * characters of it, as a slow model writes a long file. */
+const MOCK_LONG_CALL_MATCH = /\bwrite the long call out slowly\b/i;
+const MOCK_LONG_CALL_CHUNKS = 80;
 
 /** A prompt whose tool call the mock makes without a word first. Real models
  * do this all the time; the mock's preamble meant no spec ever saw a reply
@@ -999,6 +1014,13 @@ async function* mockStream(
     fullText = preamble;
     if (preamble) yield* emit(preamble);
     ttftMs ??= Date.now() - startTime;
+    if (options.reportToolArgs && MOCK_LONG_CALL_MATCH.test(prompt)) {
+      for (let i = 0; i < MOCK_LONG_CALL_CHUNKS; i++) {
+        await sleepUnlessAborted(100, options.signal);
+        throwIfAborted(options.signal);
+        yield { type: "tool_args", index: 0, tool: triggered[0].name, content: `line ${String(i)} `.padEnd(250, ".") };
+      }
+    }
     for (const [i, t] of triggered.entries()) {
       toolCalls.push({
         // Distinct per call: ids collide otherwise when a batch is emitted
@@ -1402,8 +1424,10 @@ async function* liveStream(
             const cur = fragments.get(idx) ?? { id: "", name: "", args: "" };
             if (tc.id) cur.id = tc.id;
             if (tc.function?.name) cur.name += tc.function.name;
-            if (typeof tc.function?.arguments === "string") cur.args += tc.function.arguments;
+            const more = typeof tc.function?.arguments === "string" ? tc.function.arguments : "";
+            cur.args += more;
             fragments.set(idx, cur);
+            if (options.reportToolArgs && cur.name) yield { type: "tool_args", index: idx, tool: cur.name, content: more };
           }
         }
 
