@@ -87,6 +87,21 @@ describe('a tool card with no result yet', () => {
     expect(states.get(cardKey('a1', 'b1'))).toBe('queued');
   });
 
+  it('runs no call while the run is in line for the model, a call just allowed included', () => {
+    const states = liveToolStates(msgs, { runLive: true, runQueued: true });
+    for (const id of ['call_0', 'call_1', 'call_2']) expect(states.get(cardKey('a2', id))).toBe('queued');
+    expect(states.get(cardKey('a0', 'call_0'))).toBe('notRun');
+    // In line is something the run said itself: it is past what it was asked.
+    const asked = liveToolStates(msgs, { runLive: true, runQueued: true, restoring: true });
+    expect(asked.get(cardKey('a2', 'call_0'))).toBe('queued');
+    // A wait that stands is still what its own call says.
+    const waiting = liveToolStates(msgs, { runLive: true, runQueued: true, awaitingCallId: 'call_0' });
+    expect(waiting.get(cardKey('a2', 'call_0'))).toBe('awaiting');
+    // A run that ended in line never runs them.
+    const ended = liveToolStates(msgs, { runLive: false, runQueued: true });
+    expect(ended.get(cardKey('a2', 'call_0'))).toBe('notRun');
+  });
+
   it('marks no call while the run is being asked what it waits on', () => {
     for (const runLive of [false, true]) {
       const states = liveToolStates(msgs, { runLive, restoring: true });
@@ -132,8 +147,12 @@ describe('threadRunView', () => {
     expect(cards.get(cardKey('a1', 'c2'))).toBe('checking');
   });
 
-  it('says the run is queued', () => {
-    expect(threadRunView({ msgs, live: true, reachable: true, queuePosition: 1 }).statusText).toBe('Queued for the model · #1');
+  it('says the run is queued, and no call is running until it has its slot', () => {
+    const queued = threadRunView({ msgs, live: true, reachable: true, queuePosition: 1 });
+    expect(queued.statusText).toBe('Queued for the model · #1');
+    expect(queued.cards.get(cardKey('a1', 'c1'))).toBe('queued');
+    const admitted = threadRunView({ msgs, live: true, reachable: true, queuePosition: null });
+    expect(admitted.cards.get(cardKey('a1', 'c1'))).toBe('running');
   });
 
   it('marks no call while it fetches what the run waits on, even before the run is known', () => {

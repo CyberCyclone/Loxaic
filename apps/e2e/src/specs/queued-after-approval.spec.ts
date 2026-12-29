@@ -9,8 +9,9 @@
  * prompt…"), and the first version of that change used one flag for both, so
  * the indicator disappeared with the "empty" reply. Then an approval hands the
  * slot back, another conversation takes it, and on Allow the run re-queues:
- * nothing on screen said it was waiting, and the visible tool card read as
- * though the tool was running.
+ * nothing on screen said it was waiting, and the visible tool card read
+ * "Running…" for a call that had not started. The card says "Queued" as well,
+ * until the run has its slot.
  *
  * The other direction — no "Processing prompt…" under a tool that is running
  * — is `typingIndicatorFor`'s unit test: the mock's tool finishes too quickly
@@ -27,7 +28,6 @@ import {
   goToSurface,
   resetInferenceSettings,
   sendInNewRun,
-  sendMessage,
   signUp,
   startNewThread,
 } from '../helpers/app.ts';
@@ -109,10 +109,11 @@ describe('queued after an approval', () => {
     await startNewThread('chat');
     // Chats start in Auto; this case needs one that asks.
     await tap('chat.mode.manual');
-    await sendMessage(prompt);
+    const conversationId = await sendInNewRun(creds, prompt, 'chat');
     // Chat asks before a write. The run has handed its slot back.
     await waitForVisible('chat.approval.bar', 30_000);
     await waitForTextIn('chat.approval.bar', 'fs_write');
+    const [call] = await getToolCalls(creds, conversationId);
 
     const holder = await holdTheSlot(creds);
     try {
@@ -121,6 +122,8 @@ describe('queued after an approval', () => {
 
       // Back in line behind the holder: the indicator says so, under the reply.
       await waitForTextIn('chat.status', 'Queued', 10_000);
+      // Allowed is not started: the call's own card does not claim to run.
+      await waitForFreshText(`chat.toolCall.queued.${call.call_id}`, 'Queued', 5_000);
       // The card is on screen too (it names the file), not hidden behind the line.
       await waitForTextIn('chat.messageList', 'notes.txt', 5_000);
       await shot(name);
@@ -160,6 +163,7 @@ describe('queued after an approval', () => {
       await tap('chat.approval.allowOnce');
       await waitForAbsent('chat.approval.bar');
       await waitForTextIn('chat.status', 'Queued', 10_000);
+      await waitForFreshText(`chat.toolCall.queued.${call.call_id}`, 'Queued', 5_000);
       await holder.done;
       // The run's own stream says nothing between queueing and the result.
       await waitForAbsent('chat.status', 8_000);

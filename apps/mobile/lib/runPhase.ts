@@ -52,6 +52,9 @@ export interface LiveCallWaits {
   /** The server says the run waits on a person this device has no prompt for
    * yet (`restoring`): the run is going, but which call waits is not known. */
   restoring?: boolean;
+  /** The run is in line for the model. It takes its place back before it
+   * starts a call a person has just allowed, so no call is under way. */
+  runQueued?: boolean;
   /** The call under auto mode's permission check, and the call waiting for a
    * person, by call id. */
   checkingCallId?: string | null;
@@ -72,10 +75,11 @@ export function cardKey(messageId: string | undefined, callId: string | undefine
  * have one: `notRun`.
  *
  * Of the current run's other unfinished calls, in call order: behind a wait,
- * all are `queued`; with none, the first is `running` (sub-agent calls start
- * together, so with it every unfinished sub-agent call) and the rest are
- * `queued`. While `restoring`, which call waits is not known, so those cards
- * get no state and say only that no result has come.
+ * or while the run itself is in line for the model, all are `queued`;
+ * otherwise the first is `running` (sub-agent calls start together, so with
+ * it every unfinished sub-agent call) and the rest are `queued`. While
+ * `restoring`, which call waits is not known, so those cards get no state and
+ * say only that no result has come.
  */
 export function liveToolStates(msgs: readonly CardMessage[], waits: LiveCallWaits): Map<string, ToolCardState> {
   const states = new Map<string, ToolCardState>();
@@ -113,7 +117,7 @@ export function liveToolStates(msgs: readonly CardMessage[], waits: LiveCallWait
     }
   }
   if (rest.length === 0) return states;
-  if (waitHeld) {
+  if (waitHeld || waits.runQueued) {
     for (const call of rest) states.set(call.key, 'queued');
     return states;
   }
@@ -156,6 +160,7 @@ export function threadRunView(state: ThreadRunState): { statusText: string | und
     cards: liveToolStates(state.msgs, {
       runLive: state.live,
       restoring: state.restoring,
+      runQueued: Boolean(state.queuePosition),
       checkingCallId: state.checking?.callId ?? null,
       awaitingCallId: state.approval?.callId ?? null,
     }),
