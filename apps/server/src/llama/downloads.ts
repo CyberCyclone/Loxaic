@@ -826,8 +826,8 @@ export async function backfillHeaderFacts(rows: LocalModelRow[]): Promise<number
       }
       continue;
     }
-    // An answer left unknown this time does not replace a table or a head found
-    // before: a re-read for the thinking control alone must not lose them.
+    // An unknown answer does not replace a stored table or head: a re-read for
+    // the thinking control alone must not lose them.
     if (facts.mtp === undefined && meta.mtp) facts.mtp = meta.mtp;
     if (facts.lookupTable === undefined && meta.lookupTable) facts.lookupTable = meta.lookupTable;
     const updated = await updateLocalModelRow(row.id, { meta: { ...meta, ...facts } }).catch(() => null);

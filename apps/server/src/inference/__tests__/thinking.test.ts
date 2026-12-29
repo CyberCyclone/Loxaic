@@ -59,9 +59,9 @@ const QWEN4 = `
 {%- endif -%}
 {{- 'Reasoning effort is set to ' ~ (reasoning_effort | default('high')) ~ '.' -}}`;
 
-/** Mistral's NemoChonk Nano: the effort is copied into `effort`, and only that
- * copy is checked. There is no off and no medium. */
-const NEMOCHONK = `
+/** The effort is copied into `effort`, and only that copy is checked. There is
+ * no off and no medium. */
+const COPIED_EFFORT = `
 {%- set effort = reasoning_effort | default('high', true) -%}
 {%- if effort not in ['low', 'high', 'max'] -%}
     {{- raise_exception('reasoning_effort must be low, high or max') -}}
@@ -108,9 +108,8 @@ describe("thinkingFromTemplate", () => {
   });
 
   it("reads the efforts checked on a variable the effort was copied into", () => {
-    // Only the default ('high') was found before: the list is in a tag that
-    // never says `reasoning_effort`.
-    expect(thinkingFromTemplate(NEMOCHONK)).toEqual({
+    // The list is in a tag that never says `reasoning_effort`.
+    expect(thinkingFromTemplate(COPIED_EFFORT)).toEqual({
       levels: ["Low", "High", "Max"],
       toggle: false,
       dialect: "llama",
@@ -343,7 +342,7 @@ describe("thinkingFromTemplate", () => {
     for (let i = 0; hostile.length < 1024 * 1024 - 64; i++) hostile += `{%set a${String(i)}=reasoning_effort%}`;
     const started = Date.now();
     expect(thinkingFromTemplate(hostile)?.levels).toEqual(["Low", "Medium", "High"]);
-    // Quadratic, this was over five seconds.
+    // A quadratic scan takes longer than this.
     expect(Date.now() - started).toBeLessThan(3000);
   });
 
@@ -352,7 +351,7 @@ describe("thinkingFromTemplate", () => {
       const hostile = `{% if reasoning_effort ${part.repeat(Math.floor((1024 * 1024 - 64) / part.length))}%}`;
       const started = Date.now();
       thinkingFromTemplate(hostile);
-      // Quadratic, this is minutes.
+      // A quadratic scan takes longer than this.
       expect(Date.now() - started).toBeLessThan(3000);
     }
   });

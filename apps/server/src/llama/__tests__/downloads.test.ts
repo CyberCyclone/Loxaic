@@ -564,7 +564,7 @@ describe("downloads", () => {
   });
 
   it("retries a control stored as none once its file can be opened, but not a file that is no GGUF", async () => {
-    // An older parse found no levels here; this one does.
+    // Stored as none under an older parse version; the template has levels.
     const id = `${qwen4Repo}:Q4_K_M`;
     const current = async () => {
       invalidateLocalModelCache();
@@ -579,7 +579,7 @@ describe("downloads", () => {
       await db.update(localModels).set({ meta: none }).where(eq(localModels.id, id));
       await backfillHeaderFacts([await current()]);
       expect(staleThinking((await current()).meta as LocalModelMeta)).toBe(true);
-      // Read, and not a model: there is nothing to come back for.
+      // Readable, but not a GGUF: a retry has nothing to find.
       writeFileSync(file, "not a model");
       await backfillHeaderFacts([await current()]);
       expect((await current()).meta).toMatchObject({ thinking: null, thinkingVersion: THINKING_PARSE_VERSION });
@@ -587,7 +587,7 @@ describe("downloads", () => {
       rmSync(file, { force: true });
       renameSync(`${file}.away`, file);
     }
-    // The disk is back on the boot after the unopened one.
+    // With the file back in place, the backfill reads it.
     await db.update(localModels).set({ meta: none }).where(eq(localModels.id, id));
     await backfillHeaderFacts([await current()]);
     expect((await current()).meta).toMatchObject({ thinking: { levels: ["None", "Low", "High", "Xhigh"] }, thinkingVersion: THINKING_PARSE_VERSION });
@@ -1128,9 +1128,9 @@ describe("MTP heads", () => {
     expect((await current()).meta).toMatchObject({ mtp: { layers: 1 } });
   });
 
-  it("keeps a table and a head found before when a re-read cannot open the part that holds them", async () => {
-    // A row an older parse of the template stamped: the boot after an update
-    // re-reads it, whatever else it already knows.
+  it("keeps a stored table and head when a re-read cannot open the part that holds them", async () => {
+    // A row stamped with an older parse version is re-read, whatever other
+    // facts it holds.
     const split = `${splitRepo}:Q4_K_M`;
     const part = modelFilePath(splitRepo, REV, "Q4_K_M/Split-Q4_K_M-00002-of-00002.gguf");
     const table = { tensor: "per_layer_token_embd.weight", bytes: 4096 };
@@ -1148,14 +1148,14 @@ describe("MTP heads", () => {
       await db.update(localModels).set({ meta: { ...stored, lookupTable: table } }).where(eq(localModels.id, split));
       await backfillHeaderFacts([await current()]);
       expect((await current()).meta).toMatchObject({ lookupTable: table, mtp: { layers: 1 }, thinkingVersion: THINKING_PARSE_VERSION });
-      // With nothing found before, "no table" is not stored either.
+      // With nothing stored, an unknown answer is not stored as "no table".
       await db.update(localModels).set({ meta: unknown }).where(eq(localModels.id, split));
       await backfillHeaderFacts([await current()]);
       expect((await current()).meta).not.toHaveProperty("lookupTable");
     } finally {
       renameSync(`${part}.away`, part);
     }
-    // Back on disk: the next boot reads it, and it holds none.
+    // With the part back in place it is read, and it holds no table.
     await backfillHeaderFacts([await current()]);
     expect((await current()).meta).toHaveProperty("lookupTable", null);
   });

@@ -5,13 +5,13 @@ const KNOWN_EFFORTS = ["off", "none", "minimal", "low", "medium", "high", "xhigh
  * The bodies of a template's Jinja tags (`{% … %}`, `{{ … }}`), in order.
  *
  * A hand-rolled scan rather than a regex: a lazy `[\s\S]*?` has to run to the
- * end of the input before it can fail at an opener that never closes, so a
- * template of unterminated `{%` was quadratic — 2.3 s for 128 KB, minutes at
- * the cap, all of it on the event loop. Here each closer is searched for once
- * per opener kind: once a kind's closer is known to be absent from a point on,
- * no later opener of that kind is tried. The next opener of each kind is kept
- * until the scan passes it, too: looking again after every tag for a `{{` that
- * is far off, or absent, was quadratic the same way.
+ * end of the input before it can fail at an opener that never closes, which is
+ * quadratic on a template of unterminated `{%` and blocks the event loop. Here
+ * each closer is searched for once per opener kind: once a kind's closer is
+ * known to be absent from a point on, no later opener of that kind is tried.
+ * The next opener of each kind is kept until the scan passes it, because
+ * looking again after every tag for a `{{` that is far off, or absent, is
+ * quadratic too.
  */
 function* tagBodies(template: string): Generator<string> {
   let pos = 0;
@@ -41,15 +41,14 @@ function* tagBodies(template: string): Generator<string> {
 
 const LITERAL_RE = /'([^'\\]*)'|"([^"\\]*)"/g;
 
-
 /** A variable read in a tag, literals already blanked: not `message.effort`. */
 const NAME_RE = /(?<![\w.])[A-Za-z_]\w*/g;
 
 /** A filter with its arguments: `| default('high', true)`. */
 const FILTER_RE = /\|\s*[A-Za-z_]\w*\s*(?:\([^()]*\))?/g;
 
-/** How far from a `not in` its two sides are looked for. Real ones are a few
- * dozen characters; without a limit, a tag of nothing but `not in [` is quadratic. */
+/** How far from a `not in` its two sides are looked for. Without a limit, a tag
+ * of nothing but `not in [` is quadratic. */
 const OPERAND_CHARS = 200;
 
 const isEffortWord = (word: string): boolean => (KNOWN_EFFORTS as readonly string[]).includes(word);
@@ -151,7 +150,7 @@ interface Variable {
  * Levels are only narrowed by what the template plainly does: it tests the
  * effort, or a variable the effort was copied into, against words this can
  * read, and raises or resets the effort when none matches. Anything less
- * certain is left to the older reading of the tags that name
+ * certain falls back to the effort words in the tags that name
  * `reasoning_effort`, because a wrong guess hides a level that works, or offers
  * one that fails every request.
  */
@@ -186,7 +185,7 @@ class EffortReader {
 
     const named = body.includes("reasoning_effort");
     // Looked up name by name, not once per known variable: a template of
-    // nothing but copies would make that quadratic.
+    // nothing but copies makes that quadratic.
     if (!named && !(tag.code.match(NAME_RE) ?? []).some((name) => this.isEffort(name))) return;
     const checks = this.notIns(tag);
     if (named && (raises || checks.some((c) => c.side !== "other" && !(c.words?.length && c.words.every(isOffWord))))) this.validates = true;
@@ -374,7 +373,7 @@ class EffortReader {
       return false;
     }
     if (!raises || !test.compares) return false;
-    // Refused now and then, it is still a level the model takes.
+    // Refused only under some condition, it is still an accepted word.
     if (test.only && !conditional) for (const word of test.words) this.refused.add(word);
     return true;
   }
@@ -431,9 +430,9 @@ class EffortReader {
 
 /**
  * The effort words a chat template takes, for one that reads
- * `reasoning_effort`. A template that only reads it (gpt-oss renders
- * "Reasoning: {{ reasoning_effort }}") takes low, medium and high; one that
- * checks it takes the words it checks for, wherever the effort was copied.
+ * `reasoning_effort`. A template that only prints it takes low, medium and
+ * high; one that checks it takes the words it checks for, wherever the effort
+ * was copied.
  */
 export function effortWords(template: string): string[] {
   const reader = new EffortReader();

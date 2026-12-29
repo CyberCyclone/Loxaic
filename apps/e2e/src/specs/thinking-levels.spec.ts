@@ -329,14 +329,14 @@ describe('the thinking level in the + menu', () => {
     });
   });
 
-  describe('a NemoChonk-shaped host model', () => {
-    // Its template copies the effort into a variable of its own and validates
-    // that: 'low', 'high' and 'max'. The picker used to offer 'high' alone.
+  describe('a host model whose template checks a copy of the effort', () => {
+    // The template copies the effort into a variable of its own and validates
+    // that: 'low', 'high' and 'max'.
     let id = '';
 
     before(async () => {
       await removeMockModels();
-      id = await downloadMockModel(mockHf().repos.nemochonk, 'Q4_K_M');
+      id = await downloadMockModel(mockHf().repos.copiedEffort, 'Q4_K_M');
       await patchModel(id, { enabled: true });
     });
 
@@ -354,7 +354,7 @@ describe('the thinking level in the + menu', () => {
       await waitForVisible('composer.thinking.level.Max');
       expect(await isVisible('composer.thinking.level.Medium')).toBe(false);
       expect(await isVisible('composer.thinking.level.None')).toBe(false);
-      await shot('thinking-submenu-nemochonk');
+      await shot('thinking-submenu-copied-effort');
       await closePlusMenu();
 
       await chooseThinkingLevel('Max', ['High']);

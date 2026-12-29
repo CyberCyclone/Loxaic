@@ -23,8 +23,8 @@ export const MAX_CHAT_TEMPLATE_CHARS = 1024 * 1024;
  *
  * - `reasoning_effort` referenced → graded levels: the effort words the
  *   template accepts (`effortWords`), each at its own `THINKING_LEVELS` step and
- *   sent verbatim. Qwen4's `xhigh` is not its "high" step, and folding or
- *   dropping one sends what the template refuses.
+ *   sent verbatim. `xhigh` is not `high`: folding or dropping a word sends what
+ *   the template refuses.
  * - `enable_thinking` referenced → the model can be told not to think, which
  *   is what `None` sends (llama.cpp turns `reasoning_effort: "none"` into
  *   `enable_thinking = false`). Alone, without efforts, it is an on/off toggle.
