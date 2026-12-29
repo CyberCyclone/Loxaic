@@ -148,6 +148,75 @@ describe("thinkingFromTemplate", () => {
     }
   });
 
+  it("does not take a value worked out from the effort for the effort", () => {
+    // A flag beside another `not in`, and a string beside another word.
+    for (const value of [
+      "reasoning_effort | default('high') != 'none'",
+      "(reasoning_effort or 'high') != 'none'",
+      "not reasoning_effort",
+      "reasoning_effort | upper ~ ' effort'",
+      "'Effort: ' ~ ('low' if quiet else reasoning_effort)",
+    ]) {
+      const template = `{% set x = ${value} %}{% if x and role not in ['tool'] and size == 'max' %}{% endif %}{{ reasoning_effort }}`;
+      const levels = thinkingFromTemplate(template)?.levels.filter((l) => l !== "None");
+      expect({ value, levels }).toEqual({ value, levels: ["Low", "Medium", "High"] });
+    }
+  });
+
+  it("reads a `not in` as a check of the effort only when the effort is what it tests", () => {
+    for (const effort of ["reasoning_effort", "effort"]) {
+      const copy = "{% set effort = reasoning_effort %}";
+      const other = `${copy}{% if ${effort} and message.role not in ['tool'] %}{{ ${effort} }}{% endif %}`;
+      expect(thinkingFromTemplate(other)?.levels).toEqual(["Low", "Medium", "High"]);
+      const own = `${copy}{% if tools and (${effort} | default('low')) not in ['low', 'max'] %}{% endif %}`;
+      expect(thinkingFromTemplate(own)?.levels).toEqual(["Low", "Max"]);
+    }
+  });
+
+  it("forgets a copy once its name is used for something else", () => {
+    const copy = "{% set e = reasoning_effort %}{{ e }}";
+    for (const reuse of [
+      "{% set e = message.level %}{% if e == 'max' %}{% endif %}",
+      "{% set e = 'greeting' %}{% if e == 'max' %}{% endif %}",
+      "{% if tools %}{% set e = 'low' %}{% endif %}{% set e = message.level %}{% if e == 'max' %}{% endif %}",
+      "{% for e in entries %}{% if e not in seen or e == 'max' %}{% endif %}{% endfor %}",
+      "{% for key, e in entries %}{% if e == 'max' %}{% endif %}{% endfor %}",
+    ]) {
+      expect({ reuse, levels: thinkingFromTemplate(copy + reuse)?.levels }).toEqual({ reuse, levels: ["Low", "Medium", "High"] });
+    }
+  });
+
+  it("keeps a copy that is still the effort afterwards", () => {
+    const check = "{% if e not in ['low', 'max'] %}{{ raise_exception('no') }}{% endif %}";
+    for (const kept of [
+      "{% set e = reasoning_effort %}{% if quiet %}{% set e = 'low' %}{% endif %}",
+      "{% set e = reasoning_effort %}{% set e = e | lower %}",
+      // Only one of the two branches runs.
+      "{% if reasoning_effort %}{% set e = reasoning_effort %}{% else %}{% set e = fallback %}{% endif %}",
+      // A loop's variable is gone when the loop ends.
+      "{% set e = reasoning_effort %}{% for e in entries %}{{ e }}{% endfor %}",
+    ]) {
+      expect({ kept, levels: thinkingFromTemplate(kept + check)?.levels }).toEqual({ kept, levels: ["Low", "Max"] });
+    }
+  });
+
+  it("does not offer a word the template tests for only to refuse", () => {
+    for (const effort of ["reasoning_effort", "effort"]) {
+      for (const refusal of [
+        `{% if ${effort} == 'max' %}{{ raise_exception('max is not supported') }}{% endif %}`,
+        `{% if ${effort} in ['minimal', 'max'] %}{{ raise_exception('not supported') }}{% endif %}`,
+        `{% if (${effort} | default('medium')) == 'max' %}{{ raise_exception('no') }}{% endif %}`,
+        `{{ raise_exception('no') if ${effort} == 'max' }}`,
+      ]) {
+        const template = `{% set effort = reasoning_effort %}${refusal}{{ ${effort} }}`;
+        expect({ refusal, levels: thinkingFromTemplate(template)?.levels }).toEqual({ refusal, levels: ["Low", "Medium", "High"] });
+      }
+    }
+    // Accepted by the words before the `else`, which is where it raises.
+    const accepts = "{% set e = reasoning_effort %}{% if e == 'low' %}a{% elif e == 'max' %}b{% else %}{{ raise_exception('bad ' ~ e) }}{% endif %}";
+    expect(thinkingFromTemplate(accepts)?.levels).toEqual(["Low", "Max"]);
+  });
+
   it("offers minimal and max at their own levels, not folded into low and high", () => {
     const spread = `{%- if reasoning_effort not in ('minimal', 'low', 'medium', 'high', 'max') %}{{ raise_exception('no') }}{%- endif %}`;
     expect(thinkingFromTemplate(spread)?.levels).toEqual(["Minimal", "Low", "Medium", "High", "Max"]);

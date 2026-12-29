@@ -1098,6 +1098,38 @@ describe("MTP heads", () => {
     expect((await current()).meta).toMatchObject({ mtp: { layers: 1 } });
   });
 
+  it("keeps a table and a head found before when a re-read cannot open the part that holds them", async () => {
+    // A row an older parse of the template stamped: the boot after an update
+    // re-reads it, whatever else it already knows.
+    const split = `${splitRepo}:Q4_K_M`;
+    const part = modelFilePath(splitRepo, REV, "Q4_K_M/Split-Q4_K_M-00002-of-00002.gguf");
+    const table = { tensor: "per_layer_token_embd.weight", bytes: 4096 };
+    const current = async () => {
+      invalidateLocalModelCache();
+      const row = await getLocalModelRow(split);
+      if (!row) throw new Error("row missing");
+      return row;
+    };
+    const original = (await current()).meta as Record<string, unknown>;
+    const stored = { ...original, mtp: { layers: 1 }, thinkingVersion: THINKING_PARSE_VERSION - 1 };
+    const { lookupTable: _drop, ...unknown } = stored as Record<string, unknown>;
+    renameSync(part, `${part}.away`);
+    try {
+      await db.update(localModels).set({ meta: { ...stored, lookupTable: table } }).where(eq(localModels.id, split));
+      await backfillHeaderFacts([await current()]);
+      expect((await current()).meta).toMatchObject({ lookupTable: table, mtp: { layers: 1 }, thinkingVersion: THINKING_PARSE_VERSION });
+      // With nothing found before, "no table" is not stored either.
+      await db.update(localModels).set({ meta: unknown }).where(eq(localModels.id, split));
+      await backfillHeaderFacts([await current()]);
+      expect((await current()).meta).not.toHaveProperty("lookupTable");
+    } finally {
+      renameSync(`${part}.away`, part);
+    }
+    // Back on disk: the next boot reads it, and it holds none.
+    await backfillHeaderFacts([await current()]);
+    expect((await current()).meta).toHaveProperty("lookupTable", null);
+  });
+
   it("drops a downloaded head once the backfill finds the model's own, keeping MTP on", async () => {
     // A split model read before its later parts were looked through could
     // have been given a separate head.

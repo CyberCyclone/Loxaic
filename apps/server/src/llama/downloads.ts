@@ -776,13 +776,20 @@ function isSystemError(err: unknown): boolean {
 
 /** The model's per-layer lookup table, from whichever part holds it — a split
  * model's tensors are spread over its parts. A part that cannot be read is
- * passed over: this fact only offers a setting and names a buffer. */
-async function findLookupTable(row: LocalModelRow): Promise<{ tensor: string; bytes: number } | null> {
+ * passed over: this fact only offers a setting and names a buffer. One the
+ * system could not open or read leaves the answer unknown (`undefined`), as
+ * for `modelHead`, unless another part holds the table. */
+async function findLookupTable(row: LocalModelRow): Promise<{ tensor: string; bytes: number } | null | undefined> {
+  let unread = false;
   for (const file of rowFiles(row)) {
-    const span = await findTensor(modelFilePath(row.repo, row.revision, file.path), LOOKUP_TABLE_TENSOR).catch(() => null);
-    if (span) return { tensor: span.name, bytes: span.bytes };
+    try {
+      const span = await findTensor(modelFilePath(row.repo, row.revision, file.path), LOOKUP_TABLE_TENSOR);
+      if (span) return { tensor: span.name, bytes: span.bytes };
+    } catch (err) {
+      if (isSystemError(err)) unread = true;
+    }
   }
-  return null;
+  return unread ? undefined : null;
 }
 
 /**
@@ -817,6 +824,10 @@ export async function backfillHeaderFacts(rows: LocalModelRow[]): Promise<number
       }
       continue;
     }
+    // An answer left unknown this time does not replace a table or a head found
+    // before: a re-read for the thinking control alone must not lose them.
+    if (facts.mtp === undefined && meta.mtp) facts.mtp = meta.mtp;
+    if (facts.lookupTable === undefined && meta.lookupTable) facts.lookupTable = meta.lookupTable;
     const updated = await updateLocalModelRow(row.id, { meta: { ...meta, ...facts } }).catch(() => null);
     filled++;
     // A head found in the model's own files wins over a downloaded one

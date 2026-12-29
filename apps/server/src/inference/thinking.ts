@@ -63,23 +63,103 @@ const LITERAL_RE = /'([^'\\]*)'|"([^"\\]*)"/g;
 /** A variable read in a tag, literals already blanked: not `message.effort`. */
 const NAME_RE = /(?<![\w.])[A-Za-z_]\w*/g;
 
+/** A filter with its arguments: `| default('high', true)`. */
+const FILTER_RE = /\|\s*[A-Za-z_]\w*\s*(?:\([^()]*\))?/g;
+
+/** The words a tag quotes, and where each sits in it. */
+function quotedWords(body: string): { word: string; at: number }[] {
+  // One of the two groups matched: the single- or the double-quoted one.
+  return [...body.matchAll(LITERAL_RE)].map((m) => ({ word: (m.at(1) ?? m.at(2) ?? "").trim().toLowerCase(), at: m.index }));
+}
+
+const isEffortWord = (word: string): boolean => (KNOWN_EFFORTS as readonly string[]).includes(word);
+
 /**
- * The variable a tag copies the effort into (`set effort = reasoning_effort |
- * default('high')`), or null. `code` is the tag with its literals blanked, and
- * `names` the variables already known to hold the effort.
- *
- * Only a value that *is* the effort counts: the name itself, a filter or a
- * fallback on it, or either arm of a conditional. A string or an object built
- * from it (`{'reasoning_effort': effort}`) is something else, and the words
- * compared against that are not efforts.
+ * The variables that hold the effort at one point of a template: `reasoning_effort`
+ * itself, and what it was copied into (`set effort = reasoning_effort |
+ * default('high')`). `follow` is told each tag in order.
  */
-function effortCopy(code: string, names: ReadonlySet<string>): string | null {
-  const set = /^[-+]?\s*set\s+([A-Za-z_]\w*)\s*=([\s\S]*)$/.exec(code);
-  if (!set) return null;
-  const value = set[2].replace(/[-+]$/, "");
-  const first = /^[\s(]*([A-Za-z_]\w*)\s*(?:$|[|)]|or\b|if\b)/.exec(value)?.[1];
-  const last = /\belse[\s(]+([A-Za-z_]\w*)\s*(?:$|[|)])/.exec(value)?.[1];
-  return (first !== undefined && names.has(first)) || (last !== undefined && names.has(last)) ? set[1] : null;
+class EffortNames {
+  /** Each copy, with the `if` branch it was made in. */
+  private copies = new Map<string, number>();
+  /** The `if` branches open now, innermost last. Numbered as they open, so a
+   * copy numbered at or after an open branch was made inside it. */
+  private branches = [0];
+  private lastBranch = 0;
+  /** Copies hidden by the loop variable of each open `for`. */
+  private hidden: [string, number][][] = [];
+
+  has(name: string): boolean {
+    return name === "reasoning_effort" || this.copies.has(name);
+  }
+
+  /** `flat` is the tag with literals, filters and brackets blanked. */
+  follow(flat: string, body: string): void {
+    const keyword = /^[-+]?\s*([a-z]+)\b/.exec(flat)?.[1];
+    if (keyword === "if") this.branches.push(++this.lastBranch);
+    else if (keyword === "elif" || keyword === "else") this.branches[this.branches.length - 1] = ++this.lastBranch;
+    else if (keyword === "endif") this.branches.pop();
+    else if (keyword === "for") this.hide(flat);
+    else if (keyword === "endfor") for (const [name, branch] of this.hidden.pop() ?? []) this.copies.set(name, branch);
+    else if (keyword === "set") this.assign(flat, body);
+  }
+
+  private hide(flat: string): void {
+    const end = flat.search(/\bin\b/);
+    const bound = (end === -1 ? "" : flat.slice(0, end)).match(NAME_RE) ?? [];
+    const gone: [string, number][] = [];
+    for (const name of bound) {
+      const branch = this.copies.get(name);
+      if (branch !== undefined) gone.push([name, branch]);
+      this.copies.delete(name);
+    }
+    this.hidden.push(gone);
+  }
+
+  /**
+   * Only a value that *is* the effort makes a copy: every arm of it a plain
+   * name or literal, and one of them the effort. A flag, a string or an object
+   * worked out from it (`reasoning_effort != 'none'`) is something else, and
+   * the words beside that are not efforts.
+   */
+  private assign(flat: string, body: string): void {
+    const set = /^[-+]?\s*set\s+([A-Za-z_]\w*)\s*=([\s\S]*)$/.exec(flat);
+    if (!set) return;
+    const [, name, value] = set;
+    // `a if test else b`: the pieces that follow an `if` are tests, not values.
+    const pieces = value.replace(/[-+]$/, "").split(/\b(if|else)\b/);
+    const values = pieces
+      .filter((_, i) => i % 2 === 0 && pieces[i - 1] !== "if")
+      .flatMap((arm) => arm.split(/\bor\b/))
+      .map((v) => v.trim());
+    const plain = values.every((v) => /^(?:'\s*'|[A-Za-z_][\w.]*)$/.test(v));
+    const branch = this.branches.at(-1) ?? 0;
+    if (plain && values.some((v) => this.has(v))) {
+      this.copies.set(name, branch);
+      return;
+    }
+    // Still the effort when it is set to one of its words, or worked out from
+    // itself; and when it is set in a branch the copy was not made in, which
+    // may not be the one taken (`{% else %}{% set effort = fallback %}`).
+    const made = this.copies.get(name);
+    if (made === undefined || made < branch) return;
+    const word =
+      values.every((v) => v.startsWith("'") || v.toLowerCase() === "none") &&
+      quotedWords(body).every((q) => q.word === "" || isEffortWord(q.word));
+    if (!word && !(value.match(NAME_RE) ?? []).some((n) => this.has(n))) this.copies.delete(name);
+  }
+
+  /** Whether a test is true for the words it names and no others: `effort ==
+   * 'max'`, `effort in ['max']`, or several of those joined by `or`. */
+  namesWords(test: string): boolean {
+    return test
+      .replace(/[-+]$/, "")
+      .split(/\bor\b/)
+      .every((part) => {
+        const name = /^\s*([A-Za-z_]\w*)\s*(?:==|\bin\b)[\s'[\],]*$/.exec(part)?.[1];
+        return name !== undefined && this.has(name);
+      });
+  }
 }
 
 /**
@@ -93,7 +173,8 @@ function effortCopy(code: string, names: ReadonlySet<string>): string | null {
  *   exactly those words and nothing else — Qwen4's `xhigh` is not its "high"
  *   step, and folding or dropping one sends what the template refuses. One
  *   that only reads it (gpt-oss renders "Reasoning: {{ reasoning_effort }}")
- *   takes low/medium/high as well.
+ *   takes low/medium/high as well. A word tested only to be refused
+ *   (`effort == 'max'` and then `raise_exception`) is not offered.
  * - `enable_thinking` referenced → the model can be told not to think, which
  *   is what `None` sends (llama.cpp turns `reasoning_effort: "none"` into
  *   `enable_thinking = false`). Alone, without efforts, it is an on/off toggle.
@@ -113,24 +194,41 @@ export function thinkingFromTemplate(template: string | null | undefined): Model
   }
 
   const words = new Set<string>();
-  const names = new Set(["reasoning_effort"]);
+  const refused = new Set<string>();
+  const names = new EffortNames();
   let validates = false;
+  // The words the tag before this one tested for, when that is all it did.
+  let tested: string[] = [];
   for (const body of tagBodies(template)) {
+    // Blanked to the same length, so a place in one is the same place in all.
+    const code = body.replace(LITERAL_RE, (m) => `'${" ".repeat(m.length - 2)}'`);
+    const flat = code.replace(FILTER_RE, (m) => " ".repeat(m.length)).replace(/[()]/g, " ");
+    names.follow(flat, body);
+    const quoted = quotedWords(body);
+    const raises = code.includes("raise_exception");
+
+    const test = /\b(?:el)?if\b/.exec(flat);
+    const from = test ? test.index + test[0].length : flat.length;
+    const only = test && names.namesWords(flat.slice(from)) ? quoted.filter((q) => q.at >= from && flat[q.at] === "'").map((q) => q.word) : [];
+    const refuses = raises ? [...tested, ...only] : [];
+    tested = /^[-+]?\s*(?:el)?if\b/.test(flat) ? only : [];
+    if (refuses.length > 0) {
+      for (const word of refuses) refused.add(word);
+      continue;
+    }
+
     // Looked up name by name, not once per known variable: a template of
     // nothing but copies would make that quadratic.
-    const code = body.replace(LITERAL_RE, "''");
     const reads = (code.match(NAME_RE) ?? []).some((name) => names.has(name));
     if (!reads && !body.includes("reasoning_effort")) continue;
-    const copy = effortCopy(code, names);
-    if (copy !== null) names.add(copy);
-    if (/\bnot\s+in\b/.test(body) || body.includes("raise_exception")) validates = true;
-    for (const lit of body.matchAll(LITERAL_RE)) {
-      // One of the two groups matched: the single- or the double-quoted one.
-      const word = (lit.slice(1).find((g) => typeof g === "string") ?? "").trim().toLowerCase();
-      if ((KNOWN_EFFORTS as readonly string[]).includes(word)) words.add(word);
-    }
+    // Only the effort's own `not in`: `effort and role not in ['tool']` says
+    // nothing about which efforts are accepted.
+    const checked = [...flat.matchAll(/(?<![\w.])([\w.]+)\s+not\s+in\b/g)].some(([, name]) => names.has(name) || name.includes("reasoning_effort"));
+    if (checked || raises) validates = true;
+    for (const { word } of quoted) if (isEffortWord(word)) words.add(word);
   }
   if (!validates) for (const w of ["low", "medium", "high"]) words.add(w);
+  for (const word of refused) words.delete(word);
   const thinking = fromEffortWords("llama", [...words], takesToggle);
   return thinking.levels.length > 0 ? thinking : null;
 }
