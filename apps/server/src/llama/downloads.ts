@@ -527,7 +527,7 @@ export const DRAFTER_ARCH: Readonly<Record<string, string>> = { gemma4: "gemma4-
  * stamped with an older version are stale: the boot backfill re-reads them
  * rather than leaving a control the current parse would have written
  * differently. */
-export const THINKING_PARSE_VERSION = 2;
+export const THINKING_PARSE_VERSION = 3;
 
 /** A stored thinking control older than the current parse: the boot backfill
  * re-reads the file and rewrites it. A row with no version at all predates

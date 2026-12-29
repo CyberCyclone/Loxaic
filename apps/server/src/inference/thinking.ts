@@ -28,15 +28,21 @@ export const MAX_CHAT_TEMPLATE_CHARS = 1024 * 1024;
  * template of unterminated `{%` was quadratic — 2.3 s for 128 KB, minutes at
  * the cap, all of it on the event loop. Here each closer is searched for once
  * per opener kind: once a kind's closer is known to be absent from a point on,
- * no later opener of that kind is tried.
+ * no later opener of that kind is tried. The next opener of each kind is kept
+ * until the scan passes it, too: looking again after every tag for a `{{` that
+ * is far off, or absent, was quadratic the same way.
  */
 function* tagBodies(template: string): Generator<string> {
   let pos = 0;
   let stmtClosed = true;
   let exprClosed = true;
+  let nextStmt = template.indexOf("{%");
+  let nextExpr = template.indexOf("{{");
   for (;;) {
-    const stmt = stmtClosed ? template.indexOf("{%", pos) : -1;
-    const expr = exprClosed ? template.indexOf("{{", pos) : -1;
+    if (nextStmt !== -1 && nextStmt < pos) nextStmt = template.indexOf("{%", pos);
+    if (nextExpr !== -1 && nextExpr < pos) nextExpr = template.indexOf("{{", pos);
+    const stmt = stmtClosed ? nextStmt : -1;
+    const expr = exprClosed ? nextExpr : -1;
     if (stmt === -1 && expr === -1) return;
     const isStmt = expr === -1 || (stmt !== -1 && stmt < expr);
     const open = isStmt ? stmt : expr;
@@ -54,11 +60,34 @@ function* tagBodies(template: string): Generator<string> {
 
 const LITERAL_RE = /'([^'\\]*)'|"([^"\\]*)"/g;
 
+/** A variable read in a tag, literals already blanked: not `message.effort`. */
+const NAME_RE = /(?<![\w.])[A-Za-z_]\w*/g;
+
+/**
+ * The variable a tag copies the effort into (`set effort = reasoning_effort |
+ * default('high')`), or null. `code` is the tag with its literals blanked, and
+ * `names` the variables already known to hold the effort.
+ *
+ * Only a value that *is* the effort counts: the name itself, a filter or a
+ * fallback on it, or either arm of a conditional. A string or an object built
+ * from it (`{'reasoning_effort': effort}`) is something else, and the words
+ * compared against that are not efforts.
+ */
+function effortCopy(code: string, names: ReadonlySet<string>): string | null {
+  const set = /^[-+]?\s*set\s+([A-Za-z_]\w*)\s*=([\s\S]*)$/.exec(code);
+  if (!set) return null;
+  const value = set[2].replace(/[-+]$/, "");
+  const first = /^[\s(]*([A-Za-z_]\w*)\s*(?:$|[|)]|or\b|if\b)/.exec(value)?.[1];
+  const last = /\belse[\s(]+([A-Za-z_]\w*)\s*(?:$|[|)])/.exec(value)?.[1];
+  return (first !== undefined && names.has(first)) || (last !== undefined && names.has(last)) ? set[1] : null;
+}
+
 /**
  * A model's control from its chat template, or null for a template with none.
  *
  * - `reasoning_effort` referenced → graded levels. The words offered are the
- *   effort literals in the tags that mention it, each at its own
+ *   effort literals in the tags that mention it, or a variable it was copied
+ *   into (Mistral's NemoChonk checks `effort`), each at its own
  *   `THINKING_LEVELS` step and sent verbatim: a template that **validates**
  *   the value (a `not in` test, or `raise_exception` beside it) accepts
  *   exactly those words and nothing else — Qwen4's `xhigh` is not its "high"
@@ -84,9 +113,16 @@ export function thinkingFromTemplate(template: string | null | undefined): Model
   }
 
   const words = new Set<string>();
+  const names = new Set(["reasoning_effort"]);
   let validates = false;
   for (const body of tagBodies(template)) {
-    if (!body.includes("reasoning_effort")) continue;
+    // Looked up name by name, not once per known variable: a template of
+    // nothing but copies would make that quadratic.
+    const code = body.replace(LITERAL_RE, "''");
+    const reads = (code.match(NAME_RE) ?? []).some((name) => names.has(name));
+    if (!reads && !body.includes("reasoning_effort")) continue;
+    const copy = effortCopy(code, names);
+    if (copy !== null) names.add(copy);
     if (/\bnot\s+in\b/.test(body) || body.includes("raise_exception")) validates = true;
     for (const lit of body.matchAll(LITERAL_RE)) {
       // One of the two groups matched: the single- or the double-quoted one.

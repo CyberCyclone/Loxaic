@@ -59,6 +59,16 @@ const QWEN4 = `
 {%- endif -%}
 {{- 'Reasoning effort is set to ' ~ (reasoning_effort | default('high')) ~ '.' -}}`;
 
+/** Mistral's NemoChonk Nano: the effort is copied into `effort`, and only that
+ * copy is checked. There is no off and no medium. */
+const NEMOCHONK = `
+{%- set effort = reasoning_effort | default('high', true) -%}
+{%- if effort not in ['low', 'high', 'max'] -%}
+    {{- raise_exception('reasoning_effort must be low, high or max') -}}
+{%- endif -%}
+{%- set settings = {'reasoning_effort': effort} -%}
+{{- '[MODEL_SETTINGS]' + (settings | tojson) + '[/MODEL_SETTINGS]' -}}`;
+
 const PLAIN = `{%- for message in messages %}{{ '<|im_start|>' + message.role + '\\n' + message.content }}{%- endfor %}`;
 
 describe("thinkingFromTemplate", () => {
@@ -95,6 +105,47 @@ describe("thinkingFromTemplate", () => {
       // the label, not a second word for the same thing.
       labels: { Low: "low", High: "high", Xhigh: "xhigh" },
     });
+  });
+
+  it("reads the efforts checked on a variable the effort was copied into", () => {
+    // Only the default ('high') was found before: the list is in a tag that
+    // never says `reasoning_effort`.
+    expect(thinkingFromTemplate(NEMOCHONK)).toEqual({
+      levels: ["Low", "High", "Max"],
+      toggle: false,
+      dialect: "llama",
+      wire: { Low: "low", High: "high", Max: "max" },
+      labels: { Low: "low", High: "high", Max: "max" },
+    });
+  });
+
+  it("follows each way a template copies the effort, and a copy of a copy", () => {
+    const check = "{%- if e not in ('low', 'max') %}{{ raise_exception('no') }}{%- endif %}";
+    for (const copy of [
+      "{% set e = reasoning_effort %}",
+      "{%- set e = reasoning_effort -%}",
+      "{% set e = (reasoning_effort or 'low') %}",
+      "{% set e = reasoning_effort|lower %}",
+      "{% set e = reasoning_effort if reasoning_effort is defined else 'low' %}",
+      "{% set e = 'low' if reasoning_effort is undefined else reasoning_effort %}",
+      "{% set first = reasoning_effort %}{% set e = first | default('low') %}",
+    ]) {
+      expect({ copy, levels: thinkingFromTemplate(copy + check)?.levels }).toEqual({ copy, levels: ["Low", "Max"] });
+    }
+  });
+
+  it("does not take words from a variable that is not the effort itself", () => {
+    // Read but not checked, so low/medium/high; 'max' and 'minimal' belong to
+    // something built from the effort, or to another thing of the same name.
+    for (const other of [
+      "{% set s = {'reasoning_effort': reasoning_effort} %}{% if s.style == 'max' %}{% endif %}",
+      "{% set s = 'Effort: ' ~ reasoning_effort %}{% if s == 'max' %}{% endif %}",
+      "{% set s = reasoning_effort == 'low' %}{% if s and size == 'max' %}{% endif %}",
+      "{% set effort = reasoning_effort %}{% if message.effort == 'max' %}{% endif %}",
+      "{% set effort = reasoning_effort %}{{ 'effort' if size == 'minimal' }}",
+    ]) {
+      expect({ other, levels: thinkingFromTemplate(other)?.levels }).toEqual({ other, levels: ["Low", "Medium", "High"] });
+    }
   });
 
   it("offers minimal and max at their own levels, not folded into low and high", () => {
@@ -143,6 +194,14 @@ describe("thinkingFromTemplate", () => {
       expect(thinkingFromTemplate(hostile)?.levels).toContain("Low");
       expect(Date.now() - started).toBeLessThan(500);
     }
+  });
+
+  it("stays linear on a template of nothing but copies of the effort", () => {
+    let hostile = "";
+    for (let i = 0; hostile.length < 1024 * 1024 - 64; i++) hostile += `{%set a${String(i)}=reasoning_effort%}`;
+    const started = Date.now();
+    expect(thinkingFromTemplate(hostile)?.levels).toEqual(["Low", "Medium", "High"]);
+    expect(Date.now() - started).toBeLessThan(500);
   });
 
   it("reads nothing from a template past the cap", () => {

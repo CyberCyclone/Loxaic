@@ -329,6 +329,45 @@ describe('the thinking level in the + menu', () => {
     });
   });
 
+  describe('a NemoChonk-shaped host model', () => {
+    // Its template copies the effort into a variable of its own and validates
+    // that: 'low', 'high' and 'max'. The picker used to offer 'high' alone.
+    let id = '';
+
+    before(async () => {
+      await removeMockModels();
+      id = await downloadMockModel(mockHf().repos.nemochonk, 'Q4_K_M');
+      await patchModel(id, { enabled: true });
+    });
+
+    after(async () => {
+      await removeMockModels();
+    });
+
+    it('offers every level the template accepts and no other, and sends the one picked', async () => {
+      await startNewThread('chat');
+      // Opening the picker fetches the list again, so the new model is in it.
+      await pickModel(id);
+      await openPlusMenu();
+      await openThinkingFromPlusMenu(['High']);
+      await waitForVisible('composer.thinking.level.Low');
+      await waitForVisible('composer.thinking.level.Max');
+      expect(await isVisible('composer.thinking.level.Medium')).toBe(false);
+      expect(await isVisible('composer.thinking.level.None')).toBe(false);
+      await shot('thinking-submenu-nemochonk');
+      await closePlusMenu();
+
+      await chooseThinkingLevel('Max', ['High']);
+      expect(await thinkingRowValue()).toBe('max');
+      await sendMessage('hello');
+      await waitForTextIn('chat.messageList', `from ${routerName(id)}`);
+      await browser.waitUntil(
+        () => routerEvents().some((e) => e.event === 'chat' && e.model === routerName(id) && e.reasoning_effort === 'max'),
+        { timeout: 10_000, timeoutMsg: `[e2e] the router never received reasoning_effort=max for ${id}` },
+      );
+    });
+  });
+
   describe('a downloaded host model', () => {
     let id = '';
 
