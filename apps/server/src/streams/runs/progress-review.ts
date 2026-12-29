@@ -242,6 +242,24 @@ const ANSWER_CUT_SHORT = "\n\nI can't use tools any more. I'll write my final an
 export const ANSWER_THINKING: ThinkingBudget = { tokens: 4_000, message: ANSWER_CUT_SHORT };
 export const LAST_ANSWER_THINKING: ThinkingBudget = { tokens: 256, message: ANSWER_CUT_SHORT };
 
+/**
+ * Whether the last answering request keeps the run's thinking level, `first`
+ * being the reply that came to nothing.
+ *
+ * Kept where the first reply shows its backend ended the thinking (the
+ * message above is in it): the small budget will hold too, and the prompt
+ * stays as it was. Otherwise nothing says the budget is kept to: an older
+ * llama.cpp ignores the field, as does a chat template whose thinking it does
+ * not recognise. The level is lowered as well then, unless the model cannot
+ * turn thinking off and its reply ended by itself: a lower effort word can
+ * sit at the head of the prompt and have a whole long conversation read
+ * again, which only a reply that would not stop thinking is worth.
+ */
+export function keepsThinkingLevel(first: { thinking: string; cut: boolean; canTurnOff: boolean }): boolean {
+  if (first.cut) return false;
+  return !first.canTurnOff || first.thinking.includes(ANSWER_CUT_SHORT.trim());
+}
+
 /** The same for a review: a verdict is a few lines of judgement, and a model
  * that thinks at length over one holds up the run it is judging. */
 export const REVIEW_THINKING: ThinkingBudget = { tokens: 1_000, message: "\n\nI've seen enough to decide. My verdict:\n" };

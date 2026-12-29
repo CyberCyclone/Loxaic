@@ -28,8 +28,9 @@ process.env.MOCK_INFERENCE = "true";
  * by one at call time, and what it was sent with. */
 const requests: { messages: string[]; toolChoice?: ToolChoice; thinking: string; budget?: number }[] = [];
 /** Makes the model one that cannot be told to think less, and its backend a
- * hosted one, whose thinking nothing caps. */
-const seam = vi.hoisted(() => ({ noThinkingLevels: false, hosted: false }));
+ * hosted one, whose thinking nothing caps; gives it levels but no off switch;
+ * or has the backend end an answer's thinking at its budget. */
+const seam = vi.hoisted(() => ({ noThinkingLevels: false, hosted: false, noOffSwitch: false, budgetReached: false }));
 
 vi.mock("../../../inference/provider.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../inference/provider.ts")>();
@@ -45,7 +46,12 @@ vi.mock("../../../inference/provider.ts", async (importOriginal) => {
           budget: options.thinkingBudget?.tokens,
         });
       }
-      return actual.streamCompletion(model, msgs, options);
+      const message = seam.budgetReached ? options.thinkingBudget?.message : undefined;
+      if (message === undefined || options.toolChoice !== "none") return actual.streamCompletion(model, msgs, options);
+      return (async function* () {
+        yield { type: "thinking" as const, content: `Weighing it.${message}` };
+        yield* actual.streamCompletion(model, msgs, options);
+      })();
     },
   };
 });
@@ -56,7 +62,7 @@ vi.mock("../../../inference/models.ts", async (importOriginal) => {
     ...actual,
     modelRunInfo: async (ref: string) => {
       const info = await actual.modelRunInfo(ref);
-      return info && { ...info, ...(seam.noThinkingLevels ? { thinking: null } : {}), ...(seam.hosted ? { nativeRuntime: false } : {}) };
+      return info && { ...info, ...(seam.noThinkingLevels ? { thinking: null } : {}), ...(seam.noOffSwitch && info.thinking ? { thinking: { ...info.thinking, levels: info.thinking.levels.filter((l) => l !== "None") } } : {}), ...(seam.hosted ? { nativeRuntime: false } : {}) };
     },
   };
 });
@@ -123,6 +129,8 @@ describe("a run that only thinks", () => {
     requests.length = 0;
     seam.noThinkingLevels = false;
     seam.hosted = false;
+    seam.noOffSwitch = false;
+    seam.budgetReached = false;
     // Reviewed every three steps, in the run's own slot, unless a case says
     // otherwise; and an answering reply may think for 2,000 characters, about
     // half a second of the mock's.
@@ -363,7 +371,7 @@ describe("a run that only thinks", () => {
     const convId = await newConversation();
     const streamId = await run("review-stuck: say nothing", convId);
 
-    expect(answering().map((r) => [r.thinking, r.budget])).toEqual([[THINKING_MEDIUM, ANSWER_THINKING.tokens], [THINKING_MEDIUM, LAST_ANSWER_THINKING.tokens]]);
+    expect(answering().map((r) => [r.thinking, r.budget])).toEqual([[THINKING_MEDIUM, ANSWER_THINKING.tokens], [THINKING_OFF, LAST_ANSWER_THINKING.tokens]]);
     expect(await statusOf(streamId)).toBe("complete");
     const notes = await notesOf(convId);
     expect(notes.map((n) => n.note?.action)).toEqual(["steer", "answer", "answer", "ended"]);
@@ -381,9 +389,10 @@ describe("a run that only thinks", () => {
     const convId = await newConversation();
     const streamId = await run("review-stuck: write the call out as text", convId);
 
-    // The first answer was a call spelled out, so it was asked once more with
-    // little thinking, at the level the prompt was built with; that one was the same, and the run ended saying so.
-    expect(answering().map((r) => [r.thinking, r.budget])).toEqual([[THINKING_MEDIUM, ANSWER_THINKING.tokens], [THINKING_MEDIUM, LAST_ANSWER_THINKING.tokens]]);
+    // The first answer was a call spelled out, and nothing in it showed that
+    // the backend keeps to a budget: asked once more with thinking off as
+    // well. That one was the same, and the run ended saying so.
+    expect(answering().map((r) => [r.thinking, r.budget])).toEqual([[THINKING_MEDIUM, ANSWER_THINKING.tokens], [THINKING_OFF, LAST_ANSWER_THINKING.tokens]]);
     expect(await statusOf(streamId)).toBe("complete");
     const rows = await rowsOf(convId);
     const notes = await notesOf(convId);
@@ -415,13 +424,27 @@ describe("a run that only thinks", () => {
     const convId = await newConversation();
     const streamId = await run("review-stuck: write the call out as text once", convId);
 
-    expect(answering().map((r) => [r.thinking, r.budget])).toEqual([[THINKING_MEDIUM, ANSWER_THINKING.tokens], [THINKING_MEDIUM, LAST_ANSWER_THINKING.tokens]]);
+    expect(answering().map((r) => [r.thinking, r.budget])).toEqual([[THINKING_MEDIUM, ANSWER_THINKING.tokens], [THINKING_OFF, LAST_ANSWER_THINKING.tokens]]);
     expect(await statusOf(streamId)).toBe("complete");
     expect((await notesOf(convId)).map((n) => n.note?.action)).toEqual(["steer", "answer", "answer"]);
     const rows = await rowsOf(convId);
     expect(rows.at(-1)).toMatchObject({ authorType: "assistant", status: "complete" });
     expect(textOf(rows.at(-1)?.content)).toContain("Answering now without tools");
     expect(rows.filter((r) => r.status === "cancelled")).toHaveLength(1);
+  });
+
+  it.each([
+    ["the backend ended the first answer's thinking at its budget", "budgetReached"],
+    ["the model has no off switch and its first answer ended by itself", "noOffSwitch"],
+  ] as const)("asks the last time at the run's own level, leaving the prompt as it was, when %s", async (_when, what) => {
+    seam[what] = true;
+    useScenarios([{ match: "review-stuck", steps: steps(12), finalText: "[Mock] never reached.\n" }]);
+    const convId = await newConversation();
+    const streamId = await run("review-stuck: write the call out as text once", convId);
+
+    expect(answering().map((r) => [r.thinking, r.budget])).toEqual([[THINKING_MEDIUM, ANSWER_THINKING.tokens], [THINKING_MEDIUM, LAST_ANSWER_THINKING.tokens]]);
+    expect(await statusOf(streamId)).toBe("complete");
+    expect(textOf((await rowsOf(convId)).at(-1)?.content)).toContain("Answering now without tools");
   });
 
   it("gives a parent a report from a sub-agent that never answers", async () => {

@@ -142,6 +142,7 @@ import {
   answerThinkingChars,
   answerWritten,
   carriedReply,
+  keepsThinkingLevel,
   type DigestStep,
   type ReviewDecision,
   type ReviewPrefs,
@@ -1042,17 +1043,16 @@ export async function runToolLoop(ctx: {
     //
     // The last request asks for less thinking: by a small budget where the
     // backend keeps to one, which leaves the prompt as it was, and otherwise
-    // by the least level the model allows. A level costs more: with llama.cpp
-    // it is rendered into the prompt (`thinkingFields`), and a template that
-    // puts it in the system prompt re-reads the whole conversation when it
-    // changes. A backend that ran past the first budget does not keep to one
-    // (`budgetIgnored`), so it gets the level as well.
+    // by the least level the model allows (`keepsThinkingLevel`). A level can
+    // cost more: with llama.cpp it is rendered into the prompt
+    // (`thinkingFields`), and a template that puts it in the system prompt
+    // re-reads the whole conversation when it changes.
     const leastThinkingBody = thinkingFields(thinkingInfo?.thinking, "None");
     const capsThinking = thinkingInfo?.nativeRuntime ?? false;
     // Set once the last request has been asked for. In an object: it is set
     // from the closure below, which the type checker cannot see into from
     // the request loop.
-    const lastAnswer = { asked: false, budgetIgnored: false };
+    const lastAnswer = { asked: false, keepLevel: false };
     // The newest work an answering reply left behind, for the closing note
     // when the last reply leaves none of its own.
     let answerCarried = "";
@@ -1061,7 +1061,7 @@ export async function runToolLoop(ctx: {
      * without a word. True when the run goes on to its last request; false
      * when it has ended here, and the caller leaves the loop.
      */
-    const answerUnwritten = async (reply: { text: string; thinking: string }, after: string, usage?: TurnUsage): Promise<boolean> => {
+    const answerUnwritten = async (reply: { text: string; thinking: string; cut: boolean }, after: string, usage?: TurnUsage): Promise<boolean> => {
       const carried = carriedReply(reply);
       if (carried) answerCarried = carried;
       if (isAborted(abort)) {
@@ -1070,6 +1070,8 @@ export async function runToolLoop(ctx: {
       }
       if (!lastAnswer.asked) {
         lastAnswer.asked = true;
+        const canTurnOff = thinkingInfo?.thinking?.levels.includes("None") ?? false;
+        lastAnswer.keepLevel = capsThinking && keepsThinkingLevel({ thinking: reply.thinking, cut: reply.cut, canTurnOff });
         await persistServerNote(progressNoteText("answer", ANSWER_UNWRITTEN_REASON, carried), after);
         return true;
       }
@@ -1411,7 +1413,7 @@ export async function runToolLoop(ctx: {
             : forceTool
               ? { toolChoice: "required" as const }
               : {}),
-          thinking: lastAnswer.asked && (!capsThinking || lastAnswer.budgetIgnored) ? leastThinkingBody : thinkingBody,
+          thinking: lastAnswer.asked && !lastAnswer.keepLevel ? leastThinkingBody : thinkingBody,
           ...(answerNow && capsThinking ? { thinkingBudget: lastAnswer.asked ? LAST_ANSWER_THINKING : ANSWER_THINKING } : {}),
           reportProgress,
           conversationId: convId,
@@ -1446,7 +1448,6 @@ export async function runToolLoop(ctx: {
             producer.emit({ kind: "thinking.delta", message_id: assistantMsgId, text: event.content });
             if (answerNow && !answerCut && answerOverdue({ text, thinking }, answerBudget)) {
               answerCut = true;
-              lastAnswer.budgetIgnored = true;
               interrupt.abort();
             }
           } else if (event.type === "progress") {
@@ -1498,7 +1499,7 @@ export async function runToolLoop(ctx: {
           });
           streamingMsgId = null;
           if (!decision) {
-            if (await answerUnwritten({ text, thinking }, assistantMsgId)) continue;
+            if (await answerUnwritten({ text, thinking, cut: true }, assistantMsgId)) continue;
             break;
           }
           await writeProgressNote(decision, assistantMsgId, carriedReply({ text, thinking }));
@@ -1693,7 +1694,7 @@ export async function runToolLoop(ctx: {
           const spelledOut = text.trim() !== "";
           if (spelledOut) await db.update(messages).set({ status: "cancelled" }).where(eq(messages.id, assistantMsgId));
           producer.emit({ kind: "message.end", message_id: assistantMsgId, status: spelledOut ? "cancelled" : "complete", usage: iterationUsage });
-          if (await answerUnwritten({ text, thinking }, assistantMsgId, iterationUsage)) continue;
+          if (await answerUnwritten({ text, thinking, cut: false }, assistantMsgId, iterationUsage)) continue;
           break;
         }
         await endTurnComplete(assistantMsgId);

@@ -13,6 +13,7 @@ import {
   progressNoteText,
 } from "@loxaic/types";
 import {
+  ANSWER_THINKING,
   ANSWER_UNWRITTEN_REASON,
   CARRIED_REPLY_CHARS,
   DEFAULT_REVIEW_PROMPT,
@@ -30,6 +31,7 @@ import {
   clampProgressCheckMs,
   clampProgressCheckSteps,
   clip,
+  keepsThinkingLevel,
   onlyToolCallMarkup,
   parseVerdict,
   resolveReviewPrefs,
@@ -171,6 +173,23 @@ describe("carriedReply", () => {
   it("is the same for the same reply: it goes into a row that is replayed", () => {
     const reply = { text: "x", thinking: "y".repeat(9_000) };
     expect(carriedReply(reply)).toBe(carriedReply({ ...reply }));
+  });
+});
+
+describe("the last answering request's thinking level", () => {
+  const ended = `Weighing it.${ANSWER_THINKING.message ?? ""}`;
+  it("is kept where the first reply shows its backend ended the thinking", () => {
+    expect(keepsThinkingLevel({ thinking: ended, cut: false, canTurnOff: true })).toBe(true);
+    expect(keepsThinkingLevel({ thinking: ended, cut: false, canTurnOff: false })).toBe(true);
+  });
+  it("is lowered to off where nothing shows that, however little the reply thought", () => {
+    expect(keepsThinkingLevel({ thinking: "Weighing it.", cut: false, canTurnOff: true })).toBe(false);
+    expect(keepsThinkingLevel({ thinking: "", cut: false, canTurnOff: true })).toBe(false);
+  });
+  it("is kept for a model with no off switch, unless its thinking had to be cut", () => {
+    expect(keepsThinkingLevel({ thinking: "Weighing it.", cut: false, canTurnOff: false })).toBe(true);
+    expect(keepsThinkingLevel({ thinking: "Weighing it.", cut: true, canTurnOff: false })).toBe(false);
+    expect(keepsThinkingLevel({ thinking: ended, cut: true, canTurnOff: true })).toBe(false);
   });
 });
 
