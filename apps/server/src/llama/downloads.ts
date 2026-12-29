@@ -527,7 +527,7 @@ export const DRAFTER_ARCH: Readonly<Record<string, string>> = { gemma4: "gemma4-
  * stamped with an older version are stale: the boot backfill re-reads them
  * rather than leaving a control the current parse would have written
  * differently. */
-export const THINKING_PARSE_VERSION = 2;
+export const THINKING_PARSE_VERSION = 3;
 
 /** A stored thinking control older than the current parse: the boot backfill
  * re-reads the file and rewrites it. A row with no version at all predates
@@ -677,7 +677,8 @@ async function run(row: LocalModelRow, entry: Active): Promise<void> {
     doneBefore += file.size;
   }
 
-  const meta = (await describeFile(row)) ?? {};
+  const facts = await describeFile(row);
+  const meta = typeof facts === "string" ? {} : facts;
   await updateLocalModelRow(row.id, { status: "ready", bytesDone: row.sizeBytes, meta, error: null });
   // Its own files now: measured where they are, not from a stub, and whatever
   // failed for this quant before (a file missing mid-download) no longer holds.
@@ -721,10 +722,11 @@ async function downloadFile(
   await removeRecord(part);
 }
 
-/** The facts a downloaded file's header gives, or null when it could not be
- * read — the model still loads; the settings sheet just lacks exact ranges and
- * the fit estimate falls back to its rough figure. */
-async function describeFile(row: LocalModelRow): Promise<LocalModelMeta | null> {
+/** The facts a downloaded file's header gives, or why there are none: the
+ * system could not open or read it ("unread"), or it is not what it should be
+ * ("malformed"). The model still loads; the settings sheet just lacks exact
+ * ranges and the fit estimate falls back to its rough figure. */
+async function describeFile(row: LocalModelRow): Promise<LocalModelMeta | "unread" | "malformed"> {
   try {
     const [first, ...rest] = rowFiles(row);
     const facts = await readGgufFacts(modelFilePath(row.repo, row.revision, first.path));
@@ -741,7 +743,7 @@ async function describeFile(row: LocalModelRow): Promise<LocalModelMeta | null> 
     };
   } catch (err) {
     log(`Could not read ${row.id}'s GGUF header: ${err instanceof Error ? err.message : String(err)}`);
-    return null;
+    return isSystemError(err) ? "unread" : "malformed";
   }
 }
 
@@ -776,13 +778,20 @@ function isSystemError(err: unknown): boolean {
 
 /** The model's per-layer lookup table, from whichever part holds it — a split
  * model's tensors are spread over its parts. A part that cannot be read is
- * passed over: this fact only offers a setting and names a buffer. */
-async function findLookupTable(row: LocalModelRow): Promise<{ tensor: string; bytes: number } | null> {
+ * passed over: this fact only offers a setting and names a buffer. One the
+ * system could not open or read leaves the answer unknown (`undefined`), as
+ * for `modelHead`, unless another part holds the table. */
+async function findLookupTable(row: LocalModelRow): Promise<{ tensor: string; bytes: number } | null | undefined> {
+  let unread = false;
   for (const file of rowFiles(row)) {
-    const span = await findTensor(modelFilePath(row.repo, row.revision, file.path), LOOKUP_TABLE_TENSOR).catch(() => null);
-    if (span) return { tensor: span.name, bytes: span.bytes };
+    try {
+      const span = await findTensor(modelFilePath(row.repo, row.revision, file.path), LOOKUP_TABLE_TENSOR);
+      if (span) return { tensor: span.name, bytes: span.bytes };
+    } catch (err) {
+      if (isSystemError(err)) unread = true;
+    }
   }
-  return null;
+  return unread ? undefined : null;
 }
 
 /**
@@ -801,22 +810,26 @@ export async function backfillHeaderFacts(rows: LocalModelRow[]): Promise<number
     const meta = rowMeta(row);
     if (row.status !== "ready" || (!staleThinking(meta) && meta.shape !== undefined && meta.thinking !== undefined && meta.mtp !== undefined && meta.lookupTable !== undefined)) continue;
     const facts = await describeFile(row);
-    if (!facts) {
+    if (typeof facts === "string") {
       // A header that cannot be read is an answer too. Storing nothing, as this
       // once did, re-parsed an unreadable (or hostile) file on every boot for
       // ever, on the event loop, before the API was serving.
       await updateLocalModelRow(row.id, {
         meta: { ...meta, shape: meta.shape ?? null, thinking: meta.thinking ?? null, mtp: meta.mtp ?? null, lookupTable: meta.lookupTable ?? null },
       }).catch(() => undefined);
-      // The version is stamped only when there was no stored thinking to
-      // correct: a stale control on a file that cannot be read (a models disk
-      // not mounted yet) stays stale, so a later boot retries instead of
-      // keeping the old parse's words for good.
-      if (staleThinking(meta) && meta.thinking === null) {
+      // The version is stamped only on a file that was read and is no GGUF, and
+      // only when there was no stored thinking to correct. One that could not
+      // be opened (a models disk not mounted yet) stays stale, so a later boot
+      // retries: a newer parse may find levels where an older one found none.
+      if (facts === "malformed" && staleThinking(meta) && meta.thinking === null) {
         await updateLocalModelRow(row.id, { meta: { ...meta, thinkingVersion: THINKING_PARSE_VERSION } }).catch(() => undefined);
       }
       continue;
     }
+    // An unknown answer does not replace a stored table or head: a re-read for
+    // the thinking control alone must not lose them.
+    if (facts.mtp === undefined && meta.mtp) facts.mtp = meta.mtp;
+    if (facts.lookupTable === undefined && meta.lookupTable) facts.lookupTable = meta.lookupTable;
     const updated = await updateLocalModelRow(row.id, { meta: { ...meta, ...facts } }).catch(() => null);
     filled++;
     // A head found in the model's own files wins over a downloaded one

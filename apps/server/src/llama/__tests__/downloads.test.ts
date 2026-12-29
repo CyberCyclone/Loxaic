@@ -563,6 +563,36 @@ describe("downloads", () => {
     expect((after.meta as Record<string, unknown>).thinkingVersion).toBeUndefined();
   });
 
+  it("retries a control stored as none once its file can be opened, but not a file that is no GGUF", async () => {
+    // Stored as none under an older parse version; the template has levels.
+    const id = `${qwen4Repo}:Q4_K_M`;
+    const current = async () => {
+      invalidateLocalModelCache();
+      const r = await getLocalModelRow(id);
+      if (!r) throw new Error("row missing");
+      return r;
+    };
+    const none = { ...((await current()).meta as Record<string, unknown>), thinking: null, thinkingVersion: THINKING_PARSE_VERSION - 1 };
+    const file = modelFilePath(qwen4Repo, REV, "Qwenny-Q4_K_M.gguf");
+    renameSync(file, `${file}.away`);
+    try {
+      await db.update(localModels).set({ meta: none }).where(eq(localModels.id, id));
+      await backfillHeaderFacts([await current()]);
+      expect(staleThinking((await current()).meta as LocalModelMeta)).toBe(true);
+      // Readable, but not a GGUF: a retry has nothing to find.
+      writeFileSync(file, "not a model");
+      await backfillHeaderFacts([await current()]);
+      expect((await current()).meta).toMatchObject({ thinking: null, thinkingVersion: THINKING_PARSE_VERSION });
+    } finally {
+      rmSync(file, { force: true });
+      renameSync(`${file}.away`, file);
+    }
+    // With the file back in place, the backfill reads it.
+    await db.update(localModels).set({ meta: none }).where(eq(localModels.id, id));
+    await backfillHeaderFacts([await current()]);
+    expect((await current()).meta).toMatchObject({ thinking: { levels: ["None", "Low", "High", "Xhigh"] }, thinkingVersion: THINKING_PARSE_VERSION });
+  });
+
   it("refuses the same model twice", async () => {
     await expect(queueDownload({ repo, quant: "Q4_K_M" }, userId)).rejects.toMatchObject({ status: 409 });
   });
@@ -1096,6 +1126,38 @@ describe("MTP heads", () => {
     // Back on disk: the next boot finds it.
     await backfillHeaderFacts([await current()]);
     expect((await current()).meta).toMatchObject({ mtp: { layers: 1 } });
+  });
+
+  it("keeps a stored table and head when a re-read cannot open the part that holds them", async () => {
+    // A row stamped with an older parse version is re-read, whatever other
+    // facts it holds.
+    const split = `${splitRepo}:Q4_K_M`;
+    const part = modelFilePath(splitRepo, REV, "Q4_K_M/Split-Q4_K_M-00002-of-00002.gguf");
+    const table = { tensor: "per_layer_token_embd.weight", bytes: 4096 };
+    const current = async () => {
+      invalidateLocalModelCache();
+      const row = await getLocalModelRow(split);
+      if (!row) throw new Error("row missing");
+      return row;
+    };
+    const original = (await current()).meta as Record<string, unknown>;
+    const stored = { ...original, mtp: { layers: 1 }, thinkingVersion: THINKING_PARSE_VERSION - 1 };
+    const { lookupTable: _drop, ...unknown } = stored as Record<string, unknown>;
+    renameSync(part, `${part}.away`);
+    try {
+      await db.update(localModels).set({ meta: { ...stored, lookupTable: table } }).where(eq(localModels.id, split));
+      await backfillHeaderFacts([await current()]);
+      expect((await current()).meta).toMatchObject({ lookupTable: table, mtp: { layers: 1 }, thinkingVersion: THINKING_PARSE_VERSION });
+      // With nothing stored, an unknown answer is not stored as "no table".
+      await db.update(localModels).set({ meta: unknown }).where(eq(localModels.id, split));
+      await backfillHeaderFacts([await current()]);
+      expect((await current()).meta).not.toHaveProperty("lookupTable");
+    } finally {
+      renameSync(`${part}.away`, part);
+    }
+    // With the part back in place it is read, and it holds no table.
+    await backfillHeaderFacts([await current()]);
+    expect((await current()).meta).toHaveProperty("lookupTable", null);
   });
 
   it("drops a downloaded head once the backfill finds the model's own, keeping MTP on", async () => {

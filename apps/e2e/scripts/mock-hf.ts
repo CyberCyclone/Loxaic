@@ -46,6 +46,17 @@ const QWEN4_TEMPLATE = [
   "{{- 'Reasoning effort is set to ' ~ (reasoning_effort | default('high')) ~ '.' -}}",
 ].join(String.fromCharCode(10));
 
+/** A chat template that copies the effort into `effort` and checks only the
+ * copy, against 'low', 'high' and 'max': no medium and no off. */
+const COPIED_EFFORT_TEMPLATE = [
+  "{%- set effort = reasoning_effort | default('high', true) -%}",
+  "{%- if effort not in ['low', 'high', 'max'] -%}",
+  "    {{- raise_exception('reasoning_effort must be low, high or max') -}}",
+  "{%- endif -%}",
+  "{%- set settings = {'reasoning_effort': effort} -%}",
+  "{{- '[MODEL_SETTINGS]' + (settings | tojson) + '[/MODEL_SETTINGS]' -}}",
+].join('\n');
+
 /** A small but valid GGUF: header, the metadata the server reads, padding.
  * `mtp` writes a multi-token-prediction head's key and tensor infos (with no
  * data behind them), which is what the server's reader looks for; `shared`
@@ -132,6 +143,9 @@ export interface MockHfRepos {
   /** Downloadable; its chat template validates 'xhigh', 'high', 'low' and
    * 'off' — Qwen4's own words, no medium step (thinking-levels.spec). */
   qwen4: string;
+  /** Downloadable; its chat template copies the effort into another variable
+   * and validates that (thinking-levels.spec). */
+  copiedEffort: string;
   /** Qwen4's layout, headers only: its Q4_K_M is a 30 GiB file of which 22
    * GiB is an n-gram table llama.cpp keeps off the GPU — "Won't fit" by file
    * size, "Will fit" measured. Its Q8_0 has no header to read, so it stays an
@@ -188,6 +202,7 @@ export async function startMockHf(): Promise<MockHf> {
     lostAtLoad: `e2e-org/LostAtLoad-${run}-GGUF`,
     ngram: `e2e-org/Ngram-${run}-GGUF`,
     qwen4: `e2e-org/Qwenny-${run}-GGUF`,
+    copiedEffort: `e2e-org/CopiedEffort-${run}-GGUF`,
   };
   const sha = createHash('sha1').update(run).digest('hex');
   // 12 MB served at ~1.5 MB/s: about eight seconds, long enough to see
@@ -221,6 +236,7 @@ export async function startMockHf(): Promise<MockHf> {
   // A Qwen4-shaped model: its template validates four effort words, and the
   // body is small enough to download in the lane.
   const qwen4Body = buildGguf(2 * 1024 * 1024, { arch: 'qwen4exp', template: QWEN4_TEMPLATE });
+  const copiedEffortBody = buildGguf(2 * 1024 * 1024, { template: COPIED_EFFORT_TEMPLATE });
 
   // Qwen4 in miniature: a 256 MiB embedding, a 22 GiB n-gram table and 8 GiB
   // of layers, back to back after the header. Only the header exists; the
@@ -266,6 +282,7 @@ export async function startMockHf(): Promise<MockHf> {
     [repos.table]: [{ path: 'Table-Splitty-Q4_K_M.gguf', size: tableBody.length, sha: hash(tableBody), body: tableBody }],
     [repos.lostAtLoad]: [{ path: 'LostAtLoad-Q4_K_M.gguf', size: lostAtLoadBody.length, sha: hash(lostAtLoadBody), body: lostAtLoadBody }],
     [repos.qwen4]: [{ path: 'Qwenny-Q4_K_M.gguf', size: qwen4Body.length, sha: hash(qwen4Body), body: qwen4Body }],
+    [repos.copiedEffort]: [{ path: 'CopiedEffort-Q4_K_M.gguf', size: copiedEffortBody.length, sha: hash(copiedEffortBody), body: copiedEffortBody }],
     [repos.ngram]: [
       { path: 'Ngram-Q4_K_M.gguf', size: ngramSize, sha: '1'.repeat(64), header: ngramHeader },
       { path: 'Ngram-Q8_0.gguf', size: 40 * GiB, sha: '2'.repeat(64) },
@@ -313,6 +330,10 @@ export async function startMockHf(): Promise<MockHf> {
     {
       id: repos.qwen4, author: 'e2e-org', downloads: 75, likes: 1, pipeline_tag: 'text-generation',
       cardData: { license: 'apache-2.0' }, gguf: { total: 1_000_000_000, architecture: 'qwen4exp', context_length: 32768 },
+    },
+    {
+      id: repos.copiedEffort, author: 'e2e-org', downloads: 72, likes: 1, pipeline_tag: 'text-generation',
+      cardData: { license: 'apache-2.0' }, gguf: { total: 1_000_000_000, architecture: 'llama', context_length: 32768 },
     },
     {
       id: repos.ngram, author: 'e2e-org', downloads: 70, likes: 1, pipeline_tag: 'image-text-to-text',

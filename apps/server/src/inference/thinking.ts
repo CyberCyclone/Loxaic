@@ -1,4 +1,5 @@
 import { THINKING_LEVELS, effectiveThinkingLevel, type ModelThinking, type ThinkingLevel } from "@loxaic/types";
+import { effortWords } from "./effort-words.ts";
 
 /**
  * Which thinking levels a model takes, and what a level becomes on the wire.
@@ -11,9 +12,6 @@ import { THINKING_LEVELS, effectiveThinkingLevel, type ModelThinking, type Think
  * comes from its own chat template rather than a table keyed on its name.
  */
 
-/** Every effort word a backend or template is known to use, cheapest first. */
-const KNOWN_EFFORTS = ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-
 /**
  * The longest chat template read, from either producer (a GGUF header, a
  * provider's `/props`). Real templates are a few to a few tens of KB.
@@ -21,55 +19,17 @@ const KNOWN_EFFORTS = ["off", "none", "minimal", "low", "medium", "high", "xhigh
 export const MAX_CHAT_TEMPLATE_CHARS = 1024 * 1024;
 
 /**
- * The bodies of a template's Jinja tags (`{% … %}`, `{{ … }}`), in order.
- *
- * A hand-rolled scan rather than a regex: a lazy `[\s\S]*?` has to run to the
- * end of the input before it can fail at an opener that never closes, so a
- * template of unterminated `{%` was quadratic — 2.3 s for 128 KB, minutes at
- * the cap, all of it on the event loop. Here each closer is searched for once
- * per opener kind: once a kind's closer is known to be absent from a point on,
- * no later opener of that kind is tried.
- */
-function* tagBodies(template: string): Generator<string> {
-  let pos = 0;
-  let stmtClosed = true;
-  let exprClosed = true;
-  for (;;) {
-    const stmt = stmtClosed ? template.indexOf("{%", pos) : -1;
-    const expr = exprClosed ? template.indexOf("{{", pos) : -1;
-    if (stmt === -1 && expr === -1) return;
-    const isStmt = expr === -1 || (stmt !== -1 && stmt < expr);
-    const open = isStmt ? stmt : expr;
-    const close = template.indexOf(isStmt ? "%}" : "}}", open + 2);
-    if (close === -1) {
-      if (isStmt) stmtClosed = false;
-      else exprClosed = false;
-      pos = open + 2;
-      continue;
-    }
-    yield template.slice(open + 2, close);
-    pos = close + 2;
-  }
-}
-
-const LITERAL_RE = /'([^'\\]*)'|"([^"\\]*)"/g;
-
-/**
  * A model's control from its chat template, or null for a template with none.
  *
- * - `reasoning_effort` referenced → graded levels. The words offered are the
- *   effort literals in the tags that mention it, each at its own
- *   `THINKING_LEVELS` step and sent verbatim: a template that **validates**
- *   the value (a `not in` test, or `raise_exception` beside it) accepts
- *   exactly those words and nothing else — Qwen4's `xhigh` is not its "high"
- *   step, and folding or dropping one sends what the template refuses. One
- *   that only reads it (gpt-oss renders "Reasoning: {{ reasoning_effort }}")
- *   takes low/medium/high as well.
+ * - `reasoning_effort` referenced → graded levels: the effort words the
+ *   template accepts (`effortWords`), each at its own `THINKING_LEVELS` step and
+ *   sent verbatim. `xhigh` is not `high`: folding or dropping a word sends what
+ *   the template refuses.
  * - `enable_thinking` referenced → the model can be told not to think, which
  *   is what `None` sends (llama.cpp turns `reasoning_effort: "none"` into
  *   `enable_thinking = false`). Alone, without efforts, it is an on/off toggle.
  *
- * Pure and linear in the template's length (see `tagBodies`): it is a
+ * Pure and linear in the template's length (see `effortWords`): it is a
  * stranger's file, or a stranger's HTTP response.
  */
 export function thinkingFromTemplate(template: string | null | undefined): ModelThinking | null {
@@ -83,19 +43,7 @@ export function thinkingFromTemplate(template: string | null | undefined): Model
     return { levels: ["None", "Medium"], toggle: true, dialect: "llama", wire: {}, labels: {} };
   }
 
-  const words = new Set<string>();
-  let validates = false;
-  for (const body of tagBodies(template)) {
-    if (!body.includes("reasoning_effort")) continue;
-    if (/\bnot\s+in\b/.test(body) || body.includes("raise_exception")) validates = true;
-    for (const lit of body.matchAll(LITERAL_RE)) {
-      // One of the two groups matched: the single- or the double-quoted one.
-      const word = (lit.slice(1).find((g) => typeof g === "string") ?? "").trim().toLowerCase();
-      if ((KNOWN_EFFORTS as readonly string[]).includes(word)) words.add(word);
-    }
-  }
-  if (!validates) for (const w of ["low", "medium", "high"]) words.add(w);
-  const thinking = fromEffortWords("llama", [...words], takesToggle);
+  const thinking = fromEffortWords("llama", effortWords(template), takesToggle);
   return thinking.levels.length > 0 ? thinking : null;
 }
 
