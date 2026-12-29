@@ -106,6 +106,8 @@ describe('a chat’s approval and the phone leaving the app', () => {
     await lock();
     await browser.pause(5_000);
     await unlock();
+    // As `returnToApp`: a tap made while the app still opens is dropped.
+    if (platform() === 'android') await browser.pause(1_000);
     await stillAsksAndHearsTheAnswer(convId, 'native-chat-approval-after-unlock');
   });
 
