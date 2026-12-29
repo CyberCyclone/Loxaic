@@ -445,8 +445,9 @@ export async function waitForGone(id: string, timeout = 60_000): Promise<void> {
  * has just been dismissed.
  */
 export async function waitForAbsent(id: string, timeout = platform() === 'android' ? 30_000 : 10_000): Promise<void> {
-  // Longer on Android, where one call to a busy emulator can take over ten
-  // seconds: at ten, the look before the element went was the only one.
+  // Longer on Android, where one call can take over ten seconds beside a
+  // spinner (UiAutomator2's wait for an idle screen, unless the spec turned
+  // it off): at ten, the look before the element went was the only one.
   // `isVisible` builds a new `$` on each call, which is the whole point.
   await browser.waitUntil(async () => !(await isVisible(id)), {
     timeout,
