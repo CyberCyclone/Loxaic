@@ -881,7 +881,14 @@ export function reviewDigest(input: {
       const c = live.call.text;
       const again = repeatedShare(c);
       out.push(`### The call it is writing: ${live.call.tool}, ${String(c.length)} characters of arguments so far, not run`);
-      if (again >= REPEATED_SHARE_SHOWN) out.push(`${String(Math.round(again * 100))}% of it repeats, word for word, something earlier in the same call.`);
+      if (again >= REPEATED_SHARE_SHOWN) {
+        // Said with what it can mean: given the figure alone, a real reviewer
+        // cut a fixtures file that was 60% repeats every time it was asked.
+        out.push(
+          `${String(Math.round(again * 100))}% of it repeats, word for word, something earlier in the same call. ` +
+            "Data, tests and markup do that too, with each entry a new one: that is progress. It is going round only if what it adds is nothing new.",
+        );
+      }
       out.push(c.length <= CALL_START_CHARS + CALL_END_CHARS ? quoted(c) : `${quoted(c.slice(0, CALL_START_CHARS))} […] ${quoted(c.slice(c.length - CALL_END_CHARS))}`);
     }
   } else if (input.thinkingTail.trim()) {

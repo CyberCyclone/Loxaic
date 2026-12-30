@@ -759,7 +759,7 @@ describe("reviewDigest", () => {
     expect(long.length).toBeLessThan(7_000);
     expect(long).not.toContain("% of it repeats");
     const round = reviewDigest({ ...base, inFlight: { text: "", thinking: "", call: { tool: "fs_write", text: "and then we check the value of the next item in the list ".repeat(500) } } });
-    expect(round).toMatch(/(?:9\d|100)% of it repeats, word for word, something earlier in the same call\./);
+    expect(round).toMatch(/(?:9\d|100)% of it repeats, word for word, something earlier in the same call\. Data, tests and markup do that too,.* It is going round only if what it adds is nothing new\./);
   });
 
   it("says how much of a reply in progress repeats itself, only when much does", () => {
