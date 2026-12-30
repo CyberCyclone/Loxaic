@@ -24,12 +24,15 @@ import {
   REVIEW_OUTPUT_CONTRACT,
   answerOverdue,
   answerStarted,
+  answerThinkingBudget,
   answerThinkingChars,
   answerWritten,
   carriedReply,
+  gotAsFar,
   clampProgressCheckMs,
   clampProgressCheckSteps,
   clip,
+  keepsThinkingLevel,
   onlyToolCallMarkup,
   parseVerdict,
   resolveReviewPrefs,
@@ -111,8 +114,85 @@ describe("a tool call written out as text", () => {
     expect(onlyToolCallMarkup("")).toBe(false);
     expect(onlyToolCallMarkup(" \n")).toBe(false);
   });
+  it("is recognised in the bracket form, which only reading its JSON can end", () => {
+    // What a real model wrote with its tools off: brackets and quotes inside
+    // the command.
+    const call = '[TOOL_CALLS]bash[ARGS]{"command": "python3 - <<\'PY\'\\nprint([\\"a}\\"][0])\\nPY"}';
+    expect(onlyToolCallMarkup(call)).toBe(true);
+    expect(onlyToolCallMarkup(`${call}\n${call}`)).toBe(true);
+    expect(onlyToolCallMarkup('[TOOL_CALLS] [{"name": "bash", "arguments": {"command": "ls"}}]')).toBe(true);
+    expect(onlyToolCallMarkup('[TOOL_CALLS]bash[CALL_ID]a1b2c3[ARGS]{"command": "ls"}')).toBe(true);
+    // Cut at a token limit, before its arguments and inside them.
+    expect(onlyToolCallMarkup("[TOOL_CALLS]bash[ARGS]")).toBe(true);
+    expect(onlyToolCallMarkup('[TOOL_CALLS]bash[ARGS]{"command": "cat > /tmp/a')).toBe(true);
+    // Prose on either side is an answer.
+    expect(onlyToolCallMarkup(`The answer is 42.\n${call}`)).toBe(false);
+    expect(onlyToolCallMarkup(`${call}\nThat would print a brace.`)).toBe(false);
+  });
+  it("ends a bracket call whose arguments never close where the answer after it starts", () => {
+    for (const reply of [
+      // A brace left out, a quote not escaped, a string never closed.
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls"\n\nThe answer is 42, as shown.',
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls"\nThe answer is 42.',
+      '[TOOL_CALLS]bash[ARGS]{"command": "echo "hi"}\n\nThe answer is 42.',
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls\n\n42.',
+      // Opening with Markdown, a number or a word JSON also knows.
+      ...["**Answer:** 42", "# Answer", "- 42 files", "42 files were found.", "`ls` is what to run.", "true enough: 42."].map((a) => `[TOOL_CALLS]bash[ARGS]{"command": "ls"\n${a}`),
+      // With brackets of its own, which are not the call's.
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls"\n\nClose the block with }',
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls\n\nClose the block with }',
+      // Opening the way JSON can: a link, a quotation, a footnote, a bare
+      // number, a shortcode, a template's braces.
+      ...["[Report](x) is here: 42", '"42" is it', '"42", says the log.', '"42"', "[1] says 42.", "42", ":tada: 42", "{x} is 42."].flatMap((a) =>
+        ["\n", "\n\n"].map((gap) => `[TOOL_CALLS]bash[ARGS]{"command": "ls"${gap}${a}`),
+      ),
+      // The same where the call stopped at a comma, with a value still to come.
+      ...["[Report](x) is here: 42", '"42" is it', "{x} is 42."].map((a) => `[TOOL_CALLS]bash[ARGS]{"command": "ls",\n${a}`),
+    ]) expect(onlyToolCallMarkup(reply), reply).toBe(false);
+    // Cut short with nothing after it, however it was laid out.
+    for (const reply of [
+      '[TOOL_CALLS]bash[ARGS]{\n  "command": "ls",\n  "background": \n  true',
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls"\n\n',
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls"\n\n[TOOL_CALLS]bash[ARGS]{"command": "pwd"}',
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls\n\n[TOOL_CALLS]bash[ARGS]{"command": "pwd"}',
+      // Closed after all: blank lines between its values, or a script pasted in.
+      '[TOOL_CALLS]bash[ARGS]{\n\n  "timeout":\n\n  42\n}',
+      // Laid out one token to a line, and with its commas left out.
+      '[TOOL_CALLS]\n[\n{\n"name"\n:\n"bash"\n,\n"arguments"\n:\n{\n"list"\n:\n[\n1\n,\n"a\\"b"\n,\nnull\n]\n}\n}\n]',
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls"\n"background": true}',
+      '[TOOL_CALLS][{"name": "ls"}\n{"name": "pwd"}]',
+      // Cut just after a line's first token.
+      ...['"backgr', ",", ',\n"background"', ',\n"list": [', ',\n"list":\n[', ',\n"list":\n{'].map((a) => `[TOOL_CALLS]bash[ARGS]{"command": "ls"\n${a}`),
+      '[TOOL_CALLS]bash[ARGS]{"command": "cat <<EOF\nimport os\n\nprint(1)\nEOF"}',
+    ]) expect(onlyToolCallMarkup(reply), reply).toBe(true);
+  });
+  it("reads a reply once, however badly formed: it runs on the server's one thread", () => {
+    const call = '[TOOL_CALLS]bash[ARGS]{"command": "ls';
+    for (const [name, reply] of [
+      ["line breaks", `${call}"${"\n".repeat(200_000)}`],
+      ["unclosed calls", `${call}"\n\n`.repeat(12_000)],
+      ["unclosed strings", `${call}\n\n`.repeat(12_000)],
+      // A blank line in a string that does close, in a call that does not.
+      ["unclosed calls on one line", '[TOOL_CALLS]{"ls\n\nx" '.repeat(12_000)],
+      ["lines of strings", `${call}",${'\n"a" '.repeat(100_000)}`],
+      ["lines of open strings", `${call}",${'\n"a'.repeat(100_000)}`],
+      ["lines of open brackets", `${call}",${"\n[".repeat(100_000)}`],
+      ["strings that end in blanks", `${call}",\n"a"${" ".repeat(400_000)}x`],
+      ["unclosed blocks", "<tool_call>".repeat(60_000)],
+      ["unclosed functions", "<function=a>".repeat(60_000)],
+    ] as const) {
+      const started = performance.now();
+      onlyToolCallMarkup(reply);
+      // Milliseconds each; seconds when any part was read again and again.
+      expect(performance.now() - started, name).toBeLessThan(500);
+    }
+  });
+  it("takes a word after the bracket for a tool's name only when a call follows it", () => {
+    expect(onlyToolCallMarkup("[TOOL_CALLS] Done")).toBe(false);
+    expect(onlyToolCallMarkup("[TOOL_CALLS]bash[ARGS] Done")).toBe(false);
+    expect(onlyToolCallMarkup('[TOOL_CALLS]bash{"command": "ls"}')).toBe(true);
+  });
   it("leaves the forms it does not know as answers", () => {
-    expect(onlyToolCallMarkup('[TOOL_CALLS] [{"name": "bash", "arguments": {}}]')).toBe(false);
     expect(onlyToolCallMarkup('{"name": "bash", "arguments": {"command": "ls"}}')).toBe(false);
   });
   it("makes an answering reply unwritten, as a blank one is", () => {
@@ -121,6 +201,22 @@ describe("a tool call written out as text", () => {
     expect(answerWritten(REAL)).toBe(false);
     expect(answerWritten("")).toBe(false);
     expect(answerWritten("\n ")).toBe(false);
+  });
+});
+
+describe("gotAsFar", () => {
+  it("goes by the thinking, whatever tool call was spelled out beside it", () => {
+    const script = { thinking: "Starting.", text: `[TOOL_CALLS]bash[ARGS]{"command": "${"x".repeat(8_000)}"}` };
+    const finding = { thinking: "Read the pool. The leak is in pool.ts.", text: "" };
+    expect(gotAsFar(finding, script)).toBe(true);
+    expect(gotAsFar(script, finding)).toBe(false);
+    // Even against a reply of nothing but a call.
+    expect(gotAsFar({ thinking: "", text: script.text }, { thinking: "Hm.", text: "" })).toBe(false);
+  });
+  it("goes by the text when neither thought, and prefers the later of two alike", () => {
+    expect(gotAsFar({ thinking: "", text: "longer" }, { thinking: " \n", text: "short" })).toBe(true);
+    expect(gotAsFar({ thinking: "", text: "" }, { thinking: "", text: "short" })).toBe(false);
+    expect(gotAsFar({ thinking: "two", text: "" }, { thinking: "one", text: "longer" })).toBe(true);
   });
 });
 
@@ -160,6 +256,23 @@ describe("carriedReply", () => {
   });
 });
 
+describe("the last answering request's thinking level", () => {
+  const ended = `Weighing it.${answerThinkingBudget(false).message ?? ""}`;
+  it("is kept where the first reply shows its backend ended the thinking", () => {
+    expect(keepsThinkingLevel({ thinking: ended, cut: false, canTurnOff: true })).toBe(true);
+    expect(keepsThinkingLevel({ thinking: ended, cut: false, canTurnOff: false })).toBe(true);
+  });
+  it("is lowered to off where nothing shows that, however little the reply thought", () => {
+    expect(keepsThinkingLevel({ thinking: "Weighing it.", cut: false, canTurnOff: true })).toBe(false);
+    expect(keepsThinkingLevel({ thinking: "", cut: false, canTurnOff: true })).toBe(false);
+  });
+  it("is kept for a model with no off switch, unless its thinking had to be cut", () => {
+    expect(keepsThinkingLevel({ thinking: "Weighing it.", cut: false, canTurnOff: false })).toBe(true);
+    expect(keepsThinkingLevel({ thinking: "Weighing it.", cut: true, canTurnOff: false })).toBe(false);
+    expect(keepsThinkingLevel({ thinking: ended, cut: true, canTurnOff: true })).toBe(false);
+  });
+});
+
 describe("the answer turn's thinking budget", () => {
   it("is the size any reply is looked at, unless the operator says otherwise", () => {
     expect(answerThinkingChars()).toBe(REPLY_REVIEW_CHARS);
@@ -169,6 +282,21 @@ describe("the answer turn's thinking budget", () => {
       process.env.ANSWER_THINKING_CHARS = bad;
       expect(answerThinkingChars()).toBe(REPLY_REVIEW_CHARS);
     }
+  });
+  it("is given to the backend in tokens that are spent before the characters are", () => {
+    const tokens = () => [answerThinkingBudget(false).tokens, answerThinkingBudget(true).tokens];
+    expect(tokens()).toEqual([4_000, 256]);
+    process.env.ANSWER_THINKING_CHARS = "100000";
+    expect(tokens()).toEqual([16_666, 256]);
+    // Four characters to a token, and what is written at the limit, still fit.
+    process.env.ANSWER_THINKING_CHARS = "800";
+    expect(tokens()).toEqual([133, 133]);
+    expect(133 * 4 + (answerThinkingBudget(true).message ?? "").length).toBeLessThan(800);
+    process.env.ANSWER_THINKING_CHARS = "1";
+    expect(tokens()).toEqual([1, 1]);
+    // Never more than a device takes.
+    process.env.ANSWER_THINKING_CHARS = "1e12";
+    expect(tokens()).toEqual([1_000_000, 256]);
   });
   it("is overdue only past the budget, with not a word written", () => {
     const thinking = (n: number) => "t".repeat(n);

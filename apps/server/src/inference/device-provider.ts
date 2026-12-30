@@ -142,6 +142,7 @@ export function completeParams(upstreamModel: string, messages: ChatMessage[], o
     ...(options.reportProgress ? { reportProgress: true } : {}),
     ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
     ...(options.jsonSchema ? { jsonSchema: options.jsonSchema } : {}),
+    ...(options.thinkingBudget ? { thinkingBudget: options.thinkingBudget } : {}),
     ...(options.thinking && Object.keys(options.thinking).length > 0 ? { thinking: options.thinking } : {}),
   };
 }

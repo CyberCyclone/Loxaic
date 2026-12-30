@@ -44,6 +44,8 @@ import {
   REVIEW_STUCK_SLOW_PROMPT,
   REVIEW_SUBAGENT_DONE,
   REVIEW_SUBAGENT_PROMPT,
+  REVIEW_THINKS_AT_ANY_LEVEL_PROMPT,
+  REVIEW_WRITES_CALL_PROMPT,
   chooseScratchWorkspace,
   closeThreadKeyboard,
   getMessageTexts,
@@ -432,6 +434,33 @@ describe('the progress review', () => {
       }
       await shot('progress-review-never-answers-after-reload');
     }
+  });
+
+  it('gets an answer from a model that cannot be told not to think', async function () {
+    this.timeout(3 * 60_000);
+    const conversationId = await runIn(creds, 'chat', REVIEW_THINKS_AT_ANY_LEVEL_PROMPT);
+    await waitForRunDone(creds, conversationId, 120_000);
+    await shot('progress-review-answers-at-any-level');
+    await expectNobodyAsked();
+    // Steered, then told to answer: its thinking is ended at a budget inside
+    // the limit that would have cut it, so the first request answers.
+    const texts = await getMessageTexts(creds, conversationId);
+    expect(texts.at(-1)).toContain(ANSWER_NOW_TEXT);
+    expect(notesIn(texts)).toHaveLength(2);
+  });
+
+  it('asks once more when the answer is only a tool call written out as text', async function () {
+    this.timeout(3 * 60_000);
+    const conversationId = await runIn(creds, 'chat', REVIEW_WRITES_CALL_PROMPT);
+    await waitForRunDone(creds, conversationId, 120_000);
+    await shot('progress-review-asked-once-more');
+    await expectNobodyAsked();
+    // Steered, told to answer, asked once more; never ended without one.
+    const texts = await getMessageTexts(creds, conversationId);
+    expect(texts.at(-1)).toContain(ANSWER_NOW_TEXT);
+    const notes = notesIn(texts);
+    expect(notes).toHaveLength(3);
+    expect(notes[2]).toContain('have not written one');
   });
 
   it('tells a run the reviewer calls finished so once, and has it answer the second time', async function () {

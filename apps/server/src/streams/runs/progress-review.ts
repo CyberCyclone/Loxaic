@@ -42,7 +42,7 @@ import {
 } from "@loxaic/types";
 import { randomUUID } from "node:crypto";
 import { PLAN_TOOL_NAME } from "@loxaic/agent";
-import { streamCompletion, textOfContent, type ChatMessage, type CompletionResult } from "../../inference/provider.ts";
+import { MAX_THINKING_BUDGET_TOKENS, streamCompletion, textOfContent, type ChatMessage, type CompletionResult, type ThinkingBudget } from "../../inference/provider.ts";
 import { tryAcquireReviewLane, tryAcquireRunSlot } from "../../inference/scheduler.ts";
 import { REVIEW_OUTPUT_CONTRACT } from "./review-marker.ts";
 
@@ -217,6 +217,20 @@ export function carriedReply(reply: { text: string; thinking: string }): string 
 }
 
 /**
+ * Whether an answering reply that came to nothing got at least as far as the
+ * `best` one before it, for the note that closes the run. Its thinking says
+ * how far: any text it has is a tool call spelled out (`answerWritten`), and a
+ * long script nobody ran must not stand in for what the other reply found. The
+ * text counts only when neither thought at all.
+ */
+export function gotAsFar(reply: { text: string; thinking: string }, best: { text: string; thinking: string }): boolean {
+  const thought = reply.thinking.trim().length;
+  const bestThought = best.thinking.trim().length;
+  if (thought || bestThought) return thought >= bestThought;
+  return reply.text.trim().length >= best.text.trim().length;
+}
+
+/**
  * How much a run told to answer may think before it has written a word: the
  * operator's `ANSWER_THINKING_CHARS`, else `REPLY_REVIEW_CHARS`, the size at
  * which any other reply is looked at. Nothing reviews the answering request
@@ -228,6 +242,49 @@ export function answerThinkingChars(): number {
   const raw = Number(process.env.ANSWER_THINKING_CHARS);
   return Number.isFinite(raw) && raw > 0 ? raw : REPLY_REVIEW_CHARS;
 }
+
+const ANSWER_CUT_SHORT = "\n\nI can't use tools any more. I'll write my final answer now, in words, from what I have.\n";
+/** A token is about four characters of thinking. At six to a token the budget
+ * below is spent well before the characters above it are. */
+const ANSWER_CHARS_PER_TOKEN = 6;
+const LAST_ANSWER_TOKENS = 256;
+
+/**
+ * The same bound, kept by the backend where it can (`StreamOptions.
+ * thinkingBudget`): at the limit the thinking is ended and the model writes its
+ * answer from it, where the character budget above can only cut the reply and
+ * lose it. That one stays behind this, for a backend or a chat template the
+ * token budget does not reach. So this follows it, whatever an operator set:
+ * 4,000 tokens for its default. The last request gets just enough to choose
+ * its words: it follows an answer that was thought about and never written.
+ */
+export function answerThinkingBudget(last: boolean): ThinkingBudget {
+  const tokens = Math.min(MAX_THINKING_BUDGET_TOKENS, Math.max(1, Math.floor(answerThinkingChars() / ANSWER_CHARS_PER_TOKEN)));
+  return { tokens: last ? Math.min(LAST_ANSWER_TOKENS, tokens) : tokens, message: ANSWER_CUT_SHORT };
+}
+
+/**
+ * Whether the last answering request keeps the run's thinking level, `first`
+ * being the reply that came to nothing, and `cut` that it was still thinking
+ * when it was stopped, by us or by its backend's own length limit.
+ *
+ * Kept where the first reply shows its backend ended the thinking (the
+ * message above is in it): the small budget will hold too, and the prompt
+ * stays as it was. Otherwise nothing says the budget is kept to: an older
+ * llama.cpp ignores the field, as does a chat template whose thinking it does
+ * not recognise. The level is lowered as well then, unless the model cannot
+ * turn thinking off and its reply ended by itself: a lower effort word can
+ * sit at the head of the prompt and have a whole long conversation read
+ * again, which only a reply that would not stop thinking is worth.
+ */
+export function keepsThinkingLevel(first: { thinking: string; cut: boolean; canTurnOff: boolean }): boolean {
+  if (first.cut) return false;
+  return !first.canTurnOff || first.thinking.includes(ANSWER_CUT_SHORT.trim());
+}
+
+/** The same for a review: a verdict is a few lines of judgement, and a model
+ * that thinks at length over one holds up the run it is judging. */
+export const REVIEW_THINKING: ThinkingBudget = { tokens: 1_000, message: "\n\nI've seen enough to decide. My verdict:\n" };
 
 /** Whether an answering reply has thought past its budget and still said
  * nothing. Words being written are the answer, and are never overdue. */
@@ -247,21 +304,154 @@ export function answerOverdue(reply: { text: string; thinking: string }, budget:
  * - `<tool_call>…</tool_call>` blocks, whatever is inside (Qwen and Hermes
  *   templates: JSON or `<function=…>`), any number of them;
  * - one left open at the end, as a reply cut at its token limit leaves it;
- * - bare `<function=name>…</function>` blocks.
+ * - bare `<function=name>…</function>` blocks;
+ * - `[TOOL_CALLS]name[ARGS]{…}` and `[TOOL_CALLS][{…}]` (Mistral templates),
+ *   any number of them, one cut short included.
  *
  * Any prose beside them makes the reply an answer: a sentence with a stray
- * fragment of a call is still something to read. Not recognised, and so
- * still taken as an answer: Mistral's `[TOOL_CALLS]`, Llama's
- * `<|python_tag|>`, a bare JSON object naming a function, and a call inside a
- * code fence.
+ * fragment of a call is still something to read, and so is one after a call
+ * whose arguments were never closed (`jsonEnd`). Not recognised, and so
+ * still taken as an answer: Llama's `<|python_tag|>`, a bare JSON object
+ * naming a function, and a call inside a code fence.
  */
 export function onlyToolCallMarkup(text: string): boolean {
-  const rest = text
-    .replace(/<tool_call>[\s\S]*?<\/tool_call>/g, "")
-    .replace(/<function=[^>]*>[\s\S]*?<\/function>/g, "")
-    .replace(/<tool_call>[\s\S]*$/, "");
-  return text.trim() !== "" && rest.trim() === "";
+  if (text.trim() === "") return false;
+  const rest = withoutBlocks(withoutBlocks(withoutBracketCalls(text), "<tool_call>", "</tool_call>"), "<function=", "</function>");
+  return rest.replace(/<tool_call>[\s\S]*$/, "").trim() === "";
 }
+
+// These run on the server's one thread, over whatever a model wrote, so each
+// reads the text once however badly formed it is. A lazy pattern does not: it
+// looks for the end again from every opening that has none.
+
+/** `text` without anything from an `open` to the `close` after it. */
+function withoutBlocks(text: string, open: string, close: string): string {
+  let out = "";
+  let pos = 0;
+  for (;;) {
+    const at = text.indexOf(open, pos);
+    const end = at < 0 ? -1 : text.indexOf(close, at);
+    if (end < 0) return out + text.slice(pos);
+    out += text.slice(pos, at);
+    pos = end + close.length;
+  }
+}
+
+const CALL_MARK = "[TOOL_CALLS]";
+
+/** `text` without its `[TOOL_CALLS]` calls. The arguments are JSON, which can
+ * hold brackets in its strings, so their end is found by reading them: a
+ * pattern would stop at the first one, or run on into the prose after. */
+function withoutBracketCalls(text: string): string {
+  let out = "";
+  let pos = 0;
+  for (;;) {
+    const at = text.indexOf(CALL_MARK, pos);
+    if (at < 0) return out + text.slice(pos);
+    out += text.slice(pos, at);
+    // A name, a call id, `[ARGS]`: whatever stands before the arguments. A
+    // word is a name only with one of those after it, or the arguments:
+    // alone, it is the answer.
+    CALL_HEAD.lastIndex = at + CALL_MARK.length;
+    const start = CALL_HEAD.lastIndex + (CALL_HEAD.exec(text)?.[0].length ?? 0);
+    pos = text[start] === "{" || text[start] === "[" ? jsonEnd(text, start) : start;
+  }
+}
+const CALL_HEAD = /\s*(?:[\w.-]+\s*(?=\[|\{))?(?:\[CALL_ID\]\s*[\w.-]*\s*|\[ARGS\]\s*)*/y;
+
+/**
+ * Where the JSON value that opens at `start` ends.
+ *
+ * One that never closes was cut short, and runs to the end of the text, or was
+ * written wrong (a missing brace, a quote not escaped) with the answer after
+ * it. The answer starts at the first line, outside a string, that opens with
+ * something JSON does not. Failing that, it starts after the first blank line:
+ * a string that was never closed takes everything after it for its own, and
+ * JSON has no raw line break in one. Only failing that, because a script
+ * pasted into a string can hold blank lines and still be closed.
+ */
+function jsonEnd(text: string, start: number): number {
+  let depth = 0;
+  let quoted = false;
+  // The last character outside a string that is not blank, closing quotes too.
+  let last = "";
+  let afterBlank = -1;
+  let limit = text.length;
+  for (let i = start; i < limit; i++) {
+    const c = text[i];
+    if (c === "\n") {
+      let next = i + 1;
+      let blank = false;
+      for (; next < text.length && /\s/.test(text[next]); next++) if (text[next] === "\n") blank = true;
+      if (next === text.length) break;
+      if (!quoted && !continuesJson(text, next, last)) return afterBlank < 0 ? next : afterBlank;
+      if (blank && afterBlank < 0) {
+        afterBlank = next;
+        // Past here a new call ends this one, so no text is read twice.
+        const mark = text.indexOf(CALL_MARK, next);
+        if (mark >= 0) limit = mark;
+      }
+      i = next - 1;
+      continue;
+    }
+    if (quoted) {
+      if (c === "\\") i++;
+      else if (c === '"') quoted = false;
+      continue;
+    }
+    if (c.trim() !== "") last = c;
+    if (c === '"') quoted = true;
+    else if (c === "{" || c === "[") depth++;
+    else if ((c === "}" || c === "]") && --depth === 0) return i + 1;
+  }
+  return afterBlank < 0 ? text.length : afterBlank;
+}
+
+/**
+ * Whether a line that opens at `at` can carry on a JSON value whose last
+ * character before it was `last`.
+ *
+ * An answer can open like JSON: a link, a quotation, a footnote, a bare
+ * number. So this looks one token further, and at what came before: after a
+ * finished value only a separator or a closing bracket belongs. Two things a
+ * model leaves the comma out before are let through there, a key and an
+ * object, so an answer that is itself JSON is still taken for more of the call.
+ */
+function continuesJson(text: string, at: number, last: string): boolean {
+  if (text.startsWith(CALL_MARK, at)) return false;
+  const finished = !"{[,:".includes(last);
+  const followedBy = (what: RegExp, from: number): boolean => {
+    what.lastIndex = from;
+    return what.test(text);
+  };
+  switch (text[at]) {
+    case "}":
+    case "]":
+      return true;
+    case ",":
+    case ":":
+      return followedBy(JSON_NEXT, at + 1);
+    case "[":
+      return !finished && followedBy(JSON_NEXT, at + 1);
+    case "{":
+      return followedBy(JSON_KEY, at + 1);
+    case '"': {
+      let end = at + 1;
+      while (end < text.length && text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+      // Never closed: cut short.
+      if (end >= text.length) return true;
+      return followedBy(finished ? AFTER_KEY : AFTER_STRING, end + 1);
+    }
+    default:
+      return !finished && followedBy(JSON_SCALAR, at);
+  }
+}
+// Each allows for the text having been cut there.
+const JSON_NEXT = /\s*(?:["{}[\]]|-?\d|(?:true|false|null)\b|$)/y;
+const JSON_KEY = /\s*(?:["}]|$)/y;
+const AFTER_KEY = /\s*[:}\]]/y;
+const AFTER_STRING = /\s*(?:[,:}\]]|$)/y;
+const JSON_SCALAR = /(?:-?\d[\d.eE+-]*|true|false|null)(?=\s*(?:[,}\]]|$))/y;
 
 /** Whether an answering reply wrote an answer: words, and not only a tool
  * call spelled out. */
@@ -649,6 +839,8 @@ export async function reviewRun(input: {
   model: string;
   messages: ChatMessage[];
   thinking: Record<string, unknown>;
+  /** See `ReviewModel.capsThinking`. */
+  capsThinking?: boolean;
   signal: AbortSignal;
 }): Promise<{ read: { verdict: ReviewVerdict; reason: string } | null; result: CompletionResult | null }> {
   const signal = AbortSignal.any([input.signal, AbortSignal.timeout(reviewDeadlineMs())]);
@@ -670,6 +862,7 @@ export async function reviewRun(input: {
         signal,
         thinking: input.thinking,
         maxTokens: REVIEW_MAX_TOKENS,
+        ...(input.capsThinking ? { thinkingBudget: REVIEW_THINKING } : {}),
         ...(input.userId !== undefined ? { userId: input.userId } : {}),
         ...(constrained ? { jsonSchema: VERDICT_SCHEMA } : {}),
       })) {
@@ -773,6 +966,9 @@ export interface ReviewModel {
   model: string;
   providerId: string;
   thinking: Record<string, unknown>;
+  /** Its backend is a local runtime, so its thinking can be capped. Read for
+   * each review: the run's own can turn out to be one after it started. */
+  capsThinking?: boolean;
 }
 
 /** What a request being written looks like to a review taken mid-reply. */
@@ -1178,7 +1374,7 @@ export class ProgressReviewer {
 
   private async review(to: ReviewModel, messages: ChatMessage[], start: ReviewStart): Promise<ReviewDecision> {
     const signal = AbortSignal.any([this.opts.runSignal, this.cancel.signal]);
-    const { read, result } = await reviewRun({ userId: this.opts.userId, model: to.model, messages, thinking: to.thinking, signal });
+    const { read, result } = await reviewRun({ userId: this.opts.userId, model: to.model, messages, thinking: to.thinking, capsThinking: to.capsThinking, signal });
     // Real tokens whatever became of the run meanwhile.
     if (result) this.opts.onUsage?.(result, to.model);
     const verdict = read?.verdict ?? null;

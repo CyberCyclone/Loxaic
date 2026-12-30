@@ -53,6 +53,7 @@ Model requests, providers, the run scheduler, prompt-reuse and progress figures,
 - Null means "not reported", never 0: `cached_tokens`, draft acceptance (`draft_tokens`/`draft_accepted_tokens`) when nothing was drafted. Never add `?? 0`.
 - Never derive `prompt_tps` as `prompt_tokens / ttft`; use `timings.prompt_per_second` or null.
 - Progress uses `return_progress: true` on the completion stream, never a `/slots` poll. Request it only from a backend that identified itself (`modelRunInfo`'s `nativeRuntime`); `liveStream` refuses it for any preset (OpenAI 400s).
+- `thinkingBudget` (llama.cpp's `thinking_budget_tokens`) follows the same gate. It never changes the prompt, so it bounds one request's thinking where changing the level would re-read the conversation on some templates. Hold it to an admin's `reasoning-budget` (`withinAdminBudget`): llama.cpp drops that option for a request with its own. An added server's own flag cannot be read, so there the request's budget wins (`docs/RUNTIME.md`).
 - LM Studio reports no progress or cache figures over HTTP; do not re-probe.
 
 ## Tool choice

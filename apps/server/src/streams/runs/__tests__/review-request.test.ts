@@ -5,7 +5,7 @@ import { inferenceProviders, user } from "@loxaic/db/schema";
 import { __resetModelCachesForTest } from "../../../inference/models.ts";
 import { __resetProviderCacheForTest, createProvider } from "../../../inference/providers.ts";
 import { startMockOpenAi, type MockOpenAi } from "../../../inference/__tests__/mock-openai-server.ts";
-import { VERDICT_SCHEMA, reviewRun } from "../progress-review.ts";
+import { REVIEW_THINKING, VERDICT_SCHEMA, reviewRun } from "../progress-review.ts";
 
 /**
  * The review's request, over the wire: the verdict is asked for under a JSON
@@ -24,8 +24,8 @@ describe("the review request", () => {
     return { server, model: `${row.slug}::mock-remote-model` };
   }
 
-  const review = (model: string) =>
-    reviewRun({ model, messages: [{ role: "user", content: "digest" }], thinking: {}, signal: new AbortController().signal });
+  const review = (model: string, capsThinking = false) =>
+    reviewRun({ model, messages: [{ role: "user", content: "digest" }], thinking: {}, capsThinking, signal: new AbortController().signal });
 
   beforeAll(async () => {
     await db.insert(user).values({
@@ -60,6 +60,19 @@ describe("the review request", () => {
       type: "json_schema",
       json_schema: { name: VERDICT_SCHEMA.name, strict: true, schema: VERDICT_SCHEMA.schema },
     });
+  });
+
+  it("caps the reviewer's thinking on a local runtime alone, whatever the caller believed of a hosted one", async () => {
+    const local = await backend({ nCtx: 8192, reply: VERDICT });
+    expect((await review(local.model, true)).read?.verdict).toBe("stuck");
+    expect(local.server.completions[0].body).toMatchObject({ thinking_budget_tokens: REVIEW_THINKING.tokens, reasoning_budget_message: REVIEW_THINKING.message });
+    await review(local.model);
+    expect(local.server.completions[1].body).not.toHaveProperty("thinking_budget_tokens");
+
+    const hosted = await backend({ reply: VERDICT }, "openai");
+    await review(hosted.model, true);
+    expect(hosted.server.completions[0].body).not.toHaveProperty("thinking_budget_tokens");
+    expect(hosted.server.completions[0].body).not.toHaveProperty("reasoning_budget_message");
   });
 
   it("never sends the schema to a named hosted API", async () => {

@@ -16,6 +16,9 @@ export interface ReviewerTarget {
   model: string;
   providerId: string;
   thinking: Record<string, unknown>;
+  /** Its backend is a local runtime, so its thinking can be capped
+   * (`StreamOptions.thinkingBudget`). */
+  capsThinking: boolean;
   /** The level really asked for, clamped to the model, in the model's own
    * word as Settings offers it ("On", "xhigh"); null when it takes none, so
    * nothing claims an effort that was never sent. */
@@ -106,6 +109,7 @@ export async function reviewerTarget(choice: ReviewerChoice, userId: string): Pr
     model: choice.model,
     providerId: provider.id,
     thinking: thinkingFields(capability, choice.effort),
+    capsThinking: info?.nativeRuntime ?? false,
     effort: thinks ? effortWord(capability, effectiveThinkingLevel(capability, choice.effort)) : null,
     limits: { hostModel: info?.hostModel ?? false, thinks, windowTokens: info?.windowTokens ?? null },
   };

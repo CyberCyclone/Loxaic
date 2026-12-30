@@ -82,7 +82,7 @@ The stream log, run registry and conversation authorization shared by every run 
 - A review never starts on, and never cuts, a reply that has written any of its answer (`answerStarted`); only a reply still thinking is reviewed mid-stream. The unattended ceiling cuts either.
 - A review that interrupts a reply aborts only that request (its own controller beside `abort`): the partial row ends `cancelled`, which no replay sends.
 - A note that cuts a reply short carries that reply's end (`carriedReply`, as `progressNoteText`'s `carried`): the cancelled row is all the work a run that only thinks has. Clients show a note through `parseProgressNote`, never its raw text.
-- Nothing reviews a run once it is told to answer; `answerUnwritten` in `engine.ts` is what ends it. Every exit from the answer phase is words, a stop, or its `ended` note, which is also a sub-agent's report (`finalText`).
+- Nothing reviews a run once it is told to answer; `answerUnwritten` in `engine.ts` is what ends it. Every exit from the answer phase is words, a stop, or its `ended` note (a sub-agent's report too). Never skip its last request.
 - Count working time as wall clock less `RunSlot.parkedMs()`; model work done while the slot is lent goes through `working`.
 - Wrap every model request in `reviewer.watchRequest`: the time cadence and the ceiling must not wait for a reply to end.
 - Tell a progress note from a typed message with `isServerNote(text, authorUserId)` wherever the row is at hand; its text alone is anyone's to type.

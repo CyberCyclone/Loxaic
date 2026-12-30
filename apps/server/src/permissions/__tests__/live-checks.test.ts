@@ -785,7 +785,7 @@ describe("runCheck", () => {
     const threadConvId = uuid();
     const run = await runCheck({
       subject: { threadConvId, convId: threadConvId, streamId: uuid(), assistantMsgId: uuid(), callId: "c", label: "touch x", userId: ownerId },
-      target: { model: MODEL, thinking: {}, providerId: "default", effort: null, limits: { hostModel: false, thinks: false, windowTokens: null } },
+      target: { model: MODEL, thinking: {}, capsThinking: false, providerId: "default", effort: null, limits: { hostModel: false, thinks: false, windowTokens: null } },
       runModel: MODEL,
       prompt: [{ role: "user", content: "judge this" }],
       kept: "judge this",

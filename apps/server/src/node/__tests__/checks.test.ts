@@ -67,6 +67,20 @@ describe("checkCompleteParams", () => {
     expect(refusal(() => checkCompleteParams({ ...base, thinking: { slot_save_path: "/tmp" } })).message).toMatch(/slot_save_path/);
   });
 
+  it("takes a thinking budget, and refuses a malformed one", () => {
+    const thinkingBudget = { tokens: 256, message: "Answering now." };
+    expect(checkCompleteParams({ ...base, thinkingBudget: { ...thinkingBudget, extra: 1 } }).options.thinkingBudget).toEqual(thinkingBudget);
+    expect(checkCompleteParams({ ...base, thinkingBudget: { tokens: 1 } }).options.thinkingBudget).toEqual({ tokens: 1 });
+    for (const bad of [null, 5, {}, { tokens: 0 }, { tokens: 1.5 }, { tokens: "9" }, { tokens: 9, message: 1 }, { tokens: 9, message: "x".repeat(1_001) }]) {
+      refusal(() => checkCompleteParams({ ...base, thinkingBudget: bad }));
+    }
+    // Whole numbers no llama.cpp reads as the number they are.
+    expect(checkCompleteParams({ ...base, thinkingBudget: { tokens: 1_000_000 } }).options.thinkingBudget).toEqual({ tokens: 1_000_000 });
+    for (const tokens of [1_000_001, 2 ** 40, 1e300]) refusal(() => checkCompleteParams({ ...base, thinkingBudget: { tokens } }));
+    // Never inside `thinking`, where a device from before this refuses it.
+    refusal(() => checkCompleteParams({ ...base, thinking: { thinking_budget_tokens: 256 } }));
+  });
+
   it("drops fields it does not know rather than passing them on", () => {
     const checked = checkCompleteParams({ ...base, conversationId: "c", slotId: 3, extra: true });
     expect(checked.options).toEqual({});

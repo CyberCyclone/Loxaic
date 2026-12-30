@@ -351,6 +351,20 @@ export function coerceExtraOptions(raw: unknown): ExtraOption[] {
     .map((r) => ({ key: r.key, value: r.value }));
 }
 
+/**
+ * How much thinking an admin's `reasoning-budget` lets a model do, in tokens,
+ * or null for no limit. The model's own row beats the one for every model, as
+ * in the preset, and a -1 there lifts it.
+ *
+ * llama.cpp uses the option only for a request that brings no budget of its
+ * own, so one that does has to be held to it here.
+ */
+export function reasoningBudgetLimit(own: readonly ExtraOption[], everyModel: readonly ExtraOption[]): number | null {
+  const row = [...own, ...everyModel].find((o) => o.key === "reasoning-budget");
+  const value = row?.value.trim() ?? "";
+  return /^\d+$/.test(value) ? Number(value) : null;
+}
+
 /** What the client is told about each option, to check rows as they are typed
  * and say what an option does. */
 export interface OptionView {

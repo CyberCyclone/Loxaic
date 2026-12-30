@@ -16,7 +16,7 @@
  * device models (v1), and nobody else's prompt cache is written to this disk.
  */
 import { parseModelRef } from "@loxaic/types";
-import type { ChatMessage, ContentPart, OpenAiTool, StreamOptions } from "../inference/provider.ts";
+import { MAX_THINKING_BUDGET_TOKENS, type ChatMessage, type ContentPart, type OpenAiTool, type StreamOptions } from "../inference/provider.ts";
 import type { NodeErrorCode } from "./protocol.ts";
 
 export class NodeRefusal extends Error {
@@ -30,6 +30,7 @@ export class NodeRefusal extends Error {
 
 const MAX_MESSAGES = 10_000;
 const MAX_TOOLS = 512;
+const MAX_BUDGET_MESSAGE = 1_000;
 const THINKING_KEYS = new Set(["reasoning_effort", "chat_template_kwargs", "reasoning"]);
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -138,6 +139,12 @@ export function checkCompleteParams(raw: unknown): CheckedCompletion {
     const js = raw.jsonSchema;
     if (!isObject(js) || typeof js.name !== "string" || !isObject(js.schema)) throw new NodeRefusal("Malformed request.");
     options.jsonSchema = { name: js.name, schema: js.schema };
+  }
+  if (raw.thinkingBudget !== undefined) {
+    const budget = raw.thinkingBudget;
+    if (!isObject(budget) || typeof budget.tokens !== "number" || !Number.isInteger(budget.tokens) || budget.tokens < 1 || budget.tokens > MAX_THINKING_BUDGET_TOKENS) throw new NodeRefusal("Malformed request.");
+    if (budget.message !== undefined && (typeof budget.message !== "string" || budget.message.length > MAX_BUDGET_MESSAGE)) throw new NodeRefusal("Malformed request.");
+    options.thinkingBudget = { tokens: budget.tokens, ...(budget.message !== undefined ? { message: budget.message } : {}) };
   }
   if (raw.thinking !== undefined) {
     if (!isObject(raw.thinking)) throw new NodeRefusal("Malformed request.");
