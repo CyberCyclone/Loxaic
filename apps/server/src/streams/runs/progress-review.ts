@@ -42,7 +42,7 @@ import {
 } from "@loxaic/types";
 import { randomUUID } from "node:crypto";
 import { PLAN_TOOL_NAME } from "@loxaic/agent";
-import { streamCompletion, textOfContent, type ChatMessage, type CompletionResult, type ThinkingBudget } from "../../inference/provider.ts";
+import { MAX_THINKING_BUDGET_TOKENS, streamCompletion, textOfContent, type ChatMessage, type CompletionResult, type ThinkingBudget } from "../../inference/provider.ts";
 import { tryAcquireReviewLane, tryAcquireRunSlot } from "../../inference/scheduler.ts";
 import { REVIEW_OUTPUT_CONTRACT } from "./review-marker.ts";
 
@@ -229,22 +229,30 @@ export function answerThinkingChars(): number {
   return Number.isFinite(raw) && raw > 0 ? raw : REPLY_REVIEW_CHARS;
 }
 
+const ANSWER_CUT_SHORT = "\n\nI can't use tools any more. I'll write my final answer now, in words, from what I have.\n";
+/** A token is about four characters of thinking. At six to a token the budget
+ * below is spent well before the characters above it are. */
+const ANSWER_CHARS_PER_TOKEN = 6;
+const LAST_ANSWER_TOKENS = 256;
+
 /**
- * The same bounds, kept by the backend where it can (`StreamOptions.
+ * The same bound, kept by the backend where it can (`StreamOptions.
  * thinkingBudget`): at the limit the thinking is ended and the model writes its
  * answer from it, where the character budget above can only cut the reply and
  * lose it. That one stays behind this, for a backend or a chat template the
- * token budget does not reach; 4,000 tokens is well inside its 24,000
- * characters. The last request gets just enough to choose its words: it
- * follows an answer that was thought about and never written.
+ * token budget does not reach. So this follows it, whatever an operator set:
+ * 4,000 tokens for its default. The last request gets just enough to choose
+ * its words: it follows an answer that was thought about and never written.
  */
-const ANSWER_CUT_SHORT = "\n\nI can't use tools any more. I'll write my final answer now, in words, from what I have.\n";
-export const ANSWER_THINKING: ThinkingBudget = { tokens: 4_000, message: ANSWER_CUT_SHORT };
-export const LAST_ANSWER_THINKING: ThinkingBudget = { tokens: 256, message: ANSWER_CUT_SHORT };
+export function answerThinkingBudget(last: boolean): ThinkingBudget {
+  const tokens = Math.min(MAX_THINKING_BUDGET_TOKENS, Math.max(1, Math.floor(answerThinkingChars() / ANSWER_CHARS_PER_TOKEN)));
+  return { tokens: last ? Math.min(LAST_ANSWER_TOKENS, tokens) : tokens, message: ANSWER_CUT_SHORT };
+}
 
 /**
  * Whether the last answering request keeps the run's thinking level, `first`
- * being the reply that came to nothing.
+ * being the reply that came to nothing, and `cut` that it was still thinking
+ * when it was stopped, by us or by its backend's own length limit.
  *
  * Kept where the first reply shows its backend ended the thinking (the
  * message above is in it): the small budget will hold too, and the prompt
@@ -287,7 +295,8 @@ export function answerOverdue(reply: { text: string; thinking: string }, budget:
  *   any number of them, one cut short included.
  *
  * Any prose beside them makes the reply an answer: a sentence with a stray
- * fragment of a call is still something to read. Not recognised, and so
+ * fragment of a call is still something to read, and so is one after a call
+ * whose arguments were never closed (`jsonEnd`). Not recognised, and so
  * still taken as an answer: Llama's `<|python_tag|>`, a bare JSON object
  * naming a function, and a call inside a code fence.
  */
@@ -310,20 +319,31 @@ function withoutBracketCalls(text: string): string {
     const at = text.indexOf(MARK, pos);
     if (at < 0) return out + text.slice(pos);
     out += text.slice(pos, at);
-    // A name, a call id, `[ARGS]`: whatever stands before the arguments.
-    const head = /^\s*(?:[\w.-]+\s*)?(?:\[(?:CALL_ID|ARGS)\]\s*[\w.-]*\s*)*/.exec(text.slice(at + MARK.length))?.[0] ?? "";
+    // A name, a call id, `[ARGS]`: whatever stands before the arguments. A
+    // word is a name only with one of those after it, or the arguments:
+    // alone, it is the answer.
+    const head = /^\s*(?:[\w.-]+\s*(?=\[|\{))?(?:\[CALL_ID\]\s*[\w.-]*\s*|\[ARGS\]\s*)*/.exec(text.slice(at + MARK.length))?.[0] ?? "";
     const start = at + MARK.length + head.length;
     pos = text[start] === "{" || text[start] === "[" ? jsonEnd(text, start) : start;
   }
 }
 
-/** Where the JSON value that opens at `start` ends, or the end of the text for
- * one cut short. */
+/**
+ * Where the JSON value that opens at `start` ends.
+ *
+ * One that never closes was cut short, and runs to the end of the text, or was
+ * written wrong (a missing brace, a quote not escaped) with the answer after
+ * it. Then it ends where the text can no longer be JSON: at a blank line,
+ * which JSON never holds in a string and nobody writes between two values, or
+ * at a line outside a string that opens with a word.
+ */
 function jsonEnd(text: string, start: number): number {
   let depth = 0;
   let quoted = false;
+  let prose = -1;
   for (let i = start; i < text.length; i++) {
     const c = text[i];
+    if (c === "\n" && prose < 0 && (quoted ? BLANK_LINE : PROSE_LINE).test(text.slice(i))) prose = i;
     if (quoted) {
       if (c === "\\") i++;
       else if (c === '"') quoted = false;
@@ -331,8 +351,13 @@ function jsonEnd(text: string, start: number): number {
     else if (c === "{" || c === "[") depth++;
     else if ((c === "}" || c === "]") && --depth === 0) return i + 1;
   }
-  return text.length;
+  return prose < 0 ? text.length : prose;
 }
+
+/** Tested from a line break: a blank line with something after it, and that or
+ * a line that opens with a word which is no JSON literal. */
+const BLANK_LINE = /^\n[^\S\n]*\n\s*\S/;
+const PROSE_LINE = /^\n(?:[^\S\n]*\n\s*\S|[^\S\n]*(?!(?:true|false|null)\b)\p{L})/u;
 
 /** Whether an answering reply wrote an answer: words, and not only a tool
  * call spelled out. */
@@ -847,7 +872,8 @@ export interface ReviewModel {
   model: string;
   providerId: string;
   thinking: Record<string, unknown>;
-  /** Its backend is a local runtime, so its thinking can be capped. */
+  /** Its backend is a local runtime, so its thinking can be capped. Read for
+   * each review: the run's own can turn out to be one after it started. */
   capsThinking?: boolean;
 }
 

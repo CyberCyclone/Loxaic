@@ -162,6 +162,11 @@ export type StreamEvent =
 /** Which tool a request may or must call; `{ name }` is that tool and no other. */
 export type ToolChoice = "auto" | "none" | "required" | { name: string };
 
+/** The largest `ThinkingBudget.tokens`: past any context window, and well
+ * inside the 32-bit integer llama.cpp reads it into. A device refuses more
+ * (node/complete.ts), so nothing may ask for more. */
+export const MAX_THINKING_BUDGET_TOKENS = 1_000_000;
+
 export interface ThinkingBudget {
   tokens: number;
   /** Written at the end of thinking the limit cut, as the model's own words. */
@@ -492,7 +497,8 @@ const MOCK_ANSWER_NOW = "[Mock] Answering now without tools.";
  * A prompt the mock answers, once its tools are switched off, by writing the
  * call it would have made as text: what a real model did with its last
  * request. "once" makes it do so only while it may still think at length, so the
- * request after it (thinking off, or a small budget) is answered in words.
+ * request after it (thinking off, or the last one's budget of 256 tokens at
+ * most) is answered in words.
  */
 const MOCK_SPELLED_CALL_MATCH = /\bwrite the call out as text\b/i;
 const MOCK_SPELLED_CALL_ONCE_MATCH = /\bwrite the call out as text once\b/i;
@@ -1029,7 +1035,7 @@ async function* mockStream(
   } else if (
     noTools &&
     MOCK_SPELLED_CALL_MATCH.test(prompt) &&
-    !(MOCK_SPELLED_CALL_ONCE_MATCH.test(prompt) && (options.thinking?.reasoning_effort === "none" || (options.thinkingBudget?.tokens ?? Infinity) < 1_000))
+    !(MOCK_SPELLED_CALL_ONCE_MATCH.test(prompt) && (options.thinking?.reasoning_effort === "none" || (options.thinkingBudget?.tokens ?? Infinity) <= 256))
   ) {
     fullText = MOCK_SPELLED_CALL;
     yield* emit(fullText);

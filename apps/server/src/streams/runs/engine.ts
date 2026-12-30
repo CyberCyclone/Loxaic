@@ -135,10 +135,9 @@ import {
   reviewTask,
   taskEntries,
   unattendedRunLimitMs,
-  ANSWER_THINKING,
   ANSWER_UNWRITTEN_REASON,
-  LAST_ANSWER_THINKING,
   answerOverdue,
+  answerThinkingBudget,
   answerThinkingChars,
   answerWritten,
   carriedReply,
@@ -921,6 +920,12 @@ export async function runToolLoop(ctx: {
     // routine: each is reviewed whatever its user's settings say, and held to
     // a ceiling on its working time besides.
     const unattended = ctx.role !== undefined || ctx.subagents?.routine === true;
+    // Whether the backend ends a reply's thinking at a budget, as a local
+    // runtime does. Read again before every request (`readModel`), because an
+    // added llama.cpp says what it is only once it has a model loaded, which
+    // this run's first request may be what does. Never taken back: a lookup
+    // that fails says nothing about the backend.
+    const backend = { capsThinking: thinkingInfo?.nativeRuntime ?? false };
     reviewer = new ProgressReviewer({
       userId,
       prefs: reviewPrefs,
@@ -931,7 +936,14 @@ export async function runToolLoop(ctx: {
       // with what it leans on: see reviewTask.
       task: reviewTask(taskEntries(history.messages)),
       // As little thinking as the model allows: a verdict, not a project.
-      own: { model, providerId, thinking: thinkingFields(thinkingInfo?.thinking, LEAST_EFFORT), capsThinking: thinkingInfo?.nativeRuntime ?? false },
+      own: {
+        model,
+        providerId,
+        thinking: thinkingFields(thinkingInfo?.thinking, LEAST_EFFORT),
+        get capsThinking() {
+          return backend.capsThinking;
+        },
+      },
       // What its person chose for reviews, if it can be used right now: a
       // device that is offline, or someone else's, leaves the run's own.
       pick: async () => {
@@ -941,7 +953,9 @@ export async function runToolLoop(ctx: {
           if (await isOnOthersDevice(choice.model, userId)) return null;
           await assertModelUsable(choice.model, { userId });
         }
-        return reviewerTarget(choice, userId);
+        const target = await reviewerTarget(choice, userId);
+        // The run's own backend is known better here than by one more lookup.
+        return choice.model === model ? { ...target, capsThinking: target.capsThinking || backend.capsThinking } : target;
       },
       runSignal: abort.signal,
       workedMs: () => Date.now() - workStartedAt - heldSlot.parkedMs(),
@@ -1035,7 +1049,7 @@ export async function runToolLoop(ctx: {
     //
     // Nothing reviews a run once it is told to answer, so the answering
     // request is bounded here. A local runtime ends its thinking at
-    // `ANSWER_THINKING` and has it answer. Behind that, and for every other
+    // `answerThinkingBudget` and has it answer. Behind that, and for every other
     // backend, thinking past `answerThinkingChars()` with not a word written
     // cuts the request (in the loop below), and a reply that ends with no
     // words gets no further either. Then one last request, always, and after
@@ -1048,7 +1062,6 @@ export async function runToolLoop(ctx: {
     // (`thinkingFields`), and a template that puts it in the system prompt
     // re-reads the whole conversation when it changes.
     const leastThinkingBody = thinkingFields(thinkingInfo?.thinking, "None");
-    const capsThinking = thinkingInfo?.nativeRuntime ?? false;
     // Set once the last request has been asked for. In an object: it is set
     // from the closure below, which the type checker cannot see into from
     // the request loop.
@@ -1058,8 +1071,9 @@ export async function runToolLoop(ctx: {
     let answerCarried = "";
     /**
      * An answering reply that came to nothing: `reply` cut short, or ended,
-     * without a word. True when the run goes on to its last request; false
-     * when it has ended here, and the caller leaves the loop.
+     * without a word (`cut` when it was still thinking then). True when the
+     * run goes on to its last request; false when it has ended here, and the
+     * caller leaves the loop.
      */
     const answerUnwritten = async (reply: { text: string; thinking: string; cut: boolean }, after: string, usage?: TurnUsage): Promise<boolean> => {
       const carried = carriedReply(reply);
@@ -1071,7 +1085,7 @@ export async function runToolLoop(ctx: {
       if (!lastAnswer.asked) {
         lastAnswer.asked = true;
         const canTurnOff = thinkingInfo?.thinking?.levels.includes("None") ?? false;
-        lastAnswer.keepLevel = capsThinking && keepsThinkingLevel({ thinking: reply.thinking, cut: reply.cut, canTurnOff });
+        lastAnswer.keepLevel = backend.capsThinking && keepsThinkingLevel({ thinking: reply.thinking, cut: reply.cut, canTurnOff });
         await persistServerNote(progressNoteText("answer", ANSWER_UNWRITTEN_REASON, carried), after);
         return true;
       }
@@ -1131,6 +1145,7 @@ export async function runToolLoop(ctx: {
           // while that run holds an inference slot that may be the deployment's
           // only one.
           const info = await modelRunInfo(model);
+          if (info?.nativeRuntime) backend.capsThinking = true;
           return {
             windowTokens: info?.windowTokens ?? null,
             loadingModel: !!info && !info.loaded,
@@ -1414,7 +1429,7 @@ export async function runToolLoop(ctx: {
               ? { toolChoice: "required" as const }
               : {}),
           thinking: lastAnswer.asked && !lastAnswer.keepLevel ? leastThinkingBody : thinkingBody,
-          ...(answerNow && capsThinking ? { thinkingBudget: lastAnswer.asked ? LAST_ANSWER_THINKING : ANSWER_THINKING } : {}),
+          ...(answerNow && backend.capsThinking ? { thinkingBudget: answerThinkingBudget(lastAnswer.asked) } : {}),
           reportProgress,
           conversationId: convId,
           // Whose run this is: a device's model is re-checked per request.
@@ -1694,7 +1709,10 @@ export async function runToolLoop(ctx: {
           const spelledOut = text.trim() !== "";
           if (spelledOut) await db.update(messages).set({ status: "cancelled" }).where(eq(messages.id, assistantMsgId));
           producer.emit({ kind: "message.end", message_id: assistantMsgId, status: spelledOut ? "cancelled" : "complete", usage: iterationUsage });
-          if (await answerUnwritten({ text, thinking, cut: false }, assistantMsgId, iterationUsage)) continue;
+          // Stopped by the backend's own length limit before a word: it did
+          // not stop thinking by itself.
+          const cut = doneResult?.finishReason === "length" && !spelledOut;
+          if (await answerUnwritten({ text, thinking, cut }, assistantMsgId, iterationUsage)) continue;
           break;
         }
         await endTurnComplete(assistantMsgId);

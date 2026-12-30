@@ -13,7 +13,6 @@ import {
   progressNoteText,
 } from "@loxaic/types";
 import {
-  ANSWER_THINKING,
   ANSWER_UNWRITTEN_REASON,
   CARRIED_REPLY_CHARS,
   DEFAULT_REVIEW_PROMPT,
@@ -25,6 +24,7 @@ import {
   REVIEW_OUTPUT_CONTRACT,
   answerOverdue,
   answerStarted,
+  answerThinkingBudget,
   answerThinkingChars,
   answerWritten,
   carriedReply,
@@ -128,6 +128,26 @@ describe("a tool call written out as text", () => {
     expect(onlyToolCallMarkup(`The answer is 42.\n${call}`)).toBe(false);
     expect(onlyToolCallMarkup(`${call}\nThat would print a brace.`)).toBe(false);
   });
+  it("ends a bracket call whose arguments never close where the answer after it starts", () => {
+    for (const reply of [
+      // A brace left out, a quote not escaped, a string never closed.
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls"\n\nThe answer is 42, as shown.',
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls"\nThe answer is 42.',
+      '[TOOL_CALLS]bash[ARGS]{"command": "echo "hi"}\n\nThe answer is 42.',
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls\n\n42.',
+    ]) expect(onlyToolCallMarkup(reply), reply).toBe(false);
+    // Cut short with nothing after it, however it was laid out.
+    for (const reply of [
+      '[TOOL_CALLS]bash[ARGS]{\n  "command": "ls",\n  "background": \n  true',
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls"\n\n',
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls"\n\n[TOOL_CALLS]bash[ARGS]{"command": "pwd"}',
+    ]) expect(onlyToolCallMarkup(reply), reply).toBe(true);
+  });
+  it("takes a word after the bracket for a tool's name only when a call follows it", () => {
+    expect(onlyToolCallMarkup("[TOOL_CALLS] Done")).toBe(false);
+    expect(onlyToolCallMarkup("[TOOL_CALLS]bash[ARGS] Done")).toBe(false);
+    expect(onlyToolCallMarkup('[TOOL_CALLS]bash{"command": "ls"}')).toBe(true);
+  });
   it("leaves the forms it does not know as answers", () => {
     expect(onlyToolCallMarkup('{"name": "bash", "arguments": {"command": "ls"}}')).toBe(false);
   });
@@ -177,7 +197,7 @@ describe("carriedReply", () => {
 });
 
 describe("the last answering request's thinking level", () => {
-  const ended = `Weighing it.${ANSWER_THINKING.message ?? ""}`;
+  const ended = `Weighing it.${answerThinkingBudget(false).message ?? ""}`;
   it("is kept where the first reply shows its backend ended the thinking", () => {
     expect(keepsThinkingLevel({ thinking: ended, cut: false, canTurnOff: true })).toBe(true);
     expect(keepsThinkingLevel({ thinking: ended, cut: false, canTurnOff: false })).toBe(true);
@@ -202,6 +222,21 @@ describe("the answer turn's thinking budget", () => {
       process.env.ANSWER_THINKING_CHARS = bad;
       expect(answerThinkingChars()).toBe(REPLY_REVIEW_CHARS);
     }
+  });
+  it("is given to the backend in tokens that are spent before the characters are", () => {
+    const tokens = () => [answerThinkingBudget(false).tokens, answerThinkingBudget(true).tokens];
+    expect(tokens()).toEqual([4_000, 256]);
+    process.env.ANSWER_THINKING_CHARS = "100000";
+    expect(tokens()).toEqual([16_666, 256]);
+    // Four characters to a token, and what is written at the limit, still fit.
+    process.env.ANSWER_THINKING_CHARS = "800";
+    expect(tokens()).toEqual([133, 133]);
+    expect(133 * 4 + (answerThinkingBudget(true).message ?? "").length).toBeLessThan(800);
+    process.env.ANSWER_THINKING_CHARS = "1";
+    expect(tokens()).toEqual([1, 1]);
+    // Never more than a device takes.
+    process.env.ANSWER_THINKING_CHARS = "1e12";
+    expect(tokens()).toEqual([1_000_000, 256]);
   });
   it("is overdue only past the budget, with not a word written", () => {
     const thinking = (n: number) => "t".repeat(n);
