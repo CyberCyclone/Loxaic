@@ -76,7 +76,7 @@ The one frontend (Expo + expo-router + gluestack-ui v5 + UniWind) for iOS, Andro
 
 - Never read a waiting approval's mode from the mode selector — the selector is the next message's mode.
 - The selector follows the thread on screen only through `followSelector` (`lib/modeSelector.ts`); never reset it to a fixed mode on load, reconnect or thread switch. A chat's selector (Manual/Auto, `chatModeOf`) starts at Auto and follows the same rules; every chat send, retry and continue carries it.
-- Every state a live run can be in has a `RunPhase` (`lib/runPhase.ts`). The run status line, the typing indicator's words and each tool card's state all come from one `threadRunView` per screen; never decide any of them elsewhere.
+- The typing indicator's words and each tool card's state come from one `threadRunView` per screen (`lib/runPhase.ts`); never decide either elsewhere. Say a run's state once: no second status for what a card, a bar or the reply already shows.
 
 ### Updates (`expo-updates.ts`)
 

@@ -71,6 +71,18 @@
     "finalText": "[Mock] counted.\n"
   },
   {
+    "match": "count for a while, then note it",
+    "steps": [
+      {
+        "tool": "bash",
+        "args": {
+          "command": "sleep 20 && touch counted-note.txt"
+        }
+      }
+    ],
+    "finalText": "[Mock] Counted and noted.\n"
+  },
+  {
     "match": "write two files, asking each time",
     "steps": [
       {

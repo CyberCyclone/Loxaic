@@ -27,6 +27,7 @@ import {
   waitForVisible,
 } from '../helpers/selectors.ts';
 import {
+  elapsedSeconds,
   getToolResults,
   goToSurface,
   listSubAgents,
@@ -95,6 +96,20 @@ describe('a permission check a person can watch, answer, stop and move', () => {
     return conversationId;
   }
 
+  /** What a check's bar first reads, in seconds; asked again only while there
+   * is no figure to read, as in a panel still sliding in. */
+  async function checkedFor(bar: string): Promise<number> {
+    let seconds = Number.NaN;
+    await browser.waitUntil(
+      async () => {
+        seconds = elapsedSeconds(await byTestId(`${bar}.elapsed`).getText().catch(() => ''));
+        return !Number.isNaN(seconds);
+      },
+      { timeout: 10_000, interval: 200, timeoutMsg: `${bar} never said how long the check has taken` },
+    );
+    return seconds;
+  }
+
   const checksOf = async (conversationId: string) =>
     (await listSubAgents(creds, conversationId)).filter((s) => s.role === 'check');
 
@@ -104,11 +119,17 @@ describe('a permission check a person can watch, answer, stop and move', () => {
     await waitForTextIn('permissionCheck.summary', 'touch classifier-slow-note.txt');
     await waitForVisible('permissionCheck.stop');
     await shot('permission-check-bar');
+    await browser.waitUntil(async () => (await checkedFor('permissionCheck')) >= 8, {
+      timeout: 30_000,
+      timeoutMsg: 'the check never read eight seconds',
+    });
 
     await tap('permissionCheck.open');
     await waitForVisible('subagent.panel');
     await waitForFreshTextCaseless('subagent.eyebrow', 'Permission check');
     await waitForVisible('subagent.check.bar');
+    // Counted from the check's start, not from when this bar appeared.
+    expect(await checkedFor('subagent.check')).toBeGreaterThanOrEqual(8);
     // The same question once: the bar under the thread is behind the panel.
     await expectNeverPresent(['permissionCheck.bar', 'subagent.check.stop']);
     await shot('permission-check-panel');

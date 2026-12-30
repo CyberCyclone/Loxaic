@@ -79,6 +79,17 @@ export interface RunNotice {
 
 export type RunNotices = Partial<Record<string, RunNotice>>
 
+/**
+ * The open run's place in line, or null once it has its slot.
+ *
+ * The run's own stream says when it queues (`run.queued`) and never when it
+ * is let in: its next event can be the result of the command a person just
+ * allowed, minutes later. The notice says so at once.
+ */
+export function placeInLine(position: number | null, notice: RunNotice | undefined): number | null {
+  return notice?.activity === 'running' ? null : position
+}
+
 /** The ids worth watching: server ids only, deduped, capped the way the
  * server caps its side (a client that kept everything it had ever seen would
  * otherwise grow the watch without limit). */

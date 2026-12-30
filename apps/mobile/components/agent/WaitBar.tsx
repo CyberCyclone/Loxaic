@@ -32,7 +32,7 @@ export function WaitBar({
   const { shown, actions } = view;
   const source = inPanel ? undefined : shown.child?.description;
   if (shown.kind === 'checking') {
-    return <CheckBar key={`check:${approvalKey(shown.wait)}`} call={shown.wait} actions={actions} source={source} testIDBase={checkTestIDBase} />;
+    return <CheckBar key={`check:${approvalKey(shown.wait)}`} call={shown.wait} actions={actions} startedAt={view.checkSince} source={source} testIDBase={checkTestIDBase} />;
   }
   const { wait } = shown;
   return (

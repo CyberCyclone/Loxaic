@@ -79,7 +79,7 @@ import { rowBadgesFor, useRunNotices } from './useRunNotices';
 import { setOpenConversation, useNoticeState } from './useNoticeState';
 import { setUnreadMarks } from './useUnread';
 import { marksFromList } from '@/lib/unreadStore';
-import type { RunNotice } from '@/lib/runWatch';
+import { placeInLine, type RunNotice } from '@/lib/runWatch';
 import { isSubAgentEvent } from '@/lib/subAgents';
 import { useRunReviewState } from './useRunReviewState';
 import { useSubAgentState } from './useSubAgentState';
@@ -1450,10 +1450,12 @@ export function useAgentSession(
   const changedFiles = useMemo(() => (activeRun ? computeChangedFiles(activeRun.msgs) : []), [activeRun]);
   const todos = useMemo(() => (activeRun ? todosInMessages(activeRun.msgs) : null), [activeRun]);
   const activeStream = activeId ? streamingByConv[activeId] : undefined;
-  const { runState, pendingApproval, reviewing, iteration, queuePosition, checking } = runLevelOf(runLevels, activeId);
+  const { pendingApproval, reviewing, iteration, checking, ...level } = runLevelOf(runLevels, activeId);
   // The server says the open thread's run waits on a person, and this device
   // has no prompt for it, one fresh look per notice — see useChatSession.
   const activeNotice = activeId ? runNotices[activeId] : undefined;
+  const queuePosition = placeInLine(level.queuePosition, activeNotice);
+  const runState: RunState = level.runState === 'queued' && queuePosition === null ? 'running' : level.runState;
   const restoring = activeId !== null && restoringApproval(activeNotice, restoreSpent[activeId], pendingApproval, null);
   useEffect(() => {
     if (!restoring || !activeId || !activeNotice) return;
