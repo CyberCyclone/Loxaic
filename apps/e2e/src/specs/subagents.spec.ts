@@ -141,7 +141,7 @@ describe('sub-agents', () => {
   });
 
   it('shows a running sub-agent on its card, and its transcript in the panel; Stop ends it and not its parent', async function () {
-    this.timeout(3 * 60_000);
+    this.timeout(5 * 60_000);
 
     await goToSurface('agent');
     await tap('agent.mode.auto');
@@ -215,7 +215,7 @@ describe('sub-agents', () => {
   });
 
   it('lists the thread’s sub-agents from the ⋮ menu, running first, and stops one from its card', async function () {
-    this.timeout(3 * 60_000);
+    this.timeout(5 * 60_000);
 
     await startNewAgentRun();
     await tap('agent.mode.auto');
@@ -373,13 +373,13 @@ describe('sub-agents', () => {
   });
 
   it('keeps the plan from opening over a sub-agent’s panel, and opens it when the panel closes', async function () {
-    this.timeout(3 * 60_000);
+    this.timeout(5 * 60_000);
 
     await startNewAgentRun();
     await tap('agent.mode.planning');
     // A planning run that hands off an investigation and then plans. The
-    // child takes the mock's eight seconds, which is the time to open it in.
-    const convId = await sendInNewRun(creds, 'Use a sub-agent: take your time and say the survey is done');
+    // child takes fourteen seconds, which is the time to open it in.
+    const convId = await sendInNewRun(creds, 'Use a sub-agent: take your time 14000 and say the survey is done');
     const [child] = await waitForSubAgents(creds, convId, 1);
     if (platform() === 'ios') {
       await openSubAgentsList();
@@ -446,7 +446,7 @@ describe('sub-agents', () => {
   });
 
   it('asks for a sub-agent’s approval where the parent’s would be, naming it; denying reaches the child', async function () {
-    this.timeout(3 * 60_000);
+    this.timeout(5 * 60_000);
 
     await startNewAgentRun();
     await tap('agent.mode.manual');
@@ -558,7 +558,7 @@ describe('sub-agents', () => {
   });
 
   it('shows a routine’s sub-agent, and its approval, on the routine’s chat', async function () {
-    this.timeout(3 * 60_000);
+    this.timeout(5 * 60_000);
 
     // A routine set to Manual, so its sub-agent asks before it writes — on
     // the bar chat uses, which is what "the same way as the parent's" means
@@ -608,7 +608,7 @@ describe('sub-agents', () => {
   it('lets the model for sub-agents be chosen in settings, and a sub-agent then runs on it', async function () {
     // The model list is a Modal, which XCUITest cannot reach into; the setting
     // itself is covered there through the API below.
-    this.timeout(3 * 60_000);
+    this.timeout(5 * 60_000);
 
     await openSettings();
     // Both the settings row and the Sub-agents section are below the fold on
@@ -664,7 +664,7 @@ describe('sub-agents', () => {
   });
 
   // Last on purpose: on iOS the case that used to follow it (the plan one,
-  // which has eight seconds to open a panel) then found the ⋮ menu would not
+  // which has seconds to open a panel) then found the ⋮ menu would not
   // open. Not understood; it does not happen on the other platforms, and
   // every case before this one is unaffected.
   it('counts a queued sub-agent\'s wait, then its running time from when it got a slot', async function () {

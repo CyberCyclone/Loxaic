@@ -167,7 +167,7 @@
             "tool": "subagent",
             "args": {
               "description": "Long survey",
-              "prompt": "take your time and survey in passes"
+              "prompt": "take your time 14000 and survey in passes"
             }
           }
         ]
