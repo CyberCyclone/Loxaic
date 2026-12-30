@@ -4,7 +4,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describeFetchError } from "./fetch-error.js";
 import { forwardPowerEvents } from "./power.js";
-import { launchSplashPageUrl, SPLASH_BACKGROUND } from "./launch-splash.js";
+import { launchSplashPageUrl, splashBackground, windowBackground } from "./launch-splash.js";
+import { chooseTheme, loadTheme } from "./theme-store.js";
 import { windowIconOptions } from "./window-icon.js";
 import { nameWindow } from "./window-title.js";
 import { DEV_SERVER_WAIT_MS, devUrls, isMetroStatus, loadDevRenderer, serverWaitingPageUrl, waitUntil } from "./dev-launch.js";
@@ -35,7 +36,7 @@ if (process.argv.includes("--headless")) {
 }
 
 async function runGui() {
-  const { app, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, shell } = await import("electron");
+  const { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, powerMonitor, shell } = await import("electron");
   const { existsSync, rmSync } = await import("node:fs");
   const { default: serve } = await import("electron-serve");
   const { startStack } = await import("./supervisor/index.js");
@@ -467,7 +468,7 @@ async function runGui() {
           width: 560,
           height: 320,
           resizable: false,
-          backgroundColor: SPLASH_BACKGROUND,
+          backgroundColor: windowBackground(true), // the waiting page is dark in both themes
           titleBarStyle: "hiddenInset",
           webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
         });
@@ -1184,6 +1185,11 @@ async function runGui() {
       return executorStateView();
     });
 
+    // ── Theme ──
+    // The choice made in Settings, for this launch's windows and the next
+    // launch's splash.
+    ipcMain.handle("loxaic:setTheme", (_event, theme) => { chooseTheme(nativeTheme, dataDir(), theme); });
+
     // ── Updates ──
     // Three fixed IPC channels, none of which takes a URL, a path, a version
     // or a channel from the renderer: the release feed is compiled in and the
@@ -1229,7 +1235,7 @@ async function runGui() {
       height: 800,
       minWidth: 900,
       minHeight: 600,
-      backgroundColor: SPLASH_BACKGROUND,
+      backgroundColor: windowBackground(nativeTheme.shouldUseDarkColors),
       titleBarStyle: "hiddenInset",
       // Centred on the sidebar's logo row (30px down). The page pads that row
       // and the header past them: apps/mobile/lib/titleBar.ts, same numbers.
@@ -1277,6 +1283,11 @@ async function runGui() {
 
   app.whenReady().then(async () => {
     registerIpc();
+    // Before any window: the splash and the window's own background read it.
+    nativeTheme.themeSource = loadTheme(dataDir());
+    nativeTheme.on("updated", () => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setBackgroundColor(windowBackground(nativeTheme.shouldUseDarkColors));
+    });
     // powerMonitor may only be used once the app is ready.
     forwardPowerEvents(powerMonitor, (state) => { mainWindow?.webContents.send("loxaic:power", state); });
     if (!isDev) {
@@ -1290,11 +1301,11 @@ async function runGui() {
         height: 300,
         resizable: false,
         frame: false,
-        backgroundColor: SPLASH_BACKGROUND,
+        backgroundColor: splashBackground(nativeTheme.shouldUseDarkColors),
         webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
       });
       nameWindow(startupSplash, appVariant().productName);
-      void startupSplash.loadURL(launchSplashPageUrl()).catch(() => undefined);
+      void startupSplash.loadURL(launchSplashPageUrl(nativeTheme.shouldUseDarkColors)).catch(() => undefined);
     }
     try {
       ({ apiBaseUrl, stack, mode: instanceMode, client: apiClient = null } = await resolveApi());
