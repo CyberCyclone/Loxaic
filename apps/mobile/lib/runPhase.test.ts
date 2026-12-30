@@ -1,115 +1,31 @@
 import { describe, expect, it } from 'vitest';
 import {
   cardKey,
-  describeCall,
-  formatPhaseElapsed,
   liveToolStates,
-  replyOutput,
-  runningCall,
-  runPhase,
+  runStatusText,
   threadRunView,
   toolCardState,
   type CardMessage,
-  type RunPhaseInput,
+  type RunStatusInput,
 } from './runPhase';
 
-const live: RunPhaseInput = { live: true, reachable: true };
-const curl = { tool: 'bash', args: { command: 'cd /tmp && curl -sL https://example.test/ggml.h | grep -n nvfp4' } };
+const live: RunStatusInput = { live: true, reachable: true };
 
-describe('runPhase', () => {
+describe('runStatusText', () => {
   it('says nothing with no run going', () => {
-    expect(runPhase({ live: false, reachable: true })).toBeNull();
-    // Not even what a run would be waiting on.
-    expect(runPhase({ live: false, reachable: true, queuePosition: 2, checking: curl })).toBeNull();
+    expect(runStatusText({ live: false, reachable: true, queuePosition: 2, loadingModel: true })).toBeUndefined();
   });
 
-  it('reads the conversation before anything has been said, then thinks or writes', () => {
-    expect(runPhase(live)).toEqual({ phase: 'reading', text: 'Reading the conversation…', working: true });
-    expect(runPhase({ ...live, output: 'thinking' })?.phase).toBe('thinking');
-    expect(runPhase({ ...live, output: 'text' })).toMatchObject({ phase: 'writing', text: 'Writing…' });
+  it('reads the conversation unless the run waits for the model', () => {
+    expect(runStatusText(live)).toBe('Reading the conversation…');
+    expect(runStatusText({ ...live, loadingModel: true })).toBe('Loading the model…');
+    expect(runStatusText({ ...live, queuePosition: 2, loadingModel: true })).toBe('Queued for the model · #2');
   });
 
-  it('names the command waiting for permission, and who asks', () => {
-    expect(runPhase({ ...live, approval: { ...curl, answering: false } })).toEqual({
-      phase: 'awaitingApproval',
-      // Cut to 60 characters, the last of them the ellipsis.
-      text: `Waiting for your permission to run ${curl.args.command.slice(0, 59)}…`,
-      working: false,
-    });
-    expect(runPhase({ ...live, approval: { ...curl, answering: false, fromSubAgent: true } })?.text).toMatch(
-      /^A sub-agent is waiting for your permission to run /,
-    );
-  });
-
-  it('says an answer is on its way until the server confirms it', () => {
-    expect(runPhase({ ...live, approval: { ...curl, answering: true } })).toEqual({
-      phase: 'answering',
-      text: 'Sending your answer…',
-      working: true,
-    });
-  });
-
-  it('names the command under the permission check', () => {
-    expect(runPhase({ ...live, checking: { tool: 'bash', args: { command: 'touch x' } } })).toEqual({
-      phase: 'checking',
-      text: 'Checking touch x before it runs (auto mode)',
-      working: true,
-    });
-  });
-
-  it('gives the place in the queue, and the model loading', () => {
-    expect(runPhase({ ...live, queuePosition: 2 })).toEqual({ phase: 'queued', text: 'Queued for the model · #2', working: false });
-    expect(runPhase({ ...live, loadingModel: true })?.phase).toBe('loadingModel');
-  });
-
-  it('names the running command, and counts the sub-agents it waits for', () => {
-    expect(runPhase({ ...live, runningTool: { tool: 'bash', args: { command: 'npm test' } } })?.text).toBe('Running npm test');
-    expect(runPhase({ ...live, subagentsRunning: 1 })?.text).toBe('Waiting for 1 sub-agent');
-    expect(runPhase({ ...live, subagentsRunning: 3, runningTool: { tool: 'subagent', args: {} } })?.text).toBe('Waiting for 3 sub-agents');
-  });
-
-  it('says a paused review, and the waits only a person ends', () => {
-    expect(runPhase({ ...live, reviewPaused: true })?.phase).toBe('reviewing');
-    expect(runPhase({ ...live, location: 'ask' })?.text).toBe('Waiting for you to share your location');
-    expect(runPhase({ ...live, location: 'other' })?.text).toBe('Waiting for a location answer on another device');
-    expect(runPhase({ ...live, questions: true })?.phase).toBe('questions');
-    expect(runPhase({ ...live, plan: true })?.phase).toBe('plan');
-  });
-
-  it('says it is fetching a request the server has and this device does not, even before the run is known', () => {
-    expect(runPhase({ live: false, reachable: true, restoring: true })).toMatchObject({ phase: 'restoring', working: true });
-  });
-
-  it('puts what the person can act on before what the run is doing', () => {
-    const everything: RunPhaseInput = {
-      ...live,
-      approval: { ...curl, answering: false },
-      checking: curl,
-      queuePosition: 1,
-      loadingModel: true,
-      subagentsRunning: 2,
-      runningTool: curl,
-      output: 'text',
-    };
-    expect(runPhase(everything)?.phase).toBe('awaitingApproval');
-    expect(runPhase({ ...everything, approval: null })?.phase).toBe('checking');
-    expect(runPhase({ ...everything, approval: null, checking: null })?.phase).toBe('queued');
-    expect(runPhase({ ...everything, approval: null, checking: null, queuePosition: null })?.phase).toBe('loadingModel');
-    expect(runPhase({ ...everything, approval: null, checking: null, queuePosition: null, loadingModel: false })?.phase).toBe('subagents');
-  });
-
-  it('puts a stop, then a lost connection, before everything', () => {
-    const waiting: RunPhaseInput = { ...live, approval: { ...curl, answering: false } };
-    expect(runPhase({ ...waiting, reachable: false })?.phase).toBe('reconnecting');
-    expect(runPhase({ ...waiting, reachable: false, stopping: true })?.phase).toBe('stopping');
-  });
-});
-
-describe('describeCall', () => {
-  it('quotes what a person recognises, on one line, cut when long', () => {
-    expect(describeCall({ tool: 'fs_write', args: { path: 'src/a.ts' } })).toBe('src/a.ts');
-    expect(describeCall({ tool: 'bash', args: { command: 'ls\n  -la' } })).toBe('ls -la');
-    expect(describeCall({ tool: 'bash', args: { command: 'x'.repeat(100) } })).toHaveLength(60);
+  it('puts a stop, then a lost connection, before the queue', () => {
+    const queued = { ...live, queuePosition: 1 };
+    expect(runStatusText({ ...queued, reachable: false })).toBe('Reconnecting to the server…');
+    expect(runStatusText({ ...queued, reachable: false, stopping: true })).toBe('Stopping…');
   });
 });
 
@@ -125,9 +41,9 @@ describe('a tool card with no result yet', () => {
       id: 'a2',
       role: 'assistant',
       tools: [
-        { tool: 'bash', callId: 'call_0', args: { command: 'npm test' } },
-        { tool: 'bash', callId: 'call_1', args: { command: 'npm run lint' } },
-        { tool: 'fs_read', callId: 'call_2', args: { path: 'notes.md' } },
+        { tool: 'bash', callId: 'call_0' },
+        { tool: 'bash', callId: 'call_1' },
+        { tool: 'fs_read', callId: 'call_2' },
       ],
     },
   ];
@@ -171,6 +87,21 @@ describe('a tool card with no result yet', () => {
     expect(states.get(cardKey('a1', 'b1'))).toBe('queued');
   });
 
+  it('runs no call while the run is in line for the model, a call just allowed included', () => {
+    const states = liveToolStates(msgs, { runLive: true, runQueued: true });
+    for (const id of ['call_0', 'call_1', 'call_2']) expect(states.get(cardKey('a2', id))).toBe('queued');
+    expect(states.get(cardKey('a0', 'call_0'))).toBe('notRun');
+    // In line is something the run said itself: it is past what it was asked.
+    const asked = liveToolStates(msgs, { runLive: true, runQueued: true, restoring: true });
+    expect(asked.get(cardKey('a2', 'call_0'))).toBe('queued');
+    // A wait that stands is still what its own call says.
+    const waiting = liveToolStates(msgs, { runLive: true, runQueued: true, awaitingCallId: 'call_0' });
+    expect(waiting.get(cardKey('a2', 'call_0'))).toBe('awaiting');
+    // A run that ended in line never runs them.
+    const ended = liveToolStates(msgs, { runLive: false, runQueued: true });
+    expect(ended.get(cardKey('a2', 'call_0'))).toBe('notRun');
+  });
+
   it('marks no call while the run is being asked what it waits on', () => {
     for (const runLive of [false, true]) {
       const states = liveToolStates(msgs, { runLive, restoring: true });
@@ -196,76 +127,43 @@ describe('a tool card with no result yet', () => {
     expect(toolCardState(false, cardKey('a2', 'call_0'), states)).toBe('running');
     expect(toolCardState(false, cardKey('a2', 'call_0'), null)).toBeNull();
   });
-
-  it('names the running call for the status line, and none behind a wait', () => {
-    expect(runningCall(msgs, liveToolStates(msgs, { runLive: true }))).toEqual({ tool: 'bash', args: { command: 'npm test' } });
-    expect(runningCall(msgs, liveToolStates(msgs, { runLive: true, awaitingCallId: 'call_0' }))).toBeNull();
-    expect(runningCall(msgs, liveToolStates(msgs, { runLive: false }))).toBeNull();
-  });
-});
-
-describe('replyOutput', () => {
-  it('is the reply’s newest output until it makes a call', () => {
-    expect(replyOutput([{ role: 'assistant', text: '', thinking: 'hmm' }])).toBe('thinking');
-    expect(replyOutput([{ role: 'assistant', text: 'Here', thinking: 'hmm' }])).toBe('text');
-    expect(replyOutput([{ role: 'assistant', text: 'Let me check', tools: [{ tool: 'bash' }] }])).toBeNull();
-    expect(replyOutput([{ role: 'user', text: 'hi' }])).toBeNull();
-    expect(replyOutput([])).toBeNull();
-  });
-});
-
-describe('formatPhaseElapsed', () => {
-  it('says seconds, then minutes, then hours', () => {
-    expect(formatPhaseElapsed(0)).toBe('0s');
-    expect(formatPhaseElapsed(59_999)).toBe('59s');
-    expect(formatPhaseElapsed(192_000)).toBe('3m 12s');
-    expect(formatPhaseElapsed(3_840_000)).toBe('1h 4m');
-    expect(formatPhaseElapsed(-5)).toBe('0s');
-  });
 });
 
 describe('threadRunView', () => {
   const msgs: CardMessage[] = [
-    { id: 'u1', role: 'user', text: 'what is nvfp4' },
-    { id: 'a1', role: 'assistant', text: 'Let me check', tools: [{ tool: 'bash', callId: 'c1', args: { command: 'curl -sL x' } }, { tool: 'bash', callId: 'c2', args: { command: 'curl -sL y' } }] },
+    { id: 'u1', role: 'user' },
+    { id: 'a1', role: 'assistant', tools: [{ tool: 'bash', callId: 'c1' }, { tool: 'bash', callId: 'c2' }] },
   ];
 
-  it('says what the run waits on, and marks the call it waits on and the one queued behind it', () => {
-    const { phase, cards } = threadRunView({ msgs, live: true, reachable: true, approval: { callId: 'c1', tool: 'bash', args: { command: 'curl -sL x' } } });
-    expect(phase).toMatchObject({ phase: 'awaitingApproval', text: 'Waiting for your permission to run curl -sL x' });
+  it('marks the call the run waits on, and the one queued behind it', () => {
+    const { cards } = threadRunView({ msgs, live: true, reachable: true, approval: { callId: 'c1' } });
     expect(cards.get(cardKey('a1', 'c1'))).toBe('awaiting');
     // The second call has not been asked about yet: it waits its turn.
     expect(cards.get(cardKey('a1', 'c2'))).toBe('queued');
   });
 
-  it('names the checked command from the thread', () => {
-    const { phase, cards } = threadRunView({ msgs, live: true, reachable: true, checking: { callId: 'c2', tool: 'bash' } });
-    expect(phase?.text).toBe('Checking curl -sL y before it runs (auto mode)');
+  it('marks the call under the permission check', () => {
+    const { cards } = threadRunView({ msgs, live: true, reachable: true, checking: { callId: 'c2' } });
     expect(cards.get(cardKey('a1', 'c2'))).toBe('checking');
   });
 
-  it('leaves a sub-agent’s approval off this thread’s cards', () => {
-    const { phase, cards } = threadRunView({
-      msgs,
-      live: true,
-      reachable: true,
-      approval: { callId: 'c1', tool: 'fs_write', args: { path: 'notes.md' } },
-      approvalFromSubAgent: true,
-    });
-    expect(phase?.text).toBe('A sub-agent is waiting for your permission to run notes.md');
-    expect(cards.get(cardKey('a1', 'c1'))).toBe('running');
+  it('says the run is queued, and no call is running until it has its slot', () => {
+    const queued = threadRunView({ msgs, live: true, reachable: true, queuePosition: 1 });
+    expect(queued.statusText).toBe('Queued for the model · #1');
+    expect(queued.cards.get(cardKey('a1', 'c1'))).toBe('queued');
+    const admitted = threadRunView({ msgs, live: true, reachable: true, queuePosition: null });
+    expect(admitted.cards.get(cardKey('a1', 'c1'))).toBe('running');
   });
 
   it('marks no call while it fetches what the run waits on, even before the run is known', () => {
-    const { phase, cards } = threadRunView({ msgs, live: false, reachable: true, restoring: true });
-    expect(phase?.phase).toBe('restoring');
+    const { cards } = threadRunView({ msgs, live: false, reachable: true, restoring: true });
     expect(cards.has(cardKey('a1', 'c1'))).toBe(false);
     expect(cards.has(cardKey('a1', 'c2'))).toBe(false);
   });
 
   it('says nothing, and no call will run, once the run is over', () => {
-    const { phase, cards } = threadRunView({ msgs, live: false, reachable: true });
-    expect(phase).toBeNull();
+    const { statusText, cards } = threadRunView({ msgs, live: false, reachable: true });
+    expect(statusText).toBeUndefined();
     expect(cards.get(cardKey('a1', 'c1'))).toBe('notRun');
   });
 });

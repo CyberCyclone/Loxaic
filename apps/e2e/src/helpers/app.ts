@@ -722,13 +722,15 @@ export async function closeThreadKeyboard(): Promise<void> {
   if (!there) return;
   await list.click().catch(() => undefined);
   // The tap lands in the middle of the sliver of list above the keyboard,
-  // which can be a progress review's card by then (a fast run is reviewed
-  // within a second of the send): that opens the review's panel over the
-  // thread. Closed again, so the thread is what the spec goes on to read.
+  // which can be a card by then (a fast run is reviewed, or starts its
+  // sub-agent, within a second of the send): that opens the card's panel over
+  // the thread. Closed again, so the thread is what the spec goes on to read.
   await browser.pause(400);
-  if (await isVisible('review.close').catch(() => false)) {
-    await tap('review.close');
-    await waitForAbsent('review.close');
+  for (const close of ['review.close', 'subagent.close']) {
+    if (await isVisible(close).catch(() => false)) {
+      await tap(close);
+      await waitForAbsent(close);
+    }
   }
 }
 

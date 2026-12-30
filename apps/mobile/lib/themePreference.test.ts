@@ -58,11 +58,12 @@ describe('themePreference on native', () => {
   it('adopts the stored preference once storage has hydrated', async () => {
     // The bug this store exists to fix: the first read runs before
     // hydrateStorage() has filled the cache, latches the default, and the
-    // stored choice is never seen again — the app reverts to dark on relaunch.
+    // stored choice is never seen again — the app reverts to the default on
+    // relaunch.
     asyncStore.set('loxaic-theme', 'light');
 
     // First read, pre-hydration: the cache is empty, so it sees the default.
-    expect(themePreference()).toBe('dark');
+    expect(themePreference()).toBe('system');
     const unsubscribe = subscribeThemePreference(() => undefined);
 
     await hydrateStorage();
@@ -71,14 +72,14 @@ describe('themePreference on native', () => {
   });
 
   it('notifies subscribers when it adopts the stored preference', async () => {
-    asyncStore.set('loxaic-theme', 'system');
+    asyncStore.set('loxaic-theme', 'dark');
     let seen = 0;
     const unsubscribe = subscribeThemePreference(() => { seen += 1; });
     expect(seen).toBe(0);
 
     await hydrateStorage();
     expect(seen).toBe(1);
-    expect(themePreference()).toBe('system');
+    expect(themePreference()).toBe('dark');
     unsubscribe();
   });
 
@@ -89,7 +90,7 @@ describe('themePreference on native', () => {
     // registers the adoption watcher (watch(), from a mounting component),
     // so without it there would be no re-read and nothing to clobber with.
     asyncStore.set('loxaic-theme', 'light');
-    expect(themePreference()).toBe('dark'); // first read latches the default
+    expect(themePreference()).toBe('system'); // first read latches the default
     const unsubscribe = subscribeThemePreference(() => undefined);
 
     const hydrating = hydrateStorage(); // the read of 'light' is in flight
@@ -105,14 +106,14 @@ describe('themePreference on native', () => {
     asyncStore.set('loxaic-theme', 'solarized');
     const unsubscribe = subscribeThemePreference(() => undefined);
     await hydrateStorage();
-    expect(themePreference()).toBe('dark');
+    expect(themePreference()).toBe('system');
     unsubscribe();
   });
 
-  it('keeps the default when nothing is stored', async () => {
+  it('follows the system when nothing is stored', async () => {
     const unsubscribe = subscribeThemePreference(() => undefined);
     await hydrateStorage();
-    expect(themePreference()).toBe('dark');
+    expect(themePreference()).toBe('system');
     unsubscribe();
   });
 });

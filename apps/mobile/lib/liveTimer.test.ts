@@ -60,7 +60,7 @@ describe('when the typing indicator speaks for the newest message', () => {
     expect(typingIndicatorFor({ role: 'assistant', text: '' }, idle)).toBe(true);
   });
 
-  it('not once the reply has thinking or text of its own', () => {
+  it('not once the reply has thinking or text of its own, and no calls', () => {
     expect(typingIndicatorFor({ role: 'assistant', text: '', thinking: 'hm' }, idle)).toBe(false);
     expect(typingIndicatorFor({ role: 'assistant', text: 'ok' }, { queuePosition: 2 })).toBe(false);
   });
@@ -74,6 +74,15 @@ describe('when the typing indicator speaks for the newest message', () => {
     expect(typingIndicatorFor(toolOnly, { loadingModel: true })).toBe(true);
     // And the row stays: the two decisions are separate.
     expect(isEmptyGenerating(toolOnly)).toBe(false);
+  });
+
+  it('for a reply that wrote or thought before its calls, when the run is back in the queue or loading', () => {
+    for (const reply of [{ ...toolOnly, text: 'Let me write that.' }, { ...toolOnly, thinking: 'hm' }]) {
+      expect(typingIndicatorFor(reply, { queuePosition: 1 })).toBe(true);
+      expect(typingIndicatorFor(reply, { loadingModel: true })).toBe(true);
+      // Its tools simply running is the cards' to say.
+      expect(typingIndicatorFor(reply, idle)).toBe(false);
+    }
   });
 
   it('never for a compaction, whose card is its face', () => {

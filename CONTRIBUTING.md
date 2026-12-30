@@ -33,8 +33,11 @@ Thanks for taking the time. Bug reports, fixes and features are all welcome.
    `AGENTS.md`, [`apps/e2e/AGENTS.md`](apps/e2e/AGENTS.md) and
    [`apps/e2e/README.md`](apps/e2e/README.md). If a change is not
    user-visible, say so in the pull request instead.
-5. Open the pull request against `dev` and fill in the template. CI (lint, typecheck, the Go
-   sidecar build and the test suite) has to pass before it can merge.
+5. Open the pull request against `dev` as a draft and fill in the template. CI (lint,
+   typecheck, the Go sidecar build and the test suite) has to pass before it can merge. Mark
+   it ready for review once it is finished and CI is green: that is what starts the review.
+   Commits pushed after that are not reviewed, so convert it back to a draft before pushing
+   more, and mark it ready again once CI is green.
 
 ## Sign your commits (DCO)
 

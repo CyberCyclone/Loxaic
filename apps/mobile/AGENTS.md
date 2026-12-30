@@ -21,7 +21,7 @@ The one frontend (Expo + expo-router + gluestack-ui v5 + UniWind) for iOS, Andro
 
 ## Styling and layout
 
-- UI colours use semantic gluestack tokens only (`text-foreground`, `bg-primary`), never numbered Tailwind colours or hex in `className`. Exception: SVG fills/strokes take literal hex — `react-native-svg` cannot resolve CSS variables (see `ContextRing`). Tokens live in `global.css` (Tailwind v4 `@theme inline`, `@variant light`/`dark`); dark is the default.
+- UI colours use semantic gluestack tokens only (`text-foreground`, `bg-primary`), never numbered Tailwind colours or hex in `className`. Exception: SVG fills/strokes take literal hex — `react-native-svg` cannot resolve CSS variables (see `ContextRing`). Tokens live in `global.css` (Tailwind v4 `@theme inline`, `@variant light`/`dark`); the default follows the system.
 - gluestack puts `min-h-0` on every `Box`/`VStack`, so a column taller than its parent compresses its children into each other rather than overflowing. Anything that can outgrow the screen sits in a `ScrollView` (`style={{flex: 1, minHeight: 0}}`).
 - RN views default to `flexShrink: 0`. A data-derived label beside a control needs `min-w-0 shrink` plus truncation on the label and `shrink-0` on the control, or the label covers the control.
 - To truncate a gluestack `Text` on web use `TRUNCATE_TEXT` from `lib/truncate.ts` plus `min-w-0` on the flex parent. `numberOfLines` is inert there, and the `truncate` class half-works: its `nowrap` loses to the base inline `whitespace-pre-wrap`.
@@ -76,7 +76,7 @@ The one frontend (Expo + expo-router + gluestack-ui v5 + UniWind) for iOS, Andro
 
 - Never read a waiting approval's mode from the mode selector — the selector is the next message's mode.
 - The selector follows the thread on screen only through `followSelector` (`lib/modeSelector.ts`); never reset it to a fixed mode on load, reconnect or thread switch. A chat's selector (Manual/Auto, `chatModeOf`) starts at Auto and follows the same rules; every chat send, retry and continue carries it.
-- Every state a live run can be in has a `RunPhase` (`lib/runPhase.ts`). The run status line, the typing indicator's words and each tool card's state all come from one `threadRunView` per screen; never decide any of them elsewhere.
+- The typing indicator's words and each tool card's state come from one `threadRunView` per screen (`lib/runPhase.ts`); never decide either elsewhere. Say a run's state once: no second status for what a card, a bar or the reply already shows.
 
 ### Updates (`expo-updates.ts`)
 
