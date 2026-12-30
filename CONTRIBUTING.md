@@ -36,6 +36,8 @@ Thanks for taking the time. Bug reports, fixes and features are all welcome.
 5. Open the pull request against `dev` as a draft and fill in the template. CI (lint,
    typecheck, the Go sidecar build and the test suite) has to pass before it can merge. Mark
    it ready for review once it is finished and CI is green: that is what starts the review.
+   Commits pushed after that are not reviewed, so convert it back to a draft before pushing
+   more, and mark it ready again once CI is green.
 
 ## Sign your commits (DCO)
 

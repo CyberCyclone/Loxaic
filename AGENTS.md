@@ -60,7 +60,7 @@ Every pull request carries unit tests and end-to-end tests for what it changes, 
 
 - Target `dev`, the trunk and default branch. `master` and `beta` are release pointers moved only by `release.yml`; a hotfix PR to `master` is the one exception.
 - Open every PR as a draft (`gh pr create --draft`). Mark it ready (`gh pr ready <n>`) only when it is finished and verified, its CI is green and no owner decision is open; a stacked PR stays a draft until its parent merges. Then retarget it to `dev`, rebase it and push: CI runs only on a PR based on `dev` or `master`, and retargeting alone does not start it.
-- The automated review runs once: when a PR is marked ready, or opened ready (as Dependabot's always are). A push starts nothing, so code pushed after the last review is unreviewed: put the PR back to draft before pushing it (`gh pr ready <n> --undo`), and mark it ready again once CI is green.
+- The automated review runs once: when a PR is marked ready, or opened ready (as Dependabot's always are). A push starts nothing, so code pushed after the last review is unreviewed: put the PR back to draft before pushing it (`gh pr ready <n> --undo`), and mark it ready again once CI is green. Dependabot does neither: if it pushed since its review, do both before merging and wait for the new review.
 - Keep changes minimal and in the surrounding style; add a dependency only with a reason.
 - Never push a `v*` tag: releases are cut by the owner (only admins can create them).
 - Sign off every commit (`git commit -s`); the DCO check enforces it, agents included.

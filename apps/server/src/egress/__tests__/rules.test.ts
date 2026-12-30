@@ -244,6 +244,13 @@ describe("checkGraphql", () => {
     }
   });
 
+  it.each(["markPullRequestReadyForReview", "convertPullRequestToDraft"])("allows %s on its own pull request only", async (name) => {
+    expect(await check(one(name), { input: { pullRequestId: "PR_own" } })).toEqual({ allow: true });
+    for (const id of ["PR_other", "PR_fork", "PR_elsewhere", "I_here"]) {
+      expect((await check(one(name), { input: { pullRequestId: id } })).allow, id).toBe(false);
+    }
+  });
+
   it.each([
     "mergePullRequest",
     "closePullRequest",
