@@ -112,6 +112,11 @@ export const REVIEW_LINGER_SLOW_PROMPT = 'review-linger: take the slow review dr
 /** An agent run whose one sub-agent gets stuck; the parent's own wrap-up. */
 export const REVIEW_SUBAGENT_PROMPT = 'Delegate a stuck investigation.';
 export const REVIEW_SUBAGENT_DONE = 'Parent finished after the report';
+/** The same, but the sub-agent's model goes away while it answers. */
+export const REVIEW_DROPPED_SUBAGENT_PROMPT = 'Delegate an investigation that drops out.';
+export const REVIEW_DROPPED_SUBAGENT_DONE = 'Parent carried on without it';
+/** What the mock had thought by then. */
+export const REVIEW_DROPPED_THOUGHT = 'The drill logs end at step six.';
 
 /** What the mock answers with once it is told to stop using tools — the
  * evidence that "answer now" really did send `tool_choice: "none"`. */

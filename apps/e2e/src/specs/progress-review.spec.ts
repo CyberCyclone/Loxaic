@@ -42,6 +42,9 @@ import {
   REVIEW_STEADY_PROMPT,
   REVIEW_STUCK_PROMPT,
   REVIEW_STUCK_SLOW_PROMPT,
+  REVIEW_DROPPED_SUBAGENT_DONE,
+  REVIEW_DROPPED_SUBAGENT_PROMPT,
+  REVIEW_DROPPED_THOUGHT,
   REVIEW_SUBAGENT_DONE,
   REVIEW_SUBAGENT_PROMPT,
   REVIEW_THINKS_AT_ANY_LEVEL_PROMPT,
@@ -628,6 +631,23 @@ describe('the progress review', () => {
     await tap('subagent.panel.review.back');
     await waitForAbsent('review.panel.verdict');
     await waitForVisible(`review.card.${review.id}.open`);
+    await tap('subagent.close');
+  });
+
+  it("hands a parent what its sub-agent had worked out when the model goes away before the answer", async function () {
+    this.timeout(3 * 60_000);
+    const conversationId = await runIn(creds, 'agent', REVIEW_DROPPED_SUBAGENT_PROMPT);
+    await waitForRunDone(creds, conversationId, 150_000);
+    await waitForTextIn('chat.messageList', REVIEW_DROPPED_SUBAGENT_DONE, 60_000);
+    const [report] = await getToolResults(creds, conversationId);
+    expect(report.ok).toBe(false);
+    expect(report.output).toContain('This sub-agent failed');
+    expect(report.output).toContain(REVIEW_DROPPED_THOUGHT);
+    // The sub-agent's own thread still says its reply failed.
+    const [child] = await waitForSubAgents(creds, conversationId, 1);
+    await tap(`subagent.card.${child.call_id}.open`);
+    await waitForFreshText('subagent.panel.error', 'The mock lost its connection.', 30_000);
+    await shot('progress-review-subagent-dropped');
     await tap('subagent.close');
   });
 });

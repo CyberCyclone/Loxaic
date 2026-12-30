@@ -518,6 +518,12 @@ const MOCK_SPELLED_CALL_MATCH = /\bwrite the call out as text\b/i;
 const MOCK_SPELLED_CALL_ONCE_MATCH = /\bwrite the call out as text once\b/i;
 const MOCK_SPELLED_CALL = "<tool_call>\n<function=bash>\n<parameter=command>\npython3 /tmp/solve.py\n</parameter>\n</function>\n</tool_call>";
 
+/** A prompt the mock starts to answer, once its tools are switched off, and
+ * then fails: a backend that goes away while a run told to stop is thinking
+ * its answer through. */
+const MOCK_DROPS_ANSWER_MATCH = /\blose the connection when told to answer\b/i;
+const MOCK_DROPPED_THOUGHT = "The drill logs end at step six.";
+
 /** A prompt whose tool call the mock makes without a word first. Real models
  * do this all the time; the mock's preamble meant no spec ever saw a reply
  * that is only a tool call, which the thread renders differently. */
@@ -1028,6 +1034,9 @@ async function* mockStream(
         function: { name: t.name, arguments: JSON.stringify(t.args) },
       });
     }
+  } else if (noTools && MOCK_DROPS_ANSWER_MATCH.test(prompt)) {
+    yield { type: "thinking", content: MOCK_DROPPED_THOUGHT };
+    throw new Error("The mock lost its connection.");
   } else if (
     MOCK_RUMINATE_MATCH.test(prompt) &&
     (options.thinking?.reasoning_effort !== "none" || MOCK_RUMINATE_ANY_LEVEL_MATCH.test(prompt) || MOCK_RUMINATE_ALWAYS_MATCH.test(prompt))
