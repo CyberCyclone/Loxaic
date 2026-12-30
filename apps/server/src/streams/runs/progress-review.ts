@@ -214,16 +214,23 @@ export const CARRIED_REPLY_CHARS = 6_000;
  * token, which adds nothing. Goes into a persisted row, so everything here is
  * a function of the reply alone.
  */
-export function carriedReply(reply: { text: string; thinking: string; call?: WritingCall }): string {
+export function carriedReply(reply: { text: string; thinking: string; calls?: readonly WritingCall[] }): string {
   const end = (said: string): string => (said.length > CARRIED_REPLY_CHARS ? `[…] ${said.slice(said.length - CARRIED_REPLY_CHARS).trimStart()}` : said);
   const thinking = reply.thinking.trim();
   const text = reply.text.trim();
   const parts: string[] = [];
   if (thinking) parts.push(`Your reply was interrupted. Its thinking ended with:\n${end(thinking)}`);
   if (text) parts.push(`${thinking ? "It" : "Your reply was interrupted. It"} had written:\n${end(text)}`);
-  if (reply.call) {
-    const n = String(reply.call.text.length);
-    parts.push(`${parts.length > 0 ? "It" : "Your reply was interrupted. It"} was writing a call to ${reply.call.tool}, cut off after ${n} characters. That call never ran.`);
+  const calls = reply.calls ?? [];
+  const last = calls.at(-1);
+  if (last) {
+    const n = String(last.text.length);
+    // Every one of them: the row that held them is never replayed, and thinking
+    // that speaks of a file it was writing reads as if the file were there.
+    parts.push(
+      `${parts.length > 0 ? "It" : "Your reply was interrupted. It"} was writing a call to ${last.tool}, cut off after ${n} characters` +
+        (calls.length === 1 ? ". That call never ran." : `, and had written ${plural(calls.length - 1, "call")} before it (${callNames(calls.slice(0, -1))}). None of them ran.`),
+    );
   }
   return parts.join("\n\n");
 }
@@ -516,7 +523,8 @@ export function worthPausingFor(trigger: "time" | "steps", contextTokens: number
 
 /** One finished step, as the digest describes it. */
 export interface DigestStep {
-  calls: { tool: string; args: string; result: string; ok: boolean }[];
+  /** `notStarted`: refused, denied or skipped, so it did nothing at all. */
+  calls: { tool: string; args: string; result: string; ok: boolean; notStarted?: boolean }[];
   /** How long its tools ran, less every wait for a person or a slot. Never the
    * model's own time, which says how fast the machine is. */
   toolMs: number;
@@ -561,8 +569,25 @@ function minutes(ms: number): string {
 
 /** A tool call a reply is still writing: the tool, and its arguments so far. */
 export interface WritingCall {
+  /** As `toolLabel` gives it. */
   tool: string;
   text: string;
+}
+
+/**
+ * A tool's name as a model wrote it, fit to be said: in the thread, to the
+ * reviewer and in a note that every later turn replays. It has not been looked
+ * up yet, and comes from whatever serves the model, someone else's device
+ * included, so it is held to one short word.
+ */
+export function toolLabel(name: string): string {
+  return name.replace(/[^\w.:/-]+/g, "_").slice(0, 100) || "a tool";
+}
+
+/** Calls by name, the first few. */
+function callNames(calls: readonly WritingCall[]): string {
+  const SHOWN = 8;
+  return calls.slice(0, SHOWN).map((c) => c.tool).join(", ") + (calls.length > SHOWN ? ` and ${String(calls.length - SHOWN)} more` : "");
 }
 
 /** What a run has to show for itself so far, beyond its last few steps. */
@@ -787,7 +812,7 @@ export function reviewDigest(input: {
   earlier: readonly PastReview[];
   /** The reply being written right now, for a review taken mid-reply: how
    * long it has been going, and everything it has thought and said so far. */
-  inFlight?: { text: string; thinking: string; call?: WritingCall } | null;
+  inFlight?: { text: string; thinking: string; calls?: readonly WritingCall[] } | null;
 }): string {
   const { work } = input;
   const out: string[] = [];
@@ -854,10 +879,13 @@ export function reviewDigest(input: {
     // tool, and without a sentence of it repeated. Its end alone looks like
     // work; its start, middle and end side by side show whether it has moved.
     const t = live.thinking.trim();
+    const call = live.calls?.at(-1);
+    const before = live.calls?.slice(0, -1) ?? [];
     out.push("");
     out.push(
       `## The reply it is writing now: step ${String(work.step + 1)}, ` +
-        `${String(t.length)} characters of thinking, ${live.call ? `now writing a call to ${live.call.tool}` : "no tool call yet"}`,
+        `${String(t.length)} characters of thinking, ${call ? `now writing a call to ${call.tool}` : "no tool call yet"}` +
+        (before.length > 0 ? `, after ${plural(before.length, "call")} in the same reply (${callNames(before)}), none of them run yet` : ""),
     );
     // Three excerpts can each land on different words of a reply that is
     // going round between two paragraphs; this cannot.
@@ -876,11 +904,11 @@ export function reviewDigest(input: {
       out.push("### Its thinking now");
       out.push(`[…] ${t.slice(t.length - REPLY_END_CHARS)}`);
     }
-    if (live.call) {
+    if (call) {
       // A long file is long; a call that never ends goes on saying the same.
-      const c = live.call.text;
+      const c = call.text;
       const again = repeatedShare(c);
-      out.push(`### The call it is writing: ${live.call.tool}, ${String(c.length)} characters of arguments so far, not run`);
+      out.push(`### The call it is writing: ${call.tool}, ${String(c.length)} characters of arguments so far, not run`);
       if (again >= REPEATED_SHARE_SHOWN) {
         // Said with what it can mean: given the figure alone, a real reviewer
         // cut a fixtures file that was 60% repeats every time it was asked.
@@ -1171,8 +1199,9 @@ export interface ReviewModel {
 export interface LiveRequest {
   text: string;
   thinking: string;
-  /** The tool call it is writing, once it has begun one. */
-  call?: WritingCall;
+  /** The tool calls it has written, the last one still being written: none of
+   * them has run. */
+  calls?: readonly WritingCall[];
   startedAt: number;
 }
 
@@ -1186,11 +1215,16 @@ export interface LiveRequest {
  * model began the whole document again. A reply that is still only thinking
  * has delivered nothing, and is reviewed and cut as ever. So is one that wrote
  * a line and went on to a tool call: that line was no answer, and one run sat
- * for four hours behind one while nothing looked at it.
+ * for four hours behind one while nothing looked at it. Longer words before a
+ * call are an answer all the same.
  */
-export function answerStarted(reply: { text: string; call?: WritingCall }): boolean {
-  return reply.text.trim() !== "" && !reply.call;
+export function answerStarted(reply: { text: string; calls?: readonly WritingCall[] }): boolean {
+  const said = reply.text.trim().length;
+  return reply.calls?.length ? said > LEAD_IN_CHARS : said > 0;
 }
+
+/** The most a reply says ahead of a tool call without it being an answer. */
+export const LEAD_IN_CHARS = 1_000;
 
 /** How soon a look that could do nothing is tried again. */
 const RECHECK_MS = 30_000;
@@ -1346,6 +1380,7 @@ export class ProgressReviewer {
    * its todo list. Kept here and not read from the prompt, which a compaction
    * empties. */
   private noteWork(call: DigestStep["calls"][number]): void {
+    if (call.notStarted) return;
     // Counted however it ended: a command that rewrote three files and then ran
     // a failing test is a failed call.
     if (call.tool === "bash") this.shell.push(this.stepsDone);
@@ -1522,7 +1557,7 @@ export class ProgressReviewer {
         thinkingTail: this.thinkingTail,
         contextTokens: this.contextTokens,
         earlier: this.earlier,
-        inFlight: live ? { text: live.text, thinking: live.thinking, ...(live.call ? { call: live.call } : {}) } : null,
+        inFlight: live ? { text: live.text, thinking: live.thinking, ...(live.calls ? { calls: live.calls } : {}) } : null,
       }),
     );
     // Taken with the digest: finding a reviewer can take a moment, and what the
@@ -1694,7 +1729,13 @@ export class ProgressReviewer {
     const now = live();
     // The answer is arriving: nothing reviews it, on either cadence.
     if (answerStarted(now)) return;
-    const written = now.thinking.length + now.text.length + (now.call?.text.length ?? 0);
+    // Decided while the reply was a line of words, which it is not any more.
+    if (this.hasDecision()) {
+      this.interrupt?.();
+      return;
+    }
+    // Every call: the size of the one being written starts again with each.
+    const written = now.thinking.length + (now.calls ?? []).reduce((sum, call) => sum + call.text.length, 0);
     const timeDue = workedMs - this.workedAtLast >= this.opts.prefs.everyMs;
     const due = timeDue || replyReviewDue(written, seen.chars);
     if (!due) return;

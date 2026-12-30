@@ -121,7 +121,8 @@ export function checkStreamEvent(raw: unknown): StreamEvent | null {
     }
     case "tool_args": {
       const content = text(raw.content);
-      const tool = text(raw.tool);
+      // As long as `checkToolCalls` lets the finished call's name be.
+      const tool = text(raw.tool, 256);
       const index = count(raw.index);
       return content === null || tool === null || index === null ? null : { type: "tool_args", index, tool, content };
     }

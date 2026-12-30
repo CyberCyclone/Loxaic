@@ -355,6 +355,17 @@ describe("ProgressReviewer", () => {
     expect(m.records[1].digest).toContain("it also ran 1 shell command and 2 sub-agents, and what those changed is not known here.");
   });
 
+  it("does not count a command that was never let run as work", async () => {
+    const m = await track(make({}));
+    m.step();
+    await m.reviewer.atStepEnd();
+    const denied = { tool: "bash", args: "{}", result: "User denied this tool call.", ok: false, notStarted: true };
+    m.reviewer.recordStep({ calls: [denied, { ...denied, tool: "subagent" }], toolMs: 1, thinkingChars: 0, completionTokens: 1 }, { text: "", thinking: "", contextTokens: 1_000 });
+    await m.reviewer.atStepEnd();
+    expect(m.records[1].digest).toContain("no todo item done.");
+    expect(m.records[1].digest).not.toContain("it also ran");
+  });
+
   it("starts from an earlier turn's todo list only while it has work left in it", async () => {
     const list = (last: "completed" | "pending"): Todo[] => [
       { id: "1", text: "Earlier work", status: "completed" },
@@ -526,8 +537,8 @@ describe("ProgressReviewer", () => {
     const interrupt = vi.fn();
     reviewer.interrupt = interrupt;
     const words = "Let me write it.";
-    const call = { tool: "fs_write", text: "x".repeat(REPLY_REVIEW_CHARS - words.length - 1) };
-    const stop = reviewer.watchRequest(() => ({ text: words, thinking: "", call, startedAt: Date.now() }));
+    const call = { tool: "fs_write", text: "x".repeat(REPLY_REVIEW_CHARS - 1) };
+    const stop = reviewer.watchRequest(() => ({ text: words, thinking: "", calls: [call], startedAt: Date.now() }));
     await new Promise((r) => setTimeout(r, 500));
     // Words before a call and a long file are both ordinary: not yet.
     expect(events).toEqual([]);
@@ -536,6 +547,39 @@ describe("ProgressReviewer", () => {
     stop();
     expect(records[0]).toMatchObject({ trigger: "in-reply", verdict: "stuck", action: "steer" });
     expect(records[0].digest).toContain("### The call it is writing: fs_write");
+  });
+
+  it("counts every call of a reply towards its size, and none of its words", async () => {
+    const { reviewer, events } = await track(make({ slots: 2, everySteps: 500 }));
+    const part = { tool: "fs_write", text: "z".repeat(REPLY_REVIEW_CHARS / 3) };
+    let calls = [part, part];
+    // Two thirds of the size in calls, and words that would make up the rest.
+    const stop = reviewer.watchRequest(() => ({ text: "x".repeat(900), thinking: "y".repeat(REPLY_REVIEW_CHARS / 3 - 100), calls, startedAt: Date.now() }));
+    await new Promise((r) => setTimeout(r, 400));
+    expect(events).toEqual([]);
+    calls = [part, part, part];
+    await waitFor("the review", () => ended(events).length === 1);
+    stop();
+  });
+
+  it("acts on a waiting decision once a line of words turns out to lead into a call", async () => {
+    const { reviewer, events, step } = await track(make({ slots: 2 }));
+    const interrupt = vi.fn();
+    reviewer.interrupt = interrupt;
+    const reply = { text: "Let me look.", calls: [] as { tool: string; text: string }[] };
+    const stop = reviewer.watchRequest(() => ({ ...reply, thinking: "", startedAt: Date.now() }));
+    step();
+    await reviewer.atStepEnd();
+    await waitFor("the decision", () => ended(events).length === 1);
+    // Words so far: they may be the answer, and are left to it.
+    await new Promise((r) => setTimeout(r, 300));
+    expect(interrupt).not.toHaveBeenCalled();
+    reply.calls = [{ tool: "bash", text: "{" }];
+    await waitFor("the reply to be cut", () => interrupt.mock.calls.length > 0);
+    stop();
+    // And no second check began on a digest that says it was told.
+    expect(events.filter((e) => e.kind === "run.review.start")).toHaveLength(1);
+    expect(reviewer.takeReady()).toMatchObject({ action: "steer" });
   });
 
   it("does not cut a reply that began its answer while the review of its thinking ran", async () => {

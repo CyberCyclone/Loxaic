@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { v4 as uuid } from "uuid";
 import { and, db, eq, inArray } from "@loxaic/db";
-import { conversations, messages, runReviews, usageRecords, user, userPrefs } from "@loxaic/db/schema";
+import { commandRules, conversations, messages, runReviews, usageRecords, user, userPrefs } from "@loxaic/db/schema";
 import {
   PLAN_ACCEPTED_MESSAGE,
   SUBAGENT_TOOL_NAME,
@@ -69,6 +69,7 @@ describe("progress review", () => {
       await db.delete(conversations).where(eq(conversations.id, id));
     }
     await db.delete(userPrefs).where(eq(userPrefs.userId, userId));
+    await db.delete(commandRules).where(eq(commandRules.userId, userId));
     await db.delete(user).where(eq(user.id, userId));
     delete process.env.MOCK_SCENARIOS_FILE;
     __resetMockScenariosForTest();
@@ -717,6 +718,19 @@ describe("progress review", () => {
     expect(childRows.filter((r) => r.authorType === "tool")).toHaveLength(7);
     expect(textOf(childRows.at(-1)?.content)).toContain("child finished its work");
     expect((await getStreamBroker().getMeta(streamId))?.status).toBe("complete");
+  });
+
+  it("tells the reviewer of the sub-agents that ran and not of the commands that were refused", async () => {
+    await db.insert(commandRules).values({ userId, pattern: "touch *", action: "deny", source: "settings" });
+    const bash = { tool: "bash", args: { command: "touch a.txt" } };
+    const sub = { tool: SUBAGENT_TOOL_NAME, args: { description: "Dig", prompt: "look around" } };
+    useScenarios([{ match: "review-stuck: hand off", steps: [...steps(3), sub, bash, bash, ...steps(3)], finalText: "[Mock] never reached.\n" }]);
+    const convId = await newConversation();
+    await run("review-stuck: hand off", convId);
+    const [, second] = await recordsOf(convId);
+    expect(second.digest).toContain("it also ran 1 sub-agent, and what those changed is not known here");
+    // Both were refused by the rule, which the steps below it still show.
+    expect(second.digest.match(/- bash /g)).toHaveLength(2);
   });
 
   it("redirects a stuck sub-agent, then has it report, and its parent carries on", async () => {

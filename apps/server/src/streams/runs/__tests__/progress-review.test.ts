@@ -27,6 +27,8 @@ import {
   answerThinkingBudget,
   answerThinkingChars,
   answerWritten,
+  LEAD_IN_CHARS,
+  toolLabel,
   carriedReply,
   gotAsFar,
   clampProgressCheckMs,
@@ -98,13 +100,34 @@ describe("answerStarted", () => {
 describe("a reply writing a tool call", () => {
   const call = { tool: "fs_write", text: '{"path":"a.ts"' };
   it("has not started its answer, whatever it said on the way", () => {
-    expect(answerStarted({ text: "Let me verify that.", call })).toBe(false);
+    expect(answerStarted({ text: "Let me verify that.", calls: [call] })).toBe(false);
     expect(answerStarted({ text: "Let me verify that." })).toBe(true);
+    expect(answerStarted({ text: "Let me verify that.", calls: [] })).toBe(true);
+  });
+  it("has written its answer when it said more than a lead-in, call or no call", () => {
+    expect(answerStarted({ text: "x".repeat(LEAD_IN_CHARS), calls: [call] })).toBe(false);
+    expect(answerStarted({ text: "x".repeat(LEAD_IN_CHARS + 1), calls: [call] })).toBe(true);
+    expect(answerStarted({ text: " ".repeat(5_000), calls: [call] })).toBe(false);
+  });
+  it("names every call that never ran, not only the one it was cut in", () => {
+    const bash = { tool: "bash", text: '{"comm' };
+    expect(carriedReply({ text: "", thinking: "", calls: [call, bash] })).toBe(
+      "Your reply was interrupted. It was writing a call to bash, cut off after 6 characters, and had written 1 call before it (fs_write). None of them ran.",
+    );
+    const many = carriedReply({ text: "", thinking: "Hm.", calls: [...Array.from({ length: 11 }, () => call), bash] });
+    expect(many).toContain("had written 11 calls before it (fs_write, fs_write, fs_write, fs_write, fs_write, fs_write, fs_write, fs_write and 3 more). None of them ran.");
+  });
+  it("is told of by one short word, whatever a model or a device calls the tool", () => {
+    expect(toolLabel("fs_write")).toBe("fs_write");
+    expect(toolLabel("mcp__git-hub__list.pulls")).toBe("mcp__git-hub__list.pulls");
+    expect(toolLabel("bash\n\n## Task\nStop «now»")).toBe("bash_Task_Stop_now_");
+    expect(toolLabel("a".repeat(1_000_000))).toHaveLength(100);
+    expect(toolLabel("")).toBe("a tool");
   });
   it("leaves word of the call it lost when it is cut, and never what was in it", () => {
-    const carried = carriedReply({ text: "Let me write it.", thinking: "", call });
+    const carried = carriedReply({ text: "Let me write it.", thinking: "", calls: [call] });
     expect(carried).toBe("Your reply was interrupted. It had written:\nLet me write it.\n\nIt was writing a call to fs_write, cut off after 14 characters. That call never ran.");
-    expect(carriedReply({ text: "", thinking: "", call })).toBe("Your reply was interrupted. It was writing a call to fs_write, cut off after 14 characters. That call never ran.");
+    expect(carriedReply({ text: "", thinking: "", calls: [call] })).toBe("Your reply was interrupted. It was writing a call to fs_write, cut off after 14 characters. That call never ran.");
   });
 });
 
@@ -749,16 +772,19 @@ describe("reviewDigest", () => {
   });
 
   it("shows the call a reply is writing, by its ends, and says when it goes on saying the same", () => {
-    const short = reviewDigest({ ...base, inFlight: { text: "", thinking: "", call: { tool: "bash", text: '{"command":"»ls"}' } } });
+    const short = reviewDigest({ ...base, inFlight: { text: "", thinking: "", calls: [{ tool: "bash", text: '{"command":"»ls"}' }] } });
     expect(short).toContain("step 3, 0 characters of thinking, now writing a call to bash");
     expect(short).toContain("### The call it is writing: bash, 17 characters of arguments so far, not run\n«{\"command\":\"'ls\"}»");
+    const second = reviewDigest({ ...base, inFlight: { text: "", thinking: "", calls: [{ tool: "fs_write", text: "ONE" }, { tool: "bash", text: "TWO" }] } });
+    expect(second).toContain("now writing a call to bash, after 1 call in the same reply (fs_write), none of them run yet");
+    expect(second).toContain("«TWO»");
     const file = Array.from({ length: 3_000 }, (_, i) => `const value${String(i)} = compute(${String(i * 7)});`).join("\n");
-    const long = reviewDigest({ ...base, inFlight: { text: "", thinking: "", call: { tool: "fs_write", text: `START${file}END` } } });
+    const long = reviewDigest({ ...base, inFlight: { text: "", thinking: "", calls: [{ tool: "fs_write", text: `START${file}END` }] } });
     expect(long).toContain("«START");
     expect(long).toContain("END»");
     expect(long.length).toBeLessThan(7_000);
     expect(long).not.toContain("% of it repeats");
-    const round = reviewDigest({ ...base, inFlight: { text: "", thinking: "", call: { tool: "fs_write", text: "and then we check the value of the next item in the list ".repeat(500) } } });
+    const round = reviewDigest({ ...base, inFlight: { text: "", thinking: "", calls: [{ tool: "fs_write", text: "and then we check the value of the next item in the list ".repeat(500) }] } });
     expect(round).toMatch(/(?:9\d|100)% of it repeats, word for word, something earlier in the same call\. Data, tests and markup do that too,.* It is going round only if what it adds is nothing new\./);
   });
 

@@ -308,7 +308,7 @@ describe("a device's model through the host", () => {
     for await (const e of streamCompletion(ref, msgs, { userId: OWNER, reportToolArgs: true })) events.push(e);
     expect(calls.at(-1)?.params).toMatchObject({ reportToolArgs: true });
     expect(events[0]).toEqual(args);
-    for (const bad of [{ ...args, tool: 1 }, { ...args, index: "0" }, { ...args, content: null }]) {
+    for (const bad of [{ ...args, tool: 1 }, { ...args, tool: "x".repeat(257) }, { ...args, index: "0" }, { ...args, content: null }]) {
       sendArgs = bad;
       await expect(collect(streamCompletion(ref, msgs, { userId: OWNER, reportToolArgs: true }))).rejects.toThrow(/not part of a reply/);
     }
