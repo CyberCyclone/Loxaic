@@ -158,17 +158,17 @@ describe('sub-agents', () => {
     await waitForFreshText(`${card}.model`, MODEL_A);
     await waitForFreshText(`${card}.elapsed`, 's');
 
-    // Its context and speed, once its first request has finished (the mock's
-    // eight seconds). Both are the child's own figures, mirrored onto the
+    // Its context and speed, once its first request has finished (fourteen
+    // seconds). Both are the child's own figures, mirrored onto the
     // parent's stream: the parent is doing nothing but waiting.
     await waitForFreshText(`${card}.context`, '% context', 40_000);
     await waitForFreshText(`${card}.speed`, 'tok/s', 10_000);
     // Counted from its real start: by the time its first request has
-    // finished it has been running for the mock's eight seconds. ("Contains
+    // finished it has been running for those fourteen seconds. ("Contains
     // an s" passed for a counter stuck at 0.0s.)
     const sinceStart = (Date.now() - child.started_at) / 1000;
     const shown = await readElapsed(`${card}.elapsed`);
-    expect(shown).toBeGreaterThanOrEqual(7);
+    expect(shown).toBeGreaterThanOrEqual(13);
     expect(Math.abs(shown - sinceStart)).toBeLessThan(5);
     // The parent is still running: its own header says so.
     await waitForTextIn('agent.run.status', 'Running');
@@ -193,7 +193,7 @@ describe('sub-agents', () => {
     // last, and scrolled back to: a slow phone opens the panel after enough
     // steps to have pushed it off the screen.
     await scrollThreadBackTo('chat.message.fromAgent');
-    await waitForTextIn('subagent.panel.messageList', 'take your time and survey in passes');
+    await waitForTextIn('subagent.panel.messageList', 'take your time 14000 and survey in passes');
     await waitForStatus(creds, convId, child, 'cancelled');
     await tap('subagent.close');
     await waitForAbsent('subagent.panel.stop');
@@ -209,7 +209,7 @@ describe('sub-agents', () => {
     // None of the child's transcript is in the parent's thread.
     if (platform() === 'web' || platform() === 'electron') {
       const parent = await browser.$('[data-testid="chat.messageList"]').getText();
-      expect(parent).not.toContain('take your time and survey in passes');
+      expect(parent).not.toContain('take your time 14000 and survey in passes');
     }
     await shot('subagent-card-stopped');
   });
@@ -668,7 +668,7 @@ describe('sub-agents', () => {
   // open. Not understood; it does not happen on the other platforms, and
   // every case before this one is unaffected.
   it('counts a queued sub-agent\'s wait, then its running time from when it got a slot', async function () {
-    this.timeout(4 * 60_000);
+    this.timeout(5 * 60_000);
 
     await goToSurface('agent');
     await startNewAgentRun();
@@ -698,12 +698,12 @@ describe('sub-agents', () => {
     const sinceCreated = (Date.now() - quick.started_at) / 1000;
     expect(Math.abs((await readElapsed(`${card}.elapsed`)) - sinceCreated)).toBeLessThan(5);
 
-    // Given a slot once the slow one finishes (seven eight-second requests):
+    // Given a slot once the slow one finishes (seven requests of fourteen seconds):
     // the counter starts again from there. It used to carry the whole wait
     // over, and read "Running 60s" the moment the child began. Its own one
-    // request takes eight seconds, which is the window to look in.
+    // request takes fourteen seconds, which is the window to look in.
     await waitForFreshText(`${card}.status`, 'Running', 120_000);
-    expect(await readElapsed(`${card}.elapsed`)).toBeLessThan(6);
+    expect(await readElapsed(`${card}.elapsed`)).toBeLessThan(15);
     await shot('subagent-card-just-admitted');
 
     // Finished: its length is its running time, not its wait.

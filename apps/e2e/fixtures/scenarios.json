@@ -145,7 +145,7 @@
         "tool": "subagent",
         "args": {
           "description": "Investigate slowly",
-          "prompt": "take your time and survey in passes"
+          "prompt": "take your time 14000 and survey in passes"
         }
       }
     ],
@@ -278,14 +278,14 @@
             "tool": "subagent",
             "args": {
               "description": "Slow survey",
-              "prompt": "take your time and survey in passes"
+              "prompt": "take your time 14000 and survey in passes"
             }
           },
           {
             "tool": "subagent",
             "args": {
               "description": "Quick answer",
-              "prompt": "take your time and say the quick answer is done"
+              "prompt": "take your time 14000 and say the quick answer is done"
             }
           }
         ]
