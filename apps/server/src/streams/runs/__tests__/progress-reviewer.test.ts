@@ -6,6 +6,7 @@ import { __resetSchedulerForTest, resetSlotProbe, schedulerState, tryAcquireRevi
 import { reportBackendSlots } from "../../../inference/__tests__/fake-backend-slots.ts";
 import {
   DEFAULT_REVIEW_PROMPT,
+  LONG_CALL_CHARS,
   PAUSED_STEP_REVIEW_MAX_CONTEXT,
   ProgressReviewer,
   REPLY_REVIEW_CHARS,
@@ -574,7 +575,11 @@ describe("ProgressReviewer", () => {
     // Words so far: they may be the answer, and are left to it.
     await new Promise((r) => setTimeout(r, 300));
     expect(interrupt).not.toHaveBeenCalled();
-    reply.calls = [{ tool: "bash", text: "{" }];
+    // Nor for a call that is over in a moment: it may be the answer's last act.
+    reply.calls = [{ tool: "todo_write", text: "{" }];
+    await new Promise((r) => setTimeout(r, 300));
+    expect(interrupt).not.toHaveBeenCalled();
+    reply.calls = [{ tool: "bash", text: "z".repeat(LONG_CALL_CHARS) }];
     await waitFor("the reply to be cut", () => interrupt.mock.calls.length > 0);
     stop();
     // And no second check began on a digest that says it was told.
@@ -601,6 +606,20 @@ describe("ProgressReviewer", () => {
     stop();
     step();
     expect(await reviewer.atStepEnd()).toMatchObject({ verdict: "stuck", action: "steer" });
+  });
+
+  it("leaves a reply its short last call when the verdict lands during it", async () => {
+    const { reviewer, events, step } = await track(make({ slots: 2 }));
+    const interrupt = vi.fn();
+    reviewer.interrupt = interrupt;
+    const stop = reviewer.watchRequest(() => ({ text: "Fixed, and the tests pass.", thinking: "", calls: [{ tool: "todo_write", text: "{" }], startedAt: Date.now() }));
+    step();
+    await reviewer.atStepEnd();
+    await waitFor("the decision", () => ended(events).length === 1);
+    await new Promise((r) => setTimeout(r, 300));
+    stop();
+    expect(interrupt).not.toHaveBeenCalled();
+    expect(reviewer.hasDecision()).toBe(true);
   });
 
   it("still cuts a reply that is only thinking when the verdict lands", async () => {

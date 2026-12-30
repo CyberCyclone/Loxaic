@@ -66,7 +66,8 @@ export const DEFAULT_REVIEW_PROMPT = [
   "Judge what it has done, not how long it took: it may be on a slow machine, or one it shares. A slow step is not a fault, and few steps in a long time are not either.",
   "Reading is work when it leads somewhere: a large task needs many files read before the first is changed. Reading the same thing again, or reading on when the last check already said to start, does not.",
   "After a warning, look at what it did next. New files changed and todo items done mean it got on with the work, even if it now pauses to read or think about the next part. The same files changed over and over for the same failure do not.",
-  "Sometimes you are shown a reply it is still writing, with how its thinking began, where it was half way, and where it is now. Thinking that keeps moving to new ground is progressing, however long. Thinking that has come back to the question it started from, or keeps weighing the same possibilities without settling one, is stuck; thinking that has already reached its conclusion and goes on checking it is finished. When you are told that much of the reply repeats itself word for word, it is going round: stuck.",
+  "Sometimes you are shown a reply it is still writing, with how its thinking began, where it was half way, and where it is now. Thinking that keeps moving to new ground is progressing, however long. Thinking that has come back to the question it started from, or keeps weighing the same possibilities without settling one, is stuck; thinking that has already reached its conclusion and goes on checking it is finished. When you are told that much of its thinking repeats itself word for word, it is going round: stuck.",
+  "A tool call it is still writing is judged by what it adds. A long file is long, and data, tests, markup and generated code repeat by nature: a call that goes on to new entries is progressing. One that adds only what it has already written is stuck.",
   "Waiting on something that is still running is progressing too: an agent that runs the same command to poll a build, a test run or a download is not stuck while that job is still going or its output is still changing. It is stuck only when the thing it waits for has ended or stopped moving and it keeps polling anyway.",
   "Write the reason as one sentence to the agent itself, naming what it keeps repeating, or what it already has.",
 ].join("\n");
@@ -794,8 +795,8 @@ function quoted(text: string): string {
 /**
  * What the reviewer reads. Bounded whatever the run did: every part has its
  * own budget, so a run at 180K tokens still yields a digest of a few thousand.
- * Tool output is quoted, never bare: it is the one part of this that a web
- * page or a file can have written (see REVIEW_OUTPUT_CONTRACT).
+ * What a tool was given and gave back is quoted, never bare: a web page, a file
+ * or whatever serves the model can have written it (see REVIEW_OUTPUT_CONTRACT).
  */
 export function reviewDigest(input: {
   task: string;
@@ -857,13 +858,13 @@ export function reviewDigest(input: {
   }
   const recent = input.steps.slice(-DIGEST_STEPS);
   const first = work.step - recent.length + 1;
-  out.push(`## Its last ${String(recent.length)} steps, oldest first (tool output is quoted in «»)`);
+  out.push(`## Its last ${String(recent.length)} steps, oldest first (what its tools were given and gave back is quoted in «»)`);
   recent.forEach((step, i) => {
     const tokens = step.completionTokens != null ? `, wrote ${String(step.completionTokens)} tokens` : "";
     out.push(`### Step ${String(first + i)} (${String(step.thinkingChars)} characters of thinking${tokens}, its tools took ${minutes(step.toolMs)})`);
     if (step.calls.length === 0) out.push("(no tool calls)");
     for (const call of step.calls) {
-      out.push(`- ${call.tool} ${clip(call.args, ARGS_CHARS)}`);
+      out.push(`- ${toolLabel(call.tool)} ${quoted(clip(call.args.replace(/\s+/g, " ").trim(), ARGS_CHARS))}`);
       out.push(`  ${call.ok ? "ok" : "failed"}: ${quoted(clip(call.result.replace(/\s+/g, " ").trim(), RESULT_CHARS))}`);
     }
   });
@@ -1225,6 +1226,22 @@ export function answerStarted(reply: { text: string; calls?: readonly WritingCal
 
 /** The most a reply says ahead of a tool call without it being an answer. */
 export const LEAD_IN_CHARS = 1_000;
+
+/**
+ * Whether a decision may end this reply now, or waits for the step to end.
+ *
+ * A few words ahead of a call are nearly always a lead-in, but can be a short
+ * answer whose last act is to tick off a todo list, and cutting that loses it.
+ * A short call is over in moments, and the decision with it; only a long one is
+ * worth cutting for.
+ */
+export function mayCut(reply: { text: string; calls?: readonly WritingCall[] }): boolean {
+  if (answerStarted(reply)) return false;
+  return reply.text.trim() === "" || (reply.calls ?? []).reduce((sum, call) => sum + call.text.length, 0) >= LONG_CALL_CHARS;
+}
+
+/** The size a call is worth cutting at once there are words before it. */
+export const LONG_CALL_CHARS = 4_000;
 
 /** How soon a look that could do nothing is tried again. */
 const RECHECK_MS = 30_000;
@@ -1606,7 +1623,7 @@ export class ProgressReviewer {
         // the step's end, as one that lands between two requests does, and
         // goes with the run if the reply was its last.
         const watched = this.watched?.();
-        if (this.hasDecision() && !(watched && answerStarted(watched))) this.interrupt?.();
+        if (this.hasDecision() && !(watched && !mayCut(watched))) this.interrupt?.();
       })
       // `review` never throws by design; a fault there must still not
       // become an unhandled rejection, which would take the server down.
@@ -1731,7 +1748,7 @@ export class ProgressReviewer {
     if (answerStarted(now)) return;
     // Decided while the reply was a line of words, which it is not any more.
     if (this.hasDecision()) {
-      this.interrupt?.();
+      if (mayCut(now)) this.interrupt?.();
       return;
     }
     // Every call: the size of the one being written starts again with each.
