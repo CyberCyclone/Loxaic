@@ -135,13 +135,41 @@ describe("a tool call written out as text", () => {
       '[TOOL_CALLS]bash[ARGS]{"command": "ls"\nThe answer is 42.',
       '[TOOL_CALLS]bash[ARGS]{"command": "echo "hi"}\n\nThe answer is 42.',
       '[TOOL_CALLS]bash[ARGS]{"command": "ls\n\n42.',
+      // Opening with Markdown, a number or a word JSON also knows.
+      ...["**Answer:** 42", "# Answer", "- 42 files", "42 files were found.", "`ls` is what to run.", "true enough: 42."].map((a) => `[TOOL_CALLS]bash[ARGS]{"command": "ls"\n${a}`),
+      // With brackets of its own, which are not the call's.
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls"\n\nClose the block with }',
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls\n\nClose the block with }',
+      // Written like JSON, which only the blank line before it tells apart.
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls"\n\n"42" is the answer.',
     ]) expect(onlyToolCallMarkup(reply), reply).toBe(false);
     // Cut short with nothing after it, however it was laid out.
     for (const reply of [
       '[TOOL_CALLS]bash[ARGS]{\n  "command": "ls",\n  "background": \n  true',
       '[TOOL_CALLS]bash[ARGS]{"command": "ls"\n\n',
       '[TOOL_CALLS]bash[ARGS]{"command": "ls"\n\n[TOOL_CALLS]bash[ARGS]{"command": "pwd"}',
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls\n\n[TOOL_CALLS]bash[ARGS]{"command": "pwd"}',
+      // Closed after all: blank lines between its values, or a script pasted in.
+      '[TOOL_CALLS]bash[ARGS]{\n\n  "timeout":\n\n  42\n}',
+      '[TOOL_CALLS]bash[ARGS]{"command": "cat <<EOF\nimport os\n\nprint(1)\nEOF"}',
     ]) expect(onlyToolCallMarkup(reply), reply).toBe(true);
+  });
+  it("reads a reply once, however badly formed: it runs on the server's one thread", () => {
+    const call = '[TOOL_CALLS]bash[ARGS]{"command": "ls';
+    for (const [name, reply] of [
+      ["line breaks", `${call}"${"\n".repeat(200_000)}`],
+      ["unclosed calls", `${call}"\n\n`.repeat(12_000)],
+      ["unclosed strings", `${call}\n\n`.repeat(12_000)],
+      // A blank line in a string that does close, in a call that does not.
+      ["unclosed calls on one line", '[TOOL_CALLS]{"ls\n\nx" '.repeat(12_000)],
+      ["unclosed blocks", "<tool_call>".repeat(60_000)],
+      ["unclosed functions", "<function=a>".repeat(60_000)],
+    ] as const) {
+      const started = performance.now();
+      onlyToolCallMarkup(reply);
+      // Milliseconds each; seconds when any part was read again and again.
+      expect(performance.now() - started, name).toBeLessThan(500);
+    }
   });
   it("takes a word after the bracket for a tool's name only when a call follows it", () => {
     expect(onlyToolCallMarkup("[TOOL_CALLS] Done")).toBe(false);

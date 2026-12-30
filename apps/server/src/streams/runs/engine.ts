@@ -1066,9 +1066,11 @@ export async function runToolLoop(ctx: {
     // from the closure below, which the type checker cannot see into from
     // the request loop.
     const lastAnswer = { asked: false, keepLevel: false };
-    // The newest work an answering reply left behind, for the closing note
-    // when the last reply leaves none of its own.
+    // The work an answering reply left behind, for the closing note: of the two,
+    // the one that got further. A last reply held to a small budget leaves a
+    // few lines, which must not stand in for all the first one thought.
     let answerCarried = "";
+    let answerCarriedFrom = 0;
     /**
      * An answering reply that came to nothing: `reply` cut short, or ended,
      * without a word (`cut` when it was still thinking then). True when the
@@ -1077,7 +1079,11 @@ export async function runToolLoop(ctx: {
      */
     const answerUnwritten = async (reply: { text: string; thinking: string; cut: boolean }, after: string, usage?: TurnUsage): Promise<boolean> => {
       const carried = carriedReply(reply);
-      if (carried) answerCarried = carried;
+      const wrote = reply.thinking.trim().length + reply.text.trim().length;
+      if (carried && wrote >= answerCarriedFrom) {
+        answerCarried = carried;
+        answerCarriedFrom = wrote;
+      }
       if (isAborted(abort)) {
         await producer.end("cancelled");
         return false;

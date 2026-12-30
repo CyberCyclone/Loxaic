@@ -10,7 +10,9 @@ import { ModelRefError, resolveModelRef, type ResolvedProvider } from "./provide
 import { deviceStream } from "./device-provider.ts";
 import { routerModelName } from "../llama/preset.ts";
 import { lostDeviceFor, modelLoadFailureReason, routerEndpoint, RouterUnavailableError } from "../llama/router.ts";
-import { listServableModels } from "../llama/catalog.ts";
+import { getLocalModelRow, listServableModels } from "../llama/catalog.ts";
+import { coerceExtraOptions, reasoningBudgetLimit } from "../llama/extra-options.ts";
+import { getRouterExtraOptions } from "../llama/settings.ts";
 import { afterDiscard, discardFailed, discardLostModel, ensureRoom, trackRequest } from "../llama/room.ts";
 import { describeLoadFailure, isLoadFailure } from "../llama/load-failure.ts";
 import { describeDeviceLoss, isDeviceLost } from "../llama/device-lost.ts";
@@ -326,7 +328,7 @@ export async function* streamCompletion(
         yield { type: "cache", cache };
       }
     }
-    yield* liveStream(provider, routerModelName(upstreamModel), messages, options);
+    yield* liveStream(provider, routerModelName(upstreamModel), messages, await withinAdminBudget(upstreamModel, options));
   } catch (err) {
     // The GPU was reset under the model: its process will never answer again,
     // so it is unloaded (in the background — the person is told now), and the
@@ -351,6 +353,15 @@ export async function* streamCompletion(
   } finally {
     release();
   }
+}
+
+/** `options` with a thinking budget no larger than the one an admin set on this
+ * model (`reasoning-budget`), which llama.cpp drops for a request's own. */
+async function withinAdminBudget(modelId: string, options: StreamOptions): Promise<StreamOptions> {
+  if (!options.thinkingBudget) return options;
+  const row = await getLocalModelRow(modelId);
+  const limit = reasoningBudgetLimit(coerceExtraOptions(row?.extraOptions), getRouterExtraOptions());
+  return limit === null || limit >= options.thinkingBudget.tokens ? options : { ...options, thinkingBudget: { ...options.thinkingBudget, tokens: limit } };
 }
 
 async function servedByLocalRouter(upstreamModel: string): Promise<boolean> {

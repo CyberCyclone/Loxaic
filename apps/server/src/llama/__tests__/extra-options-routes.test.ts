@@ -13,6 +13,7 @@ import { __resetRoomForTest } from "../room.ts";
 import { __resetRouterForTest, __setHardwareForTest, ensureRuntime, routerModelStatuses } from "../router.ts";
 import { setRouterExtraOptions } from "../settings.ts";
 import { __resetModelCachesForTest } from "../../inference/models.ts";
+import { streamCompletion } from "../../inference/provider.ts";
 
 vi.mock("../../auth/middleware", () => ({
   authenticate: () => Promise.resolve("admin-extra-options-test"),
@@ -59,6 +60,7 @@ interface Event {
   event: string;
   model: string;
   section?: Record<string, string>;
+  thinking_budget_tokens?: number | null;
 }
 function events(): Event[] {
   if (!existsSync(loadLog)) return [];
@@ -225,6 +227,22 @@ describe("a model's own options", () => {
     expect(unknown.status).toBe(400);
     expect(unknown.body.error).toMatch(/no option "mlock"/);
     expect(preset()).toBe(before);
+  });
+
+  it("hold a request to the thinking limit set there, which llama.cpp drops for a request that brings its own", async () => {
+    const sent = async (limit: string | null, tokens?: number) => {
+      await db.update(localModels).set({ extraOptions: limit === null ? null : [{ key: "reasoning-budget", value: limit }] }).where(eq(localModels.id, a));
+      for await (const event of streamCompletion(a, [{ role: "user", content: "hi" }], tokens === undefined ? {} : { thinkingBudget: { tokens } })) void event;
+      return events().filter((e) => e.event === "chat").at(-1)?.thinking_budget_tokens;
+    };
+    expect(await sent(null, 4_000)).toBe(4_000);
+    expect(await sent("200", 4_000)).toBe(200);
+    expect(await sent("0", 4_000)).toBe(0);
+    // Only ever lowered; and a request with no budget is llama.cpp's to hold.
+    expect(await sent("200", 100)).toBe(100);
+    expect(await sent("-1", 4_000)).toBe(4_000);
+    expect(await sent("200")).toBeNull();
+    expect((await patchModel({ id: a, extraOptions: [{ key: "keep", value: "64" }] })).status).toBe(200);
   });
 
   it("with a bad value fails that model's load with llama.cpp's own words", async () => {

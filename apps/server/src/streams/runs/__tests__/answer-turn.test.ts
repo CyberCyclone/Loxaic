@@ -44,6 +44,8 @@ const seam = vi.hoisted(() => ({
   loadsLate: false,
   flaky: false,
 }));
+/** What each answering request thinks before it ends without a word, in order. */
+const thoughts = vi.hoisted((): string[] => []);
 
 vi.mock("../../../inference/provider.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../inference/provider.ts")>();
@@ -60,6 +62,13 @@ vi.mock("../../../inference/provider.ts", async (importOriginal) => {
         });
       } else reviewBudgets.push(options.thinkingBudget?.tokens);
       if (seam.ignoresBudget) options = { ...options, thinkingBudget: undefined };
+      if (thoughts.length > 0 && options.toolChoice === "none") {
+        const thought = thoughts.shift() ?? "";
+        return (async function* () {
+          if (thought) yield { type: "thinking" as const, content: thought };
+          yield* actual.streamCompletion(model, msgs, options);
+        })();
+      }
       if (seam.lengthLimit && options.toolChoice === "none") {
         return (async function* () {
           yield { type: "thinking" as const, content: "Weighing it." };
@@ -158,6 +167,7 @@ describe("a run that only thinks", () => {
   beforeEach(async () => {
     requests.length = 0;
     reviewBudgets.length = 0;
+    thoughts.length = 0;
     for (const key of Object.keys(seam) as (keyof typeof seam)[]) seam[key] = false;
     // Reviewed every three steps, in the run's own slot, unless a case says
     // otherwise; and an answering reply may think for 2,000 characters, about
@@ -477,6 +487,21 @@ describe("a run that only thinks", () => {
     expect(answering().map((r) => [r.thinking, r.budget])).toEqual([[THINKING_MEDIUM, DEFAULT_BUDGET], [THINKING_MEDIUM, LAST_BUDGET]]);
     expect(await statusOf(streamId)).toBe("complete");
     expect(textOf((await rowsOf(convId)).at(-1)?.content)).toContain("Answering now without tools");
+  });
+
+  it.each([
+    ["the first, when the last left a few lines", [`Read all nine files. ${"Weighed them. ".repeat(60)}The leak is in pool.ts.`, "Writing it now."], "The leak is in pool.ts."],
+    ["the last, when it got further", ["Starting.", "The leak is in pool.ts, and the fix is one line."], "the fix is one line"],
+    ["the last, when the first left nothing", ["", "The leak is in pool.ts."], "The leak is in pool.ts."],
+  ])("closes with the work of the reply that got further: %s", async (_which, said, kept) => {
+    thoughts.push(...said);
+    useScenarios([{ match: "review-stuck", steps: steps(12), finalText: "[Mock] never reached.\n" }]);
+    const convId = await newConversation();
+    await run("review-stuck: say nothing", convId);
+
+    const notes = await notesOf(convId);
+    expect(notes.map((n) => n.note?.action)).toEqual(["steer", "answer", "answer", "ended"]);
+    expect(notes[3].note?.carried).toContain(kept);
   });
 
   it("asks for less thinking when the backend's own length limit stopped the first answer still thinking", async () => {
