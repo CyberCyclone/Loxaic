@@ -9,6 +9,7 @@ import {
   extraOptionLines,
   normalizeExtraOptions,
   parseHelp,
+  reasoningBudgetLimit,
   reservedReason,
   type OptionList,
 } from "../extra-options.ts";
@@ -280,5 +281,22 @@ describe("extraOptionLines", () => {
       { key: "keep", value: "2" },
     ];
     expect(extraOptionLines(rows, real)).toEqual({ lines: ["keep = 1"], skipped: ["port", "keep", "metrics", "keep"] });
+  });
+});
+
+describe("the thinking limit an admin set", () => {
+  const budget = (value: string) => [{ key: "reasoning-budget", value }];
+  it("is the model's own row, else the one for every model", () => {
+    expect(reasoningBudgetLimit([], [])).toBeNull();
+    expect(reasoningBudgetLimit([], budget("200"))).toBe(200);
+    expect(reasoningBudgetLimit(budget("0"), budget("200"))).toBe(0);
+    expect(reasoningBudgetLimit([{ key: "keep", value: "64" }], budget("200"))).toBe(200);
+  });
+  it("is none for llama.cpp's own word for that, which lifts the shared one", () => {
+    expect(reasoningBudgetLimit(budget("-1"), budget("200"))).toBeNull();
+    expect(reasoningBudgetLimit(budget("banana"), [])).toBeNull();
+  });
+  it("is under the name the builds list, and no other", () => {
+    expect(group(real, "reasoning-budget").names).toEqual(["reasoning-budget"]);
   });
 });

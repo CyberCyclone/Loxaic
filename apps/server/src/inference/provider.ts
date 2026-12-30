@@ -10,7 +10,9 @@ import { ModelRefError, resolveModelRef, type ResolvedProvider } from "./provide
 import { deviceStream } from "./device-provider.ts";
 import { routerModelName } from "../llama/preset.ts";
 import { lostDeviceFor, modelLoadFailureReason, routerEndpoint, RouterUnavailableError } from "../llama/router.ts";
-import { listServableModels } from "../llama/catalog.ts";
+import { getLocalModelRow, listServableModels } from "../llama/catalog.ts";
+import { coerceExtraOptions, reasoningBudgetLimit } from "../llama/extra-options.ts";
+import { getRouterExtraOptions } from "../llama/settings.ts";
 import { afterDiscard, discardFailed, discardLostModel, ensureRoom, trackRequest } from "../llama/room.ts";
 import { describeLoadFailure, isLoadFailure } from "../llama/load-failure.ts";
 import { describeDeviceLoss, isDeviceLost } from "../llama/device-lost.ts";
@@ -162,6 +164,11 @@ export type StreamEvent =
 /** Which tool a request may or must call; `{ name }` is that tool and no other. */
 export type ToolChoice = "auto" | "none" | "required" | { name: string };
 
+/** The largest `ThinkingBudget.tokens`: past any context window, and well
+ * inside the 32-bit integer llama.cpp reads it into. A device refuses more
+ * (node/complete.ts), so nothing may ask for more. */
+export const MAX_THINKING_BUDGET_TOKENS = 1_000_000;
+
 export interface ThinkingBudget {
   tokens: number;
   /** Written at the end of thinking the limit cut, as the model's own words. */
@@ -300,6 +307,9 @@ export async function* streamCompletion(
   // The built-in backend is the router, which knows a model by its router name
   // rather than its id (see routerModelName). An added provider gets the id it
   // listed, untouched.
+  // `options.thinkingBudget` goes to it as it is, and replaces the server's
+  // own `--reasoning-budget` for that request: nothing reports that flag, so
+  // there is nothing to hold it to (docs/RUNTIME.md).
   if (!provider.isDefault) {
     yield* liveStream(provider, upstreamModel, messages, options);
     return;
@@ -321,7 +331,7 @@ export async function* streamCompletion(
         yield { type: "cache", cache };
       }
     }
-    yield* liveStream(provider, routerModelName(upstreamModel), messages, options);
+    yield* liveStream(provider, routerModelName(upstreamModel), messages, await withinAdminBudget(upstreamModel, options));
   } catch (err) {
     // The GPU was reset under the model: its process will never answer again,
     // so it is unloaded (in the background — the person is told now), and the
@@ -346,6 +356,15 @@ export async function* streamCompletion(
   } finally {
     release();
   }
+}
+
+/** `options` with a thinking budget no larger than the one an admin set on this
+ * model (`reasoning-budget`), which llama.cpp drops for a request's own. */
+async function withinAdminBudget(modelId: string, options: StreamOptions): Promise<StreamOptions> {
+  if (!options.thinkingBudget) return options;
+  const row = await getLocalModelRow(modelId);
+  const limit = reasoningBudgetLimit(coerceExtraOptions(row?.extraOptions), getRouterExtraOptions());
+  return limit === null || limit >= options.thinkingBudget.tokens ? options : { ...options, thinkingBudget: { ...options.thinkingBudget, tokens: limit } };
 }
 
 async function servedByLocalRouter(upstreamModel: string): Promise<boolean> {
@@ -492,7 +511,8 @@ const MOCK_ANSWER_NOW = "[Mock] Answering now without tools.";
  * A prompt the mock answers, once its tools are switched off, by writing the
  * call it would have made as text: what a real model did with its last
  * request. "once" makes it do so only while it may still think at length, so the
- * request after it (thinking off, or a small budget) is answered in words.
+ * request after it (thinking off, or the last one's budget of 256 tokens at
+ * most) is answered in words.
  */
 const MOCK_SPELLED_CALL_MATCH = /\bwrite the call out as text\b/i;
 const MOCK_SPELLED_CALL_ONCE_MATCH = /\bwrite the call out as text once\b/i;
@@ -1034,7 +1054,7 @@ async function* mockStream(
   } else if (
     noTools &&
     MOCK_SPELLED_CALL_MATCH.test(prompt) &&
-    !(MOCK_SPELLED_CALL_ONCE_MATCH.test(prompt) && (options.thinking?.reasoning_effort === "none" || (options.thinkingBudget?.tokens ?? Infinity) < 1_000))
+    !(MOCK_SPELLED_CALL_ONCE_MATCH.test(prompt) && (options.thinking?.reasoning_effort === "none" || (options.thinkingBudget?.tokens ?? Infinity) <= 256))
   ) {
     fullText = MOCK_SPELLED_CALL;
     yield* emit(fullText);

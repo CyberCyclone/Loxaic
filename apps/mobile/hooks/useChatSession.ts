@@ -73,7 +73,7 @@ import { rowBadgesFor, useRunNotices } from './useRunNotices';
 import { setOpenConversation, useNoticeState } from './useNoticeState';
 import { setUnreadMarks } from './useUnread';
 import { marksFromList } from '@/lib/unreadStore';
-import type { RunNotice } from '@/lib/runWatch';
+import { placeInLine, type RunNotice } from '@/lib/runWatch';
 import { isSubAgentEvent } from '@/lib/subAgents';
 import { openingOnLoad } from '@/lib/chatOpening';
 import { useSubAgentState } from './useSubAgentState';
@@ -1846,10 +1846,10 @@ export function useChatSession(
 
   // The server says the open thread's run waits on a person, and this device
   // has no prompt for it: an approval lost with a socket, or a snapshot that
-  // never came. Ask for the run afresh, once in a while, rather than show a
-  // run that looks idle (`restoring` says so meanwhile). One look per
-  // notice: nothing else corrects a notice whose successor was lost, and an
-  // idle thread must not say it is fetching a request for good.
+  // never came. Ask for the run afresh, once in a while, rather than leave
+  // a run that looks idle; `restoring` meanwhile keeps a card from claiming
+  // its call runs. One look per notice: nothing else corrects a notice whose
+  // successor was lost.
   const activeNotice = activeId ? runNotices[activeId] : undefined;
   const restoring =
     activeId !== null &&
@@ -1893,7 +1893,7 @@ export function useChatSession(
     loadingModel: activeStream?.loadingModel ?? false,
     promptStats: activeStream?.promptStats ?? null,
     promptCache: activeStream?.promptCache ?? null,
-    queuePosition: activeStream?.queuePosition ?? null,
+    queuePosition: placeInLine(activeStream?.queuePosition ?? null, activeNotice),
     responseStartedAt: activeStream?.responseStartedAt ?? null,
     pendingApproval: activeId ? (pendingApprovalByConv[activeId] ?? null) : null,
     /** The open thread's call under auto mode's permission check, or null. */

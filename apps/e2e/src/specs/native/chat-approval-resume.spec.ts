@@ -5,8 +5,7 @@
  * permission prompt, the phone put down, and back in the app nothing on
  * screen said the run was waiting — no prompt, a tool card saying "No result
  * yet", only Stop to show it was alive. The prompt is now a bar above the
- * composer with the status line over it, so whatever brings the app back
- * must bring both.
+ * composer, so whatever brings the app back must bring it.
  *
  * Both ways out of the app, since they are different OS events (a lock, and
  * switching away), and a cold start: the lock and the switch keep the prompt
@@ -58,7 +57,7 @@ describe('a chat’s approval and the phone leaving the app', () => {
     const p = platform();
     if (p !== 'ios' && p !== 'android') this.skip();
     await signUp(creds);
-    // The status line's timer ticks: UiAutomator2 would wait for idle.
+    // A running card's spinner turns: UiAutomator2 would wait for idle.
     if (p === 'android') await browser.updateSettings({ waitForIdleTimeout: 0 });
   });
 
@@ -93,24 +92,26 @@ describe('a chat’s approval and the phone leaving the app', () => {
 
   async function stillAsksAndHearsTheAnswer(convId: string, name: string): Promise<void> {
     await waitForVisible('chat.approval.bar', 30_000);
-    await waitForTextIn('run.status.awaitingApproval', 'Waiting for your permission to run notes.txt');
+    await waitForTextIn('chat.approval.summary', 'notes.txt');
     await shot(name);
     await tap('chat.approval.reject');
     await waitForAbsent('chat.approval.bar', 20_000);
     await waitForRunDone(creds, convId, 60_000);
-    await waitForAbsent('run.status', 30_000);
+    await waitForAbsent('composer.stop', 30_000);
   }
 
-  it('still asks, and says so, after the phone was locked', async function () {
+  it('still asks after the phone was locked', async function () {
     this.timeout(3 * 60_000);
     const convId = await parkOnApproval();
     await lock();
     await browser.pause(5_000);
     await unlock();
+    // As `returnToApp`: a tap made while the app still opens is dropped.
+    if (platform() === 'android') await browser.pause(1_000);
     await stillAsksAndHearsTheAnswer(convId, 'native-chat-approval-after-unlock');
   });
 
-  it('still asks, and says so, after switching away and back', async function () {
+  it('still asks after switching away and back', async function () {
     this.timeout(3 * 60_000);
     const convId = await parkOnApproval();
     await leaveApp();
@@ -119,7 +120,7 @@ describe('a chat’s approval and the phone leaving the app', () => {
     await stillAsksAndHearsTheAnswer(convId, 'native-chat-approval-after-return');
   });
 
-  it('asks again, and says so, after the app was quit and opened from cold', async function () {
+  it('asks again after the app was quit and opened from cold', async function () {
     this.timeout(4 * 60_000);
     const convId = await parkOnApproval();
     await quitApp();

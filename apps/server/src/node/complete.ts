@@ -16,7 +16,7 @@
  * device models (v1), and nobody else's prompt cache is written to this disk.
  */
 import { parseModelRef } from "@loxaic/types";
-import type { ChatMessage, ContentPart, OpenAiTool, StreamOptions } from "../inference/provider.ts";
+import { MAX_THINKING_BUDGET_TOKENS, type ChatMessage, type ContentPart, type OpenAiTool, type StreamOptions } from "../inference/provider.ts";
 import type { NodeErrorCode } from "./protocol.ts";
 
 export class NodeRefusal extends Error {
@@ -142,7 +142,7 @@ export function checkCompleteParams(raw: unknown): CheckedCompletion {
   }
   if (raw.thinkingBudget !== undefined) {
     const budget = raw.thinkingBudget;
-    if (!isObject(budget) || typeof budget.tokens !== "number" || !Number.isInteger(budget.tokens) || budget.tokens < 1) throw new NodeRefusal("Malformed request.");
+    if (!isObject(budget) || typeof budget.tokens !== "number" || !Number.isInteger(budget.tokens) || budget.tokens < 1 || budget.tokens > MAX_THINKING_BUDGET_TOKENS) throw new NodeRefusal("Malformed request.");
     if (budget.message !== undefined && (typeof budget.message !== "string" || budget.message.length > MAX_BUDGET_MESSAGE)) throw new NodeRefusal("Malformed request.");
     options.thinkingBudget = { tokens: budget.tokens, ...(budget.message !== undefined ? { message: budget.message } : {}) };
   }

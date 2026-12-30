@@ -23,7 +23,6 @@ import { ModeSwitch } from '@/components/agent/ModeSwitch';
 import { WaitBar } from '@/components/agent/WaitBar';
 import { ChangeCheckSheet } from '@/components/agent/ChangeCheckSheet';
 import { usePermissionChecks } from '@/hooks/usePermissionChecks';
-import { RunStatusLine } from '@/components/chat/RunStatusLine';
 import { ToolCardStatesContext } from '@/components/chat/ToolCardStates';
 import { threadRunView } from '@/lib/runPhase';
 import { ReviewStatus } from '@/components/chat/ReviewStatus';
@@ -230,7 +229,6 @@ export default function RoutineChatScreen() {
     retry: handleRetryCheck,
   });
   const shownBar = sheetOpen && !pendingApproval ? null : checks.bar;
-  const shownApproval = shownBar?.shown.kind === 'approval' ? shownBar.shown.wait : null;
   const closeSubAgentPanel = subAgents.panel.close;
   const closeSubAgentList = subAgents.closeList;
   const closeReviewPanel = runReviews.panel.close;
@@ -275,7 +273,7 @@ export default function RoutineChatScreen() {
     return human === routine.cron ? null : human;
   })();
 
-  // What the run is doing or waiting for, and each call's card — the same
+  // The typing indicator's words and each call's card — the same
   // decision chat makes (lib/runPhase.ts).
   const runView = useMemo(
     () =>
@@ -284,23 +282,13 @@ export default function RoutineChatScreen() {
         live: streaming,
         stopping,
         reachable,
-        approval: shownApproval,
-        approvalFromSubAgent: !pendingApproval && shownApproval !== null,
-        location: pendingDevice
-          ? locationAction === 'prompt'
-            ? 'ask'
-            : locationAction === 'waitingForOther'
-              ? 'other'
-              : null
-          : null,
+        approval: pendingApproval,
         restoring,
         checking,
         queuePosition,
         loadingModel,
-        reviewPaused: reviewing === 'paused',
-        subagentsRunning: subAgents.running,
       }),
-    [activeConv?.msgs, streaming, stopping, reachable, shownApproval, pendingApproval, pendingDevice, locationAction, restoring, checking, queuePosition, loadingModel, reviewing, subAgents.running],
+    [activeConv?.msgs, streaming, stopping, reachable, pendingApproval, restoring, checking, queuePosition, loadingModel],
   );
   const approvalReason = pendingApproval
     ? activeConv?.msgs.find((m) => m.tools?.some((t) => t.callId === pendingApproval.callId))?.text
@@ -539,7 +527,7 @@ export default function RoutineChatScreen() {
                 history={history}
                 actions={rewind.actions}
                 reviews={runReviews.list}
-                statusText={runView.phase?.text}
+                statusText={runView.statusText}
               />
             </ToolCardStatesContext.Provider>
             </RunReviewContext.Provider>
@@ -575,8 +563,6 @@ export default function RoutineChatScreen() {
             </Box>
           )}
           <ReviewStatus mode={reviewLineMode(reviewing, runReviews.list)} />
-          {/* What the run is doing or waiting for, for as long as it goes. */}
-          <RunStatusLine view={runView.phase} />
           {/* The run's own question, or a sub-agent's, saying which asks. */}
           <WaitBar
             view={shownBar}

@@ -433,6 +433,13 @@ in everyone's model picker under *Built-in*. There is no backend URL to
 configure. External backends (OpenRouter, OpenAI, another llama.cpp or LM Studio
 host) are added separately under **Settings → Model Providers**.
 
+A run told to stop, and each progress check, asks llama.cpp to end the model's
+thinking after a set number of tokens (4,000 for the answer, 256 if it is asked
+for a second time, 1,000 for a check). On a llama.cpp server you added yourself,
+that replaces the server's own `--reasoning-budget` for those requests, even a
+lower one: Loxaic cannot read the option there. For a model Loxaic runs, a lower
+`reasoning-budget` set on the model wins.
+
 ### The runtime installs itself
 
 The first time an admin opens Host models, Loxaic looks at the hardware, picks
