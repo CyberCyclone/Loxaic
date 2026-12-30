@@ -6,6 +6,7 @@ import { __resetSchedulerForTest, resetSlotProbe, schedulerState, tryAcquireRevi
 import { reportBackendSlots } from "../../../inference/__tests__/fake-backend-slots.ts";
 import {
   DEFAULT_REVIEW_PROMPT,
+  LONG_CALL_CHARS,
   PAUSED_STEP_REVIEW_MAX_CONTEXT,
   ProgressReviewer,
   REPLY_REVIEW_CHARS,
@@ -628,6 +629,49 @@ describe("ProgressReviewer", () => {
     await waitFor("the reply to be cut", () => interrupt.mock.calls.length > 0);
     stop();
     expect(records.some((r) => r.id !== records[0].id && r.digest.includes("### The call it is writing: fs_write"))).toBe(true);
+  });
+
+  describe("with a check that saw only the start of a call", () => {
+    /** A look that comes due on time, `chars` into a call; two seconds to decide ("review-brief"). */
+    async function look(chars: number) {
+      const m = await track(make({ slots: 2, everyMs: 300, everySteps: 500, task: "review-stuck review-brief: go round" }));
+      const interrupt = vi.fn();
+      m.reviewer.interrupt = interrupt;
+      const call = { tool: "fs_write", text: "z".repeat(chars) };
+      m.state.realTime = Date.now();
+      const stop = m.reviewer.watchRequest(() => ({ text: "", thinking: "", calls: [call], startedAt: Date.now() }));
+      await waitFor("the look", () => m.events.length === 1);
+      // No other comes due on time: only by how much is written.
+      m.state.realTime = null;
+      return { ...m, interrupt, call, stop };
+    }
+
+    it("does not throw away the rest of it, and checks the call again once it is long", async () => {
+      const { reviewer, records, events, interrupt, call, stop } = await look(41);
+      call.text = "z".repeat(REPLY_REVIEW_CHARS - 1);
+      await waitFor("the decision", () => ended(events).length === 1);
+      await new Promise((r) => setTimeout(r, 400));
+      expect(records).toMatchObject([{ trigger: "time", verdict: "stuck", action: "steer" }]);
+      expect(interrupt).not.toHaveBeenCalled();
+      expect(reviewer.hasDecision()).toBe(true);
+      call.text = "z".repeat(REPLY_REVIEW_CHARS + 41);
+      await waitFor("the reply to be cut", () => interrupt.mock.calls.length > 0);
+      stop();
+      expect(ended(events).filter((e) => e.kind === "run.review.end" && e.review.trigger === "in-reply")).toHaveLength(1);
+    });
+
+    it("cuts one it had enough of, however much longer it has got since", async () => {
+      const { interrupt, call, stop } = await look(LONG_CALL_CHARS);
+      call.text = "z".repeat(REPLY_REVIEW_CHARS - 1);
+      await waitFor("the reply to be cut", () => interrupt.mock.calls.length > 0);
+      stop();
+    });
+
+    it("cuts a short one that has not grown since: the model stalled there", async () => {
+      const { interrupt, stop } = await look(41);
+      await waitFor("the reply to be cut", () => interrupt.mock.calls.length > 0);
+      stop();
+    });
   });
 
   describe("with a decision waiting while a call it never saw is checked", () => {

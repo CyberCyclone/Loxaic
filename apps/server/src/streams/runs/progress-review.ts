@@ -1248,7 +1248,8 @@ export function mayCut(reply: { text: string; calls?: readonly WritingCall[] }, 
   return reply.text.trim() === "" || (reply.calls ?? []).reduce((sum, call) => sum + call.text.length, 0) >= LONG_CALL_CHARS;
 }
 
-/** The size a call is worth cutting at once there are words before it. */
+/** The size a call is worth cutting at once there are words before it, and how
+ * much of one a check must have seen to judge it. */
 export const LONG_CALL_CHARS = 4_000;
 
 /** How soon a look that could do nothing is tried again. */
@@ -1273,10 +1274,11 @@ interface Point {
 interface Ask {
   messages: ChatMessage[];
   asked: Point;
-  /** The request whose reply it shows, as `watchRequest` was given it, and how
-   * many calls that had; null for none. By the time the verdict lands another
-   * reply may be under way, or another call in the same one. */
-  saw: { request: () => LiveRequest; calls: number } | null;
+  /** The request whose reply it shows, as `watchRequest` was given it, how many
+   * calls that had and the size of the newest; null for none. By the time the
+   * verdict lands another reply may be under way, another call in the same one,
+   * or far more of the same call. */
+  saw: { request: () => LiveRequest; calls: number; newest: number } | null;
   /** How many decisions the run had been given. One more by the time the
    * verdict lands, and it is about a run that had not heard that one. */
   given: number;
@@ -1510,10 +1512,20 @@ export class ProgressReviewer {
     return mayCut(reply, this.sawCalls(reply, watched));
   }
 
-  /** Whether the check behind the waiting decision saw every call of a reply. */
+  /**
+   * Whether the check behind the waiting decision saw every call of a reply.
+   *
+   * All but the newest were whole by then. That one counts once the check had
+   * enough of it to judge: its first line says nothing of the file that
+   * follows. A fixed size and not its growth since, which a call going round
+   * quickly would always have outgrown. One that has not grown was seen whole,
+   * however short: a model that stalls there is still cut.
+   */
   private sawCalls(reply: LiveRequest, request: () => LiveRequest): boolean {
     const saw = this.ready?.review?.saw;
-    return saw?.request === request && (reply.calls?.length ?? 0) <= saw.calls;
+    const calls = reply.calls ?? [];
+    if (saw?.request !== request || calls.length > saw.calls) return false;
+    return saw.newest >= LONG_CALL_CHARS || (calls.at(-1)?.text.length ?? 0) === saw.newest;
   }
 
   /** Whether the run has been given another check's decision since this one was
@@ -1630,7 +1642,7 @@ export class ProgressReviewer {
     );
     // Taken with the digest: finding a reviewer can take a moment, and what the
     // run does in it is in neither.
-    return { messages, asked: this.point(), saw: request && { request, calls: live?.calls?.length ?? 0 }, given: this.given };
+    return { messages, asked: this.point(), saw: request && { request, calls: live?.calls?.length ?? 0, newest: live?.calls?.at(-1)?.text.length ?? 0 }, given: this.given };
   }
 
   /**
