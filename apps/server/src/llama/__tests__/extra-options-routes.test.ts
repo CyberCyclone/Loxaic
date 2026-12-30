@@ -232,7 +232,9 @@ describe("a model's own options", () => {
   it("hold a request to the thinking limit set there, which llama.cpp drops for a request that brings its own", async () => {
     const sent = async (limit: string | null, tokens?: number) => {
       await db.update(localModels).set({ extraOptions: limit === null ? null : [{ key: "reasoning-budget", value: limit }] }).where(eq(localModels.id, a));
-      for await (const event of streamCompletion(a, [{ role: "user", content: "hi" }], tokens === undefined ? {} : { thinkingBudget: { tokens } })) void event;
+      let ended = false;
+      for await (const event of streamCompletion(a, [{ role: "user", content: "hi" }], tokens === undefined ? {} : { thinkingBudget: { tokens } })) ended ||= event.type === "done";
+      expect(ended).toBe(true);
       return events().filter((e) => e.event === "chat").at(-1)?.thinking_budget_tokens;
     };
     expect(await sent(null, 4_000)).toBe(4_000);
