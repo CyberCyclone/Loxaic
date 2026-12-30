@@ -505,6 +505,11 @@ describe("taskEntries", () => {
     expect(task).toContain("The plan that message accepts:\n1. Tokens");
     expect(task).not.toContain("local-time");
   });
+  it("carries the skill a message invoked, apart from its words", () => {
+    const asked: ChatMessage = { role: "user", content: "Read every route.\n\n/audit" };
+    const entries = taskEntries([asked], new Map([[asked, { text: "/audit", skill: "Read every route." }]]));
+    expect(entries).toEqual([{ role: "user", text: "/audit", skill: "Read every route." }]);
+  });
   it("carries no plan from arguments that are not JSON", () => {
     const [entry] = taskEntries([
       { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "propose_plan", arguments: "{" } }] },
