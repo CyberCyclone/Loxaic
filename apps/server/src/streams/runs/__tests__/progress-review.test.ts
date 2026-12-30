@@ -464,10 +464,10 @@ describe("reviewTask", () => {
   it("takes a message of files alone for the newest ask, by their names", () => {
     expect(typedText("Fix it", [{ name: "spec.md" }])).toBe("Fix it");
     expect(typedText("", [])).toBe("");
-    expect(typedText(" ", [{ name: "spec\n.md" }, {}])).toBe("(No words, only 2 attachments: spec .md, an unnamed file)");
-    expect(typedText("", Array.from({ length: 12 }, (_, i) => ({ name: `${String(i)}.md` })))).toMatch(/^\(No words, only 12 attachments: 0\.md, .*9\.md, and more\)$/);
+    expect(typedText(" ", [{ name: "spec\n.md" }, {}])).toBe("(No words, only 2 attachments: «spec .md», an unnamed file)");
+    expect(typedText("", Array.from({ length: 12 }, (_, i) => ({ name: `${String(i)}.md` })))).toMatch(/^\(No words, only 12 attachments: «0\.md», .*«9\.md», and more\)$/);
     const task = reviewTask([{ role: "user", text: "Fix the login bug" }, { role: "user", text: typedText("", [{ name: "spec.md" }]) }]);
-    expect(task.startsWith("(No words, only 1 attachment: spec.md)")).toBe(true);
+    expect(task.startsWith("(No words, only 1 attachment: «spec.md»)")).toBe(true);
   });
   it("bounds every part, and is empty when nobody typed anything", () => {
     const huge = "z".repeat(50_000);

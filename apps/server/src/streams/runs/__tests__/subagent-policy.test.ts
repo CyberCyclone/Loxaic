@@ -174,6 +174,20 @@ describe("unfinishedReport", () => {
     expect(outcome.output).toContain("This sub-agent failed: the connection dropped. What it had written so far:\n\nNothing in words: it was told");
     expect(outcome.output).toContain("First.");
   });
+  it("keeps the end of each part when they do not all fit, in whole characters", () => {
+    // Three bytes a character: what one reply carries is more than a report holds.
+    const part = (n: number) => `第${"思".repeat(9_000)}結論${String(n)}`;
+    for (const [text, ends] of [
+      [unfinishedReport([part(1), part(2)]), ["結論1", "結論2"]],
+      [unansweredReport({ reason: "Why.", carried: part(1) }), ["結論1"]],
+    ] as const) {
+      const { output } = subagentOutcome({ description: "Audit", status: "error", text, error: "the connection dropped." });
+      for (const end of ends) expect(output).toContain(`思${end}`);
+      expect(output).toContain("[Only the end of this is kept] […] 思");
+      expect(output).not.toContain("\uFFFD");
+      expect(output).not.toContain("reply was cut here");
+    }
+  });
   it("still says it never answered when no work is left", () => {
     expect(unfinishedReport([])).toBe("Nothing in words: it was told to give its final answer and never wrote one.");
     expect(unfinishedReport(["", ""])).toBe(unfinishedReport([]));

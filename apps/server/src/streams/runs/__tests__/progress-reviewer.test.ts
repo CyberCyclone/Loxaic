@@ -260,6 +260,47 @@ describe("ProgressReviewer", () => {
     expect(m.records.at(-1)?.digest).not.toContain("redirected");
   });
 
+  it("does not count work from before a warning was given as done after it", async () => {
+    const m = await track(make({ slots: 2 }));
+    m.step();
+    await m.reviewer.atStepEnd();
+    // Decided while a step's tools run, and given to the run once they are done.
+    await waitFor("the warning", () => m.reviewer.hasDecision());
+    m.write("src/before.ts");
+    expect(await m.reviewer.atStepEnd()).toMatchObject({ action: "steer" });
+
+    m.step();
+    await m.reviewer.atStepEnd();
+    await waitFor("the next check", () => m.reviewer.hasDecision());
+    expect(m.records.at(-1)?.digest).toMatch(/- after step 2: stuck, redirected — .+\n {2}Since then, 1 step: no new file changed with its file tools;/);
+    expect(m.reviewer.takeReady()).toMatchObject({ action: "answer" });
+  });
+
+  it("does not stop a run for want of work it did while a reviewer was being found", async () => {
+    const m = await track(
+      make({
+        slots: 2,
+        pick: () => {
+          if (finding) m.write("src/new.ts");
+          return Promise.resolve(null);
+        },
+      }),
+    );
+    let finding = false;
+    m.step();
+    await m.reviewer.atStepEnd();
+    await waitFor("the warning", () => m.reviewer.hasDecision());
+    expect(m.reviewer.takeReady()).toMatchObject({ action: "steer" });
+
+    // The digest of this look is already written when the file is.
+    finding = true;
+    const stop = m.reviewer.watchRequest(() => ({ text: "", thinking: "z".repeat(REPLY_REVIEW_CHARS), startedAt: Date.now() }));
+    await waitFor("the look to decide", () => m.reviewer.hasDecision());
+    stop();
+    expect(m.records.at(-1)?.digest).not.toContain("src/new.ts");
+    expect(m.reviewer.takeReady()).toMatchObject({ verdict: "stuck", action: "steer" });
+  });
+
   it("forgets a warning once a check finds the run getting on", async () => {
     const m = await track(make({}));
     m.step();
@@ -307,8 +348,9 @@ describe("ProgressReviewer", () => {
     const m = await track(make({}));
     m.step();
     await m.reviewer.atStepEnd();
-    const call = (tool: string) => ({ tool, args: "{}", result: "ok", ok: true });
-    m.reviewer.recordStep({ calls: [call("bash"), call("subagent"), call("subagent")], toolMs: 1, thinkingChars: 0, completionTokens: 1 }, { text: "", thinking: "", contextTokens: 1_000 });
+    // However each ended: a command can write a file and then fail its test.
+    const call = (tool: string, ok = true) => ({ tool, args: "{}", result: "ok", ok });
+    m.reviewer.recordStep({ calls: [call("bash", false), call("subagent"), call("subagent", false)], toolMs: 1, thinkingChars: 0, completionTokens: 1 }, { text: "", thinking: "", contextTokens: 1_000 });
     await m.reviewer.atStepEnd();
     expect(m.records[1].digest).toContain("it also ran 1 shell command and 2 sub-agents, and what those changed is not known here.");
   });

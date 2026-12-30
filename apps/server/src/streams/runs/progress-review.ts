@@ -605,7 +605,8 @@ export function movedOnSince(work: Pick<RunWork, "finished" | "files">, since: {
 
 /** A review this run has already had, as the next one is told about it. */
 export interface PastReview {
-  /** The steps the run had finished when it ended, and the todo items. */
+  /** The steps the run had finished when it ended, and the todo items; or when
+   * the run was given its decision, if that came later. */
   step: number;
   done: number;
   verdict: ReviewVerdict | null;
@@ -638,7 +639,7 @@ export interface TypedMessage {
  * like any other, and the newest one. */
 export function typedText(text: string, attachments: readonly { name?: string }[]): string {
   if (text.trim() !== "" || attachments.length === 0) return text;
-  const names = attachments.slice(0, 10).map((a) => clip((a.name ?? "").replace(/\s+/g, " ").trim(), NAME_CHARS) || "an unnamed file");
+  const names = attachments.slice(0, 10).map((a) => (a.name?.trim() ? pathName(a.name) : "an unnamed file"));
   return `(No words, only ${plural(attachments.length, "attachment")}: ${names.join(", ")}${attachments.length > names.length ? ", and more" : ""})`;
 }
 
@@ -727,8 +728,8 @@ const UNLISTED = "what its shell commands and sub-agents changed is not listed";
 
 const plural = (n: number, one: string): string => `${String(n)} ${one}${n === 1 ? "" : "s"}`;
 
-/** A path in the digest: quoted, on one line. Whoever made the repository chose
- * it, and a name can hold line breaks and words of its own. */
+/** A file's name in the digest: quoted, on one line. Whoever made the file chose
+ * it, and it can hold line breaks and words of its own. */
 function pathName(path: string): string {
   return quoted(clip(path.replace(/\s+/g, " ").trim(), NAME_CHARS));
 }
@@ -1193,7 +1194,19 @@ const REPLY_POLL_MS = 10_000;
  * for the ceiling's): `asked` is where the run stood when that was asked for. */
 interface Pending {
   decision: ReviewDecision;
-  review?: { past: PastReview; record: ReviewRecord; asked: { step: number; done: number } };
+  review?: { past: PastReview; record: ReviewRecord; asked: Point };
+}
+
+/** How far a run had got: its steps, and the todo items it had finished. */
+interface Point {
+  step: number;
+  done: number;
+}
+
+/** A review's request, and how far the run had got in what it shows. */
+interface Ask {
+  messages: ChatMessage[];
+  asked: Point;
 }
 
 /**
@@ -1326,6 +1339,10 @@ export class ProgressReviewer {
    * its todo list. Kept here and not read from the prompt, which a compaction
    * empties. */
   private noteWork(call: DigestStep["calls"][number]): void {
+    // Counted however it ended: a command that rewrote three files and then ran
+    // a failing test is a failed call.
+    if (call.tool === "bash") this.shell.push(this.stepsDone);
+    if (call.tool === SUBAGENT_TOOL_NAME) this.subagents.push(this.stepsDone);
     if (!call.ok) return;
     let args: unknown;
     try {
@@ -1333,8 +1350,6 @@ export class ProgressReviewer {
     } catch {
       return;
     }
-    if (call.tool === "bash") this.shell.push(this.stepsDone);
-    if (call.tool === SUBAGENT_TOOL_NAME) this.subagents.push(this.stepsDone);
     if (call.tool === "todo_write") {
       const todos = parseTodoList(args);
       if (todos) {
@@ -1431,6 +1446,8 @@ export class ProgressReviewer {
     if (ready.decision.action === "answer" && ready.review && movedOnSince(this.work(), ready.review.asked)) this.revise(ready, "steer");
     this.ready = null;
     if (ready.decision.action === "steer") this.warned = true;
+    // What the run did while this waited came before it was told anything.
+    if (ready.review) Object.assign(ready.review.past, this.point());
     return ready.decision;
   }
 
@@ -1482,8 +1499,12 @@ export class ProgressReviewer {
     return start;
   }
 
-  private messagesFor(live: LiveRequest | null): ChatMessage[] {
-    return reviewMessages(
+  private point(): Point {
+    return { step: this.stepsDone, done: this.work().finished };
+  }
+
+  private askFor(live: LiveRequest | null): Ask {
+    const messages = reviewMessages(
       this.opts.prefs.instructions,
       reviewDigest({
         task: this.opts.task,
@@ -1497,6 +1518,9 @@ export class ProgressReviewer {
         inFlight: live ? { text: live.text, thinking: live.thinking, ...(live.call ? { call: live.call } : {}) } : null,
       }),
     );
+    // Taken with the digest: finding a reviewer can take a moment, and what the
+    // run does in it is in neither.
+    return { messages, asked: this.point() };
   }
 
   /**
@@ -1528,9 +1552,9 @@ export class ProgressReviewer {
 
   /** A review on a slot the backend had spare: the run carries on, and the
    * decision interrupts whatever it is writing by then. */
-  private startBeside(to: ReviewModel, spare: { release(): void }, messages: ChatMessage[], trigger: ReviewTrigger, workedMs: number): void {
+  private startBeside(to: ReviewModel, spare: { release(): void }, ask: Ask, trigger: ReviewTrigger, workedMs: number): void {
     const start = this.announce("alongside", trigger, workedMs, to.model);
-    this.inFlight = this.review(to, messages, start)
+    this.inFlight = this.review(to, ask, start)
       .then((decision) => {
         if (this.isDisposed()) return;
         this.hold(decision);
@@ -1573,7 +1597,7 @@ export class ProgressReviewer {
       everySteps: this.opts.prefs.everySteps,
     });
     if (!trigger) return null;
-    const messages = this.messagesFor(null);
+    const ask = this.askFor(null);
     const { to, spare } = await this.reviewerFor(true);
     // Through calls: the checks above narrowed the fields, and the await is
     // exactly when the run can end or a look mid-reply can start a review.
@@ -1582,11 +1606,11 @@ export class ProgressReviewer {
       return null;
     }
     if (spare) {
-      this.startBeside(to, spare, messages, trigger, workedMs);
+      this.startBeside(to, spare, ask, trigger, workedMs);
       return null;
     }
     if (!worthPausingFor(trigger, this.contextTokens)) return null;
-    this.hold(await this.review(to, messages, this.announce("paused", trigger, workedMs, to.model)));
+    this.hold(await this.review(to, ask, this.announce("paused", trigger, workedMs, to.model)));
     return this.takeReady();
   }
 
@@ -1601,9 +1625,9 @@ export class ProgressReviewer {
    * half-written), reading the reply so far; and the ceiling of an unattended
    * run cuts the reply short.
    *
-   * Only while the reply is thinking or writing a call. Once it has written a word of its
-   * answer (`answerStarted`) no review starts on it, and a verdict already on
-   * its way does not cut it: the ceiling alone still does.
+   * Only while the reply is thinking or writing a call. Once it has written a
+   * word of its answer (`answerStarted`) no review starts on it, and a verdict
+   * already on its way does not cut it: the ceiling alone still does.
    */
   watchRequest(live: () => LiveRequest): () => void {
     this.watched = live;
@@ -1672,7 +1696,7 @@ export class ProgressReviewer {
       this.retryAt = Date.now() + RECHECK_MS;
       return;
     }
-    const messages = this.messagesFor(now);
+    const ask = this.askFor(now);
     const { to, spare } = await this.reviewerFor(false);
     if (!spare) {
       this.retryAt = Date.now() + RECHECK_MS;
@@ -1683,12 +1707,11 @@ export class ProgressReviewer {
       return;
     }
     seen.chars = written;
-    this.startBeside(to, spare, messages, timeDue ? "time" : "in-reply", workedMs);
+    this.startBeside(to, spare, ask, timeDue ? "time" : "in-reply", workedMs);
   }
 
-  private async review(to: ReviewModel, messages: ChatMessage[], start: ReviewStart): Promise<Pending> {
+  private async review(to: ReviewModel, { messages, asked }: Ask, start: ReviewStart): Promise<Pending> {
     const nothing: Pending = { decision: { verdict: null, reason: "", action: "none" } };
-    const asked = { step: this.stepsDone, done: this.work().finished };
     const signal = AbortSignal.any([this.opts.runSignal, this.cancel.signal]);
     const { read, result } = await reviewRun({ userId: this.opts.userId, model: to.model, messages, thinking: to.thinking, capsThinking: to.capsThinking, signal });
     // Real tokens whatever became of the run meanwhile.
@@ -1713,7 +1736,7 @@ export class ProgressReviewer {
     this.workedAtLast = this.opts.workedMs();
     // The cadence starts again from here, so the next look is its to time.
     this.retryAt = 0;
-    const past: PastReview = { step: this.stepsDone, done: this.work().finished, verdict, action, ...(reason ? { reason } : {}) };
+    const past: PastReview = { ...this.point(), verdict, action, ...(reason ? { reason } : {}) };
     this.earlier.push(past);
     if (this.earlier.length > DIGEST_PAST_REVIEWS) this.earlier.shift();
     const record: ReviewRecord = {

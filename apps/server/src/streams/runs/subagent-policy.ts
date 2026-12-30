@@ -345,7 +345,7 @@ export function subagentOutcome(input: {
  */
 export function unansweredReport(note: { reason: string; carried?: string }): string {
   const head = `This sub-agent was told to give its final answer and never wrote one, so it was ended. The check that ended it said: ${note.reason}`;
-  return note.carried ? `${head}\n\nThe note that ended it, written to the sub-agent, shows where its work had got to:\n\n${note.carried}` : head;
+  return note.carried ? `${head}\n\nThe note that ended it, written to the sub-agent, shows where its work had got to:\n\n${endUtf8(note.carried, CARRIED_REPORT_BYTES)}` : head;
 }
 
 /**
@@ -358,7 +358,22 @@ export function unansweredReport(note: { reason: string; carried?: string }): st
 export function unfinishedReport(carried: readonly string[]): string {
   const work = carried.filter((part) => part !== "");
   const head = "Nothing in words: it was told to give its final answer and never wrote one";
-  return work.length === 0 ? `${head}.` : `${head}. This, written to the sub-agent, shows where its work had got to:\n\n${work.join("\n\n")}`;
+  return work.length === 0 ? `${head}.` : `${head}. This, written to the sub-agent, shows where its work had got to:\n\n${work.map((part) => endUtf8(part, Math.floor(CARRIED_REPORT_BYTES / work.length))).join("\n\n")}`;
+}
+
+/** What is left of `MAX_SUBAGENT_RESULT_BYTES` for carried work, under the words
+ * around it. Kept to here, because that cap keeps a report's start and carried
+ * work has its conclusions, and its newest part, at the end. */
+const CARRIED_REPORT_BYTES = MAX_SUBAGENT_RESULT_BYTES - 1024;
+
+/** The end of `text`, cut at a character boundary to `maxBytes` or less. */
+function endUtf8(text: string, maxBytes: number): string {
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= maxBytes) return text;
+  const mark = "[Only the end of this is kept] […] ";
+  let start = bytes.length - maxBytes + Buffer.byteLength(mark);
+  while (start < bytes.length && (bytes[start] & 0xc0) === 0x80) start++;
+  return mark + bytes.subarray(start).toString("utf8");
 }
 
 /** Cuts at a character boundary at or below `maxBytes`, saying so. */
