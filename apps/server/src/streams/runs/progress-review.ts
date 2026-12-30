@@ -324,46 +324,51 @@ export function answerOverdue(reply: { text: string; thinking: string }, budget:
  */
 export function onlyToolCallMarkup(text: string): boolean {
   if (text.trim() === "") return false;
-  const rest = withoutBlocks(withoutBlocks(withoutBracketCalls(text), "<tool_call>", "</tool_call>"), "<function=", "</function>");
-  return rest.replace(/<tool_call>[\s\S]*$/, "").trim() === "";
+  // Where each mark comes next. Looked for again only once it is passed, so a
+  // mark the text does not hold is looked for once.
+  const next = CALL_MARKS.map(() => -1);
+  let pos = 0;
+  for (;;) {
+    for (const [i, mark] of CALL_MARKS.entries()) {
+      if (next[i] >= pos) continue;
+      const found = text.indexOf(mark, pos);
+      next[i] = found < 0 ? Infinity : found;
+    }
+    // Whichever comes first is the call: another mark inside it is an argument.
+    const at = Math.min(...next);
+    if (text.slice(pos, at).trim() !== "") return false;
+    if (at === Infinity) return true;
+    if (at === next[0]) {
+      pos = bracketCallEnd(text, at);
+      continue;
+    }
+    const wrapped = at === next[1];
+    const close = wrapped ? "</tool_call>" : "</function>";
+    const end = text.indexOf(close, at);
+    // Left open by a reply cut at its token limit.
+    if (end < 0) return wrapped;
+    pos = end + close.length;
+  }
 }
 
 // These run on the server's one thread, over whatever a model wrote, so each
 // reads the text once however badly formed it is. A lazy pattern does not: it
 // looks for the end again from every opening that has none.
 
-/** `text` without anything from an `open` to the `close` after it. */
-function withoutBlocks(text: string, open: string, close: string): string {
-  let out = "";
-  let pos = 0;
-  for (;;) {
-    const at = text.indexOf(open, pos);
-    const end = at < 0 ? -1 : text.indexOf(close, at);
-    if (end < 0) return out + text.slice(pos);
-    out += text.slice(pos, at);
-    pos = end + close.length;
-  }
-}
-
 const CALL_MARK = "[TOOL_CALLS]";
 
-/** `text` without its `[TOOL_CALLS]` calls. The arguments are JSON, which can
- * hold brackets in its strings, so their end is found by reading them: a
+const CALL_MARKS = [CALL_MARK, "<tool_call>", "<function="];
+
+/** Where the `[TOOL_CALLS]` call at `at` ends. Its arguments are JSON, which
+ * can hold brackets in its strings, so their end is found by reading them: a
  * pattern would stop at the first one, or run on into the prose after. */
-function withoutBracketCalls(text: string): string {
-  let out = "";
-  let pos = 0;
-  for (;;) {
-    const at = text.indexOf(CALL_MARK, pos);
-    if (at < 0) return out + text.slice(pos);
-    out += text.slice(pos, at);
-    // A name, a call id, `[ARGS]`: whatever stands before the arguments. A
-    // word is a name only with one of those after it, or the arguments:
-    // alone, it is the answer.
-    CALL_HEAD.lastIndex = at + CALL_MARK.length;
-    const start = CALL_HEAD.lastIndex + (CALL_HEAD.exec(text)?.[0].length ?? 0);
-    pos = text[start] === "{" || text[start] === "[" ? jsonEnd(text, start) : start;
-  }
+function bracketCallEnd(text: string, at: number): number {
+  // A name, a call id, `[ARGS]`: whatever stands before the arguments. A
+  // word is a name only with one of those after it, or the arguments:
+  // alone, it is the answer.
+  CALL_HEAD.lastIndex = at + CALL_MARK.length;
+  const start = CALL_HEAD.lastIndex + (CALL_HEAD.exec(text)?.[0].length ?? 0);
+  return text[start] === "{" || text[start] === "[" ? jsonEnd(text, start) : start;
 }
 const CALL_HEAD = /\s*(?:[\w.-]+\s*(?=\[|\{))?(?:\[CALL_ID\]\s*[\w.-]*\s*|\[ARGS\]\s*)*/y;
 
@@ -373,10 +378,15 @@ const CALL_HEAD = /\s*(?:[\w.-]+\s*(?=\[|\{))?(?:\[CALL_ID\]\s*[\w.-]*\s*|\[ARGS
  * One that never closes was cut short, and runs to the end of the text, or was
  * written wrong (a missing brace, a quote not escaped) with the answer after
  * it. The answer starts at the first line, outside a string, that opens with
- * something JSON does not. Failing that, it starts after the first blank line:
- * a string that was never closed takes everything after it for its own, and
- * JSON has no raw line break in one. Only failing that, because a script
- * pasted into a string can hold blank lines and still be closed.
+ * something JSON does not, or at such a word after a closed value on the same
+ * line. Failing that, it starts after the first blank line: a string that was
+ * never closed takes everything after it for its own, and JSON has no raw line
+ * break in one. Only failing that, because a script pasted into a string can
+ * hold blank lines and still be closed.
+ *
+ * With no blank line either, it starts at the first line break inside the
+ * string that never closed. A script pasted in and cut short looks the same,
+ * and is then shown as the answer: that costs less than losing one.
  */
 function jsonEnd(text: string, start: number): number {
   let depth = 0;
@@ -384,6 +394,8 @@ function jsonEnd(text: string, start: number): number {
   // The last character outside a string that is not blank, closing quotes too.
   let last = "";
   let afterBlank = -1;
+  // The first line that starts inside the string being read.
+  let inString = -1;
   let limit = text.length;
   for (let i = start; i < limit; i++) {
     const c = text[i];
@@ -393,6 +405,7 @@ function jsonEnd(text: string, start: number): number {
       for (; next < text.length && /\s/.test(text[next]); next++) if (text[next] === "\n") blank = true;
       if (next === text.length) break;
       if (!quoted && !continuesJson(text, next, last)) return afterBlank < 0 ? next : afterBlank;
+      if (quoted && inString < 0) inString = next;
       if (blank && afterBlank < 0) {
         afterBlank = next;
         // Past here a new call ends this one, so no text is read twice.
@@ -407,17 +420,26 @@ function jsonEnd(text: string, start: number): number {
       else if (c === '"') quoted = false;
       continue;
     }
-    if (c.trim() !== "") last = c;
-    if (c === '"') quoted = true;
-    else if (c === "{" || c === "[") depth++;
+    if (c.trim() === "") continue;
+    // Only after a space: a quote inside a string that was not escaped closes
+    // it too, with the string's next word right behind.
+    if ('"}]'.includes(last) && /\s/.test(text[i - 1]) && !continuesJson(text, i, last)) return afterBlank < 0 ? i : afterBlank;
+    last = c;
+    if (c === '"') {
+      quoted = true;
+      inString = -1;
+    } else if (c === "{" || c === "[") depth++;
     else if ((c === "}" || c === "]") && --depth === 0) return i + 1;
   }
-  return afterBlank < 0 ? text.length : afterBlank;
+  if (afterBlank >= 0) return afterBlank;
+  // Not where another call starts: that one would be read to the end again.
+  const answer = quoted && inString >= 0 && !CALL_MARKS.some((mark) => text.startsWith(mark, inString));
+  return answer ? inString : text.length;
 }
 
 /**
- * Whether a line that opens at `at` can carry on a JSON value whose last
- * character before it was `last`.
+ * Whether what stands at `at`, at the start of a line or after a space, can
+ * carry on a JSON value whose last character before it was `last`.
  *
  * An answer can open like JSON: a link, a quotation, a footnote, a bare
  * number. So this looks one token further, and at what came before: after a

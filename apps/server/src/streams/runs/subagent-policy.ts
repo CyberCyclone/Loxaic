@@ -348,6 +348,17 @@ export function unansweredReport(note: { reason: string; carried?: string }): st
   return note.carried ? `${head}\n\nThe note that ended it, written to the sub-agent, shows where its work had got to:\n\n${note.carried}` : head;
 }
 
+/**
+ * What the parent reads for a child whose run failed, or was stopped, after it
+ * was told to give its final answer and before it wrote one: `carried` is the
+ * work that is left, oldest first. Goes under `subagentResultText`'s own words
+ * on how the run ended. Pure, like the one above.
+ */
+export function unfinishedReport(carried: readonly string[]): string {
+  const work = carried.filter((part) => part !== "");
+  return work.length === 0 ? "" : `Nothing in words. It had been told to give its final answer, and this, written to the sub-agent, shows where its work had got to:\n\n${work.join("\n\n")}`;
+}
+
 /** Cuts at a character boundary at or below `maxBytes`, saying so. */
 function truncateUtf8(text: string, maxBytes: number): string {
   const bytes = Buffer.from(text, "utf8");

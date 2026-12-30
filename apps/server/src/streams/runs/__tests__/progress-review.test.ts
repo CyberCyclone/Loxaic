@@ -142,6 +142,11 @@ describe("a tool call written out as text", () => {
       '[TOOL_CALLS]bash[ARGS]{"command": "ls\n\n42.',
       // Opening with Markdown, a number or a word JSON also knows.
       ...["**Answer:** 42", "# Answer", "- 42 files", "42 files were found.", "`ls` is what to run.", "true enough: 42."].map((a) => `[TOOL_CALLS]bash[ARGS]{"command": "ls"\n${a}`),
+      // On the call's own line, and after a string that never closed.
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls" The answer is 42.',
+      '[TOOL_CALLS]bash[ARGS]{"list": ["ls"] **42** is the answer.',
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls\nThe answer is 42.',
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls\nThe answer\nis 42.',
       // With brackets of its own, which are not the call's.
       '[TOOL_CALLS]bash[ARGS]{"command": "ls"\n\nClose the block with }',
       '[TOOL_CALLS]bash[ARGS]{"command": "ls\n\nClose the block with }',
@@ -165,10 +170,24 @@ describe("a tool call written out as text", () => {
       '[TOOL_CALLS]\n[\n{\n"name"\n:\n"bash"\n,\n"arguments"\n:\n{\n"list"\n:\n[\n1\n,\n"a\\"b"\n,\nnull\n]\n}\n}\n]',
       '[TOOL_CALLS]bash[ARGS]{"command": "ls"\n"background": true}',
       '[TOOL_CALLS][{"name": "ls"}\n{"name": "pwd"}]',
+      // Quotes not escaped inside a string: each closes it and the next opens one.
+      '[TOOL_CALLS]bash[ARGS]{"command": "git commit -m "fix it" && echo "done""}',
+      // A line that starts another call in a string that never closed.
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls\n[TOOL_CALLS]bash[ARGS]',
       // Cut just after a line's first token.
       ...['"backgr', ",", ',\n"background"', ',\n"list": [', ',\n"list":\n[', ',\n"list":\n{'].map((a) => `[TOOL_CALLS]bash[ARGS]{"command": "ls"\n${a}`),
       '[TOOL_CALLS]bash[ARGS]{"command": "cat <<EOF\nimport os\n\nprint(1)\nEOF"}',
     ]) expect(onlyToolCallMarkup(reply), reply).toBe(true);
+  });
+  it("takes a mark inside a call for one of its arguments, whichever form is the outer one", () => {
+    const wrapped = '<tool_call>{"name":"bash","arguments":{"command":"grep [TOOL_CALLS]{ x"}}</tool_call>';
+    const bracket = '[TOOL_CALLS]bash[ARGS]{"command": "grep \'<tool_call>\' x; grep \'<function=\' y"}';
+    const bare = "<function=bash>\n<parameter=command>grep '[TOOL_CALLS]{' <tool_call></parameter>\n</function>";
+    for (const call of [wrapped, bracket, bare, `${bracket}\n${wrapped}\n${bare}\n${bracket}`]) {
+      expect(onlyToolCallMarkup(call), call).toBe(true);
+      expect(onlyToolCallMarkup(`${call}\nThe answer is 42.`), call).toBe(false);
+      expect(onlyToolCallMarkup(`${call}\n\nThe answer is 42.`), call).toBe(false);
+    }
   });
   it("reads a reply once, however badly formed: it runs on the server's one thread", () => {
     const call = '[TOOL_CALLS]bash[ARGS]{"command": "ls';
@@ -182,6 +201,10 @@ describe("a tool call written out as text", () => {
       ["lines of open strings", `${call}",${'\n"a'.repeat(100_000)}`],
       ["lines of open brackets", `${call}",${"\n[".repeat(100_000)}`],
       ["strings that end in blanks", `${call}",\n"a"${" ".repeat(400_000)}x`],
+      ["unclosed strings, each hidden from the call before", '[TOOL_CALLS][\\"x\n'.repeat(30_000)],
+      ["the same with a block between", '[TOOL_CALLS][\\"x\n<tool_call></tool_call>'.repeat(30_000)],
+      ["closed blocks", "<tool_call></tool_call>".repeat(60_000)],
+      ["spaced strings", `${call}" ${'"a": '.repeat(200_000)}`],
       ["unclosed blocks", "<tool_call>".repeat(60_000)],
       ["unclosed functions", "<function=a>".repeat(60_000)],
     ] as const) {
