@@ -678,7 +678,7 @@ async function finalText(childConvId: string): Promise<{ text: string; unanswere
   const text = textOf(reply?.content);
   if (answerWritten(text)) return { text };
   const asked = await newestBy("user");
-  const note = asked && asked.authorUserId === null ? parseProgressNote(textOf(asked.content)) : null;
+  const note = asked?.authorUserId === null ? parseProgressNote(textOf(asked.content)) : null;
   if (!asked || note?.action !== "answer") return { text };
   // A reply from before the note is the one it cut, and the note carries that.
   const thinking = reply && reply.lamport > asked.lamport ? said(reply.content, "thinking") : "";
