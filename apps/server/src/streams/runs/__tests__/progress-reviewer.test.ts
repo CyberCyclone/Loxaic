@@ -695,6 +695,31 @@ describe("ProgressReviewer", () => {
       expect(records[2]).toMatchObject({ id: records[1].id, action: "none" });
     });
 
+    it("tells the next reviewer what a warned run did, though a check failed before it was told", async () => {
+      const { reviewer, records, events, state, step, write } = await second("review-garbage");
+      await waitFor("the second to land", () => ended(events).length === 2);
+      step();
+      expect(await reviewer.atStepEnd()).toMatchObject({ action: "steer" });
+      state.task = "review-stuck: go round again";
+      write("new.ts");
+      await reviewer.atStepEnd();
+      await waitFor("the third", () => records.length === 3);
+      expect(records[2].digest).toMatch(/- after step 1: the check failed.*\n(?:.*\n)*- after step 2: stuck, redirected — .+\n {2}Since then, 1 step: 1 file changed for the first time/);
+      expect(records[2].digest).not.toContain("-1 step");
+    });
+
+    it("tells the next reviewer what a warned run did, and not that a check overtaken by the warning came after it", async () => {
+      const { reviewer, records, events, state, step, write } = await second("review-stuck review-brief: go round");
+      step();
+      expect(await reviewer.atStepEnd()).toMatchObject({ action: "steer" });
+      await waitFor("the second to land", () => ended(events).length === 2);
+      state.task = "review-stuck: go round again";
+      write("new.ts");
+      await reviewer.atStepEnd();
+      await waitFor("the third", () => records.length === 3);
+      expect(records[2].digest).toMatch(/- after step 2: stuck, redirected — .+\n {2}Since then, 1 step: 1 file changed for the first time/);
+    });
+
     it("keeps the first when the second gives no verdict", async () => {
       const { reviewer, records, events } = await second("review-garbage");
       await waitFor("the second to land", () => ended(events).length === 2);

@@ -1545,7 +1545,7 @@ export class ProgressReviewer {
     this.given++;
     if (ready.decision.action === "steer") this.warned = true;
     // What the run did while this waited came before it was told anything.
-    if (ready.review) Object.assign(ready.review.past, this.point());
+    if (ready.review) this.remember(Object.assign(ready.review.past, this.point()));
     return ready.decision;
   }
 
@@ -1599,6 +1599,16 @@ export class ProgressReviewer {
 
   private point(): Point {
     return { step: this.stepsDone, done: this.work().finished };
+  }
+
+  /** Puts a check last among the earlier ones. One given to the run after a
+   * later check failed moves behind it: the digest reads what followed each
+   * from where the next one stood, so they are kept in step order. */
+  private remember(past: PastReview): void {
+    const at = this.earlier.indexOf(past);
+    if (at !== -1) this.earlier.splice(at, 1);
+    this.earlier.push(past);
+    if (this.earlier.length > DIGEST_PAST_REVIEWS) this.earlier.shift();
   }
 
   private askFor(live: LiveRequest | null, request: (() => LiveRequest) | null = null): Ask {
@@ -1855,8 +1865,9 @@ export class ProgressReviewer {
     // The cadence starts again from here, so the next look is its to time.
     this.retryAt = 0;
     const past: PastReview = { ...this.point(), verdict, action, ...(reason ? { reason } : {}) };
-    this.earlier.push(past);
-    if (this.earlier.length > DIGEST_PAST_REVIEWS) this.earlier.shift();
+    // One overtaken is about the run before it was told: after that in the list,
+    // it would end the account of what the telling led to.
+    if (!overtaken) this.remember(past);
     const record: ReviewRecord = {
       ...start,
       endedAt: Date.now(),
