@@ -637,8 +637,8 @@ export interface PastReview {
   step: number;
   done: number;
   verdict: ReviewVerdict | null;
-  /** What the run was told, once it was: a decision can be withdrawn, or
-   * softened, while it waits. */
+  /** What the run was told, once it was: a decision can be withdrawn while it
+   * waits. */
   action: ReviewAction;
   reason?: string;
 }
@@ -1013,29 +1013,29 @@ export function parseVerdict(text: string): ReadVerdict | null {
 }
 
 /**
- * What a review does to its run: what the reviewer chose, within two bounds.
+ * What a review does to its run: what the reviewer chose, within one bound.
  *
  * The reviewer decides, and no count of earlier reviews does. A run used to be
  * stopped by the second bad verdict in a row, whatever it had done since the
  * first: one was, with four new files written after its warning.
  *
- * `stop` is the one choice that cannot be taken back, so it is held to two
- * things. The run has been redirected, and no check since found it getting on
- * (`warned`): on a real model the same reply was called finished in one sample
- * and progressing in another, and one wrong verdict must cost a note, never the
- * work. And the run has nothing
- * new to show since the review was asked for (`movedOn`): it goes on working
- * while a slow reviewer writes, and a verdict on what it was doing minutes ago
- * is not one on what it has done since. Either way it is redirected instead.
+ * `stop` is the one choice that cannot be taken back, so the run must have been
+ * redirected, with no check since that found it getting on (`warned`): on a
+ * real model the same reply was called finished in one sample and progressing
+ * in another, and one wrong verdict must cost a note, never the work. Otherwise
+ * it is redirected instead.
+ *
+ * And neither is done to a run with something new to show since the review was
+ * asked for: see `ProgressReviewer.outdated`.
  *
  * A review that failed says nothing about the run and does nothing to it. The
  * same for a sub-agent, whose parent waits: a report cut short because a
  * backend was busy is not worth more than the work it cut.
  */
-export function reviewOutcome(input: { read: ReadVerdict | null; warned: boolean; movedOn: boolean }): ReviewAction {
+export function reviewOutcome(input: { read: ReadVerdict | null; warned: boolean }): ReviewAction {
   const { read } = input;
   if (!read || read.verdict === "progressing" || read.next === "continue") return "none";
-  return read.next === "stop" && input.warned && !input.movedOn ? "answer" : "steer";
+  return read.next === "stop" && input.warned ? "answer" : "steer";
 }
 
 /** The verdict as a schema, for a backend that will hold the reply to one. */
@@ -1457,12 +1457,26 @@ export class ProgressReviewer {
     };
   }
 
+  /**
+   * Whether a run has something new to show since a check was asked for. It
+   * goes on working while a slow reviewer writes, and while a decision waits
+   * for a step's tools: a verdict on what it was doing before is not one on
+   * what it has done since. Told all the same, it would be told off for work it
+   * had moved on from, and the next reviewer that nothing came of it. So
+   * nothing is done, and the next check judges the run as it is by then.
+   */
+  private outdated({ asked }: Pick<Ask, "asked">): boolean {
+    return movedOnSince(this.work(), asked);
+  }
+
   /** The waiting decision, if it still stands: one that calls for something,
-   * and that the conversation's switch has not been turned off under since. */
+   * that the run has not outrun, and that the conversation's switch has not
+   * been turned off under since. Asked before a reply is cut for it: one
+   * withdrawn after that leaves the engine a cut reply and nothing to say. */
   private standing(): Pending | null {
     const { ready } = this;
     if (!ready || ready.decision.action === "none") return null;
-    if (!ready.decision.forced && this.opts.switchedOff()) {
+    if (!ready.decision.forced && (this.opts.switchedOff() || (ready.review && this.outdated(ready.review)))) {
       this.hold(null);
       return null;
     }
@@ -1476,16 +1490,17 @@ export class ProgressReviewer {
     const { ready } = this;
     const dropped = next && ready?.decision.forced ? next : ready;
     if (dropped === ready) this.ready = next;
-    if (dropped && dropped.decision.action !== "none") this.revise(dropped, "none");
+    if (dropped && dropped.decision.action !== "none") this.withdraw(dropped);
   }
 
   /**
-   * What came of a check is not what it decided: says so to the next check, on
-   * its card and in its record. The ceiling's own decision has none of these
-   * and always stands.
+   * Nothing came of what a check decided: says so to the next check, on its
+   * card and in its record. The ceiling's own decision has none of these and
+   * always stands.
    */
-  private revise(pending: Pending, action: ReviewAction): void {
+  private withdraw(pending: Pending): void {
     if (!pending.review) return;
+    const action = "none";
     const { past, record } = pending.review;
     pending.decision = { ...pending.decision, action };
     past.action = action;
@@ -1542,9 +1557,6 @@ export class ProgressReviewer {
   /**
    * That decision, as it stands now. Taken once, and given to the run by
    * whoever takes it: from here the run has been warned.
-   *
-   * A stop is held to `movedOn` again: it can wait for a step's tools, and that
-   * step's work is counted only once they are done.
    */
   takeReady(): ReviewDecision | null {
     const ready = this.standing();
@@ -1552,7 +1564,6 @@ export class ProgressReviewer {
       this.ready = null;
       return null;
     }
-    if (ready.decision.action === "answer" && ready.review && movedOnSince(this.work(), ready.review.asked)) this.revise(ready, "steer");
     this.ready = null;
     this.given++;
     if (ready.decision.action === "steer") this.warned = true;
@@ -1682,7 +1693,7 @@ export class ProgressReviewer {
         // No verdict is no reason to take back a decision still waiting.
         if (decision.decision.verdict === null && this.hasDecision()) return;
         // The run can be given one while this one's record is written.
-        if (decision.review && decision.decision.action !== "none" && this.overtaken(decision.review)) this.revise(decision, "none");
+        if (decision.review && decision.decision.action !== "none" && this.overtaken(decision.review)) this.withdraw(decision);
         this.hold(decision);
         // Read here, in the same step as the interrupt, so no word can
         // arrive between the two. A reply that began its answer while the
@@ -1862,13 +1873,13 @@ export class ProgressReviewer {
     // A stop or the run ending says nothing about the run's progress: no
     // verdict is recorded and no event follows the stream's end.
     if (this.isDisposed() || (signal.aborted && !read)) return nothing;
-    // Read now, after the reply: the run may have gone on working beside it.
-    const outcome = reviewOutcome({ read, warned: this.warned, movedOn: movedOnSince(this.work(), about.asked) });
+    const outcome = reviewOutcome({ read, warned: this.warned });
     // Switched off while the review ran: its verdict is still said, but it
     // neither steers nor ends a run its owner just asked to be left alone. Nor
-    // one told something meanwhile, which it has had no chance to act on.
+    // one told something meanwhile, which it has had no chance to act on, nor
+    // one that has moved on.
     const overtaken = this.overtaken(about);
-    const action = overtaken || this.opts.switchedOff() ? "none" : outcome;
+    const action = overtaken || this.outdated(about) || this.opts.switchedOff() ? "none" : outcome;
     // Found getting on: whatever it was warned about is behind it, unless that
     // came after what this check looked at.
     if (read && outcome === "none" && !overtaken) this.warned = false;

@@ -196,7 +196,7 @@ describe("ProgressReviewer", () => {
     expect(ended(events)).toHaveLength(5);
   });
 
-  it("does not stop a run that got on with its work while the check was being written", async () => {
+  it("does nothing to a run that got on with its work while the check was being written", async () => {
     // Beside the run, which the mock's `review-brief` gives two seconds to.
     const m = await track(make({ slots: 2, task: "review-stuck review-brief: go round" }));
     m.step();
@@ -208,15 +208,45 @@ describe("ProgressReviewer", () => {
     await m.reviewer.atStepEnd();
     // It asks for a stop, on a digest from before this.
     m.write("src/new.ts");
-    await waitFor("the second check", () => m.reviewer.hasDecision());
-    expect(m.reviewer.takeReady()).toMatchObject({ verdict: "stuck", action: "steer" });
+    const interrupt = vi.fn();
+    m.reviewer.interrupt = interrupt;
+    const stop = m.reviewer.watchRequest(() => ({ text: "", thinking: "hm", startedAt: Date.now() }));
+    await waitFor("the second check", () => ended(m.events).length === 2);
+    await new Promise((r) => setTimeout(r, 300));
+    stop();
+    expect(ended(m.events)[1]).toMatchObject({ verdict: "stuck", action: "none" });
+    // Nor is its reply cut, which would leave the engine nothing to say.
+    expect(interrupt).not.toHaveBeenCalled();
+    expect(m.reviewer.takeReady()).toBeNull();
 
     // The same with nothing done meanwhile: the same file again is nothing.
+    // Nobody has found it getting on, so it is still a run that was warned.
     m.step();
     await m.reviewer.atStepEnd();
     m.write("src/new.ts");
     await waitFor("the third check", () => m.reviewer.hasDecision());
     expect(m.reviewer.takeReady()).toMatchObject({ verdict: "stuck", action: "answer" });
+  });
+
+  it("withdraws a redirect when the step it waited for finished something new", async () => {
+    const m = await track(make({ slots: 2 }));
+    m.step();
+    await m.reviewer.atStepEnd();
+    await waitFor("the redirect", () => m.reviewer.hasDecision());
+    m.write("src/new.ts");
+    expect(await m.reviewer.atStepEnd()).toBeNull();
+    await waitFor("its card to say nothing was done", () => m.records.length >= 2 && m.records[1].id === m.records[0].id);
+    expect(m.records.slice(0, 2)).toMatchObject([{ action: "steer" }, { verdict: "stuck", action: "none" }]);
+
+    // It was told nothing, so the next check says so and cannot stop it.
+    m.step();
+    await m.reviewer.atStepEnd();
+    await waitFor("the next check", () => m.reviewer.hasDecision());
+    expect(m.reviewer.takeReady()).toMatchObject({ verdict: "stuck", action: "steer" });
+    const digest = m.records.at(-1)?.digest;
+    expect(digest).toContain("- after step 1: stuck — ");
+    expect(digest).not.toContain("redirected");
+    expect(digest).not.toContain("Since then");
   });
 
   it("does not stop a run whose step finished something new while the decision waited for it", async () => {
@@ -232,12 +262,12 @@ describe("ProgressReviewer", () => {
     await waitFor("the stop", () => m.reviewer.hasDecision());
     expect(ended(m.events).at(-1)).toMatchObject({ action: "answer" });
     m.write("src/new.ts");
-    expect(await m.reviewer.atStepEnd()).toMatchObject({ verdict: "stuck", action: "steer" });
+    expect(m.reviewer.takeReady()).toBeNull();
 
     // Its record and its card say what the run was told, not what was decided.
     await waitFor("the card to be put right", () => ended(m.events).length === 3);
-    expect(ended(m.events)[2].review).toEqual({ ...ended(m.events)[1].review, action: "steer" });
-    expect(m.records.map((r) => r.action)).toEqual(["steer", "answer", "steer"]);
+    expect(ended(m.events)[2].review).toEqual({ ...ended(m.events)[1].review, action: "none" });
+    expect(m.records.map((r) => r.action)).toEqual(["steer", "answer", "none"]);
     expect(m.records[2].id).toBe(m.records[1].id);
   });
 
@@ -261,11 +291,12 @@ describe("ProgressReviewer", () => {
     expect(m.records.at(-1)?.digest).not.toContain("redirected");
   });
 
-  it("does not count work from before a warning was given as done after it", async () => {
+  it("does not count steps from before a warning was given as done after it", async () => {
     const m = await track(make({ slots: 2 }));
-    m.step();
+    m.write("src/before.ts");
     await m.reviewer.atStepEnd();
-    // Decided while a step's tools run, and given to the run once they are done.
+    // Decided while a step's tools run, and given to the run once they are done:
+    // the same file again is nothing new, so it stands.
     await waitFor("the warning", () => m.reviewer.hasDecision());
     m.write("src/before.ts");
     expect(await m.reviewer.atStepEnd()).toMatchObject({ action: "steer" });
@@ -296,10 +327,11 @@ describe("ProgressReviewer", () => {
     // The digest of this look is already written when the file is.
     finding = true;
     const stop = m.reviewer.watchRequest(() => ({ text: "", thinking: "z".repeat(REPLY_REVIEW_CHARS), startedAt: Date.now() }));
-    await waitFor("the look to decide", () => m.reviewer.hasDecision());
+    await waitFor("the look to decide", () => ended(m.events).length === 2);
     stop();
     expect(m.records.at(-1)?.digest).not.toContain("src/new.ts");
-    expect(m.reviewer.takeReady()).toMatchObject({ verdict: "stuck", action: "steer" });
+    expect(m.records.at(-1)).toMatchObject({ verdict: "stuck", action: "none" });
+    expect(m.reviewer.takeReady()).toBeNull();
   });
 
   it("forgets a warning once a check finds the run getting on", async () => {

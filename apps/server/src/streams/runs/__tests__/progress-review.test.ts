@@ -966,7 +966,7 @@ describe("movedOnSince", () => {
 
 describe("reviewOutcome", () => {
   const read = (verdict: "progressing" | "stuck" | "finished", next?: ReviewNext) => ({ verdict, reason: "r", ...(next ? { next } : {}) });
-  const outcome = (r: ReturnType<typeof read> | null, warned = false, movedOn = false) => reviewOutcome({ read: r, warned, movedOn });
+  const outcome = (r: ReturnType<typeof read> | null, warned = false) => reviewOutcome({ read: r, warned });
 
   it("does what the reviewer chose", () => {
     for (const verdict of ["stuck", "finished"] as const) {
@@ -981,9 +981,6 @@ describe("reviewOutcome", () => {
   });
   it("never stops a run that was not warned first", () => {
     expect(outcome(read("stuck", "stop"), false)).toBe("steer");
-  });
-  it("never stops a run on what it was doing before it moved on", () => {
-    expect(outcome(read("stuck", "stop"), true, true)).toBe("steer");
   });
   it("redirects on a bad verdict that does not say what to do", () => {
     expect(outcome(read("stuck"), true)).toBe("steer");
