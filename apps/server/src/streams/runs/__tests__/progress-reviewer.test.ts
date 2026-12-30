@@ -657,7 +657,7 @@ describe("ProgressReviewer", () => {
       call.text = "z".repeat(REPLY_REVIEW_CHARS + 41);
       await waitFor("the reply to be cut", () => interrupt.mock.calls.length > 0);
       stop();
-      expect(ended(events).filter((e) => e.kind === "run.review.end" && e.review.trigger === "in-reply")).toHaveLength(1);
+      expect(ended(events).filter((e) => e.review.trigger === "in-reply")).toHaveLength(1);
     });
 
     it("cuts one it had enough of, however much longer it has got since", async () => {
