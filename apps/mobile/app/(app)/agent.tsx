@@ -171,10 +171,7 @@ export default function AgentScreen() {
     deny: handleDeny,
     retry: handleRetryCheck,
   });
-  const shownWait = checks.bar?.shown ?? null;
-  const shownApproval = shownWait?.kind === 'approval' ? shownWait.wait : null;
-  const approvalFromSubAgent = shownWait?.kind === 'approval' && shownWait.child !== null;
-  // What the run is doing or waiting for, and each call's card — the same
+  // The typing indicator's words and each call's card — the same
   // decision chat makes (lib/runPhase.ts).
   const reachable = useServerReachable();
   const runView = useMemo(
@@ -184,16 +181,13 @@ export default function AgentScreen() {
         live: busy,
         stopping,
         reachable,
-        approval: shownApproval,
-        approvalFromSubAgent,
+        approval: pendingApproval,
         restoring,
         checking,
         queuePosition,
         loadingModel,
-        reviewPaused: reviewing === 'paused',
-        subagentsRunning: subAgents.running,
       }),
-    [activeRun?.msgs, busy, stopping, reachable, shownApproval, approvalFromSubAgent, restoring, checking, queuePosition, loadingModel, reviewing, subAgents.running],
+    [activeRun?.msgs, busy, stopping, reachable, pendingApproval, restoring, checking, queuePosition, loadingModel],
   );
   const { models, loading: modelsLoading, error: modelsError, refresh: refreshModels, defaultModel, getName, getChipLabel, getWindow, isKnown } =
     useModels(token);
@@ -664,7 +658,7 @@ export default function AgentScreen() {
                     stageCard={stageCard}
                     promptCache={promptCache}
                     actions={rewind.actions}
-                    phase={runView.phase}
+                    statusText={runView.statusText}
                     cardStates={runView.cards}
                   />
                 </RunReviewContext.Provider>

@@ -47,8 +47,8 @@ import {
   type Todo,
 } from "@loxaic/types";
 import { randomUUID } from "node:crypto";
-import { PLAN_TOOL_NAME } from "@loxaic/agent";
-import { streamCompletion, textOfContent, type ChatMessage, type CompletionResult, type ThinkingBudget } from "../../inference/provider.ts";
+import { PLAN_TOOL_NAME, SUBAGENT_TOOL_NAME } from "@loxaic/agent";
+import { MAX_THINKING_BUDGET_TOKENS, streamCompletion, textOfContent, type ChatMessage, type CompletionResult, type ThinkingBudget } from "../../inference/provider.ts";
 import { tryAcquireReviewLane, tryAcquireRunSlot } from "../../inference/scheduler.ts";
 import { REVIEW_OUTPUT_CONTRACT } from "./review-marker.ts";
 
@@ -229,6 +229,20 @@ export function carriedReply(reply: { text: string; thinking: string; call?: Wri
 }
 
 /**
+ * Whether an answering reply that came to nothing got at least as far as the
+ * `best` one before it, for the note that closes the run. Its thinking says
+ * how far: any text it has is a tool call spelled out (`answerWritten`), and a
+ * long script nobody ran must not stand in for what the other reply found. The
+ * text counts only when neither thought at all.
+ */
+export function gotAsFar(reply: { text: string; thinking: string }, best: { text: string; thinking: string }): boolean {
+  const thought = reply.thinking.trim().length;
+  const bestThought = best.thinking.trim().length;
+  if (thought || bestThought) return thought >= bestThought;
+  return reply.text.trim().length >= best.text.trim().length;
+}
+
+/**
  * How much a run told to answer may think before it has written a word: the
  * operator's `ANSWER_THINKING_CHARS`, else `REPLY_REVIEW_CHARS`, the size at
  * which any other reply is looked at. Nothing reviews the answering request
@@ -241,18 +255,44 @@ export function answerThinkingChars(): number {
   return Number.isFinite(raw) && raw > 0 ? raw : REPLY_REVIEW_CHARS;
 }
 
+const ANSWER_CUT_SHORT = "\n\nI can't use tools any more. I'll write my final answer now, in words, from what I have.\n";
+/** A token is about four characters of thinking. At six to a token the budget
+ * below is spent well before the characters above it are. */
+const ANSWER_CHARS_PER_TOKEN = 6;
+const LAST_ANSWER_TOKENS = 256;
+
 /**
- * The same bounds, kept by the backend where it can (`StreamOptions.
+ * The same bound, kept by the backend where it can (`StreamOptions.
  * thinkingBudget`): at the limit the thinking is ended and the model writes its
  * answer from it, where the character budget above can only cut the reply and
  * lose it. That one stays behind this, for a backend or a chat template the
- * token budget does not reach; 4,000 tokens is well inside its 24,000
- * characters. The last request gets just enough to choose its words: it
- * follows an answer that was thought about and never written.
+ * token budget does not reach. So this follows it, whatever an operator set:
+ * 4,000 tokens for its default. The last request gets just enough to choose
+ * its words: it follows an answer that was thought about and never written.
  */
-const ANSWER_CUT_SHORT = "\n\nI can't use tools any more. I'll write my final answer now, in words, from what I have.\n";
-export const ANSWER_THINKING: ThinkingBudget = { tokens: 4_000, message: ANSWER_CUT_SHORT };
-export const LAST_ANSWER_THINKING: ThinkingBudget = { tokens: 256, message: ANSWER_CUT_SHORT };
+export function answerThinkingBudget(last: boolean): ThinkingBudget {
+  const tokens = Math.min(MAX_THINKING_BUDGET_TOKENS, Math.max(1, Math.floor(answerThinkingChars() / ANSWER_CHARS_PER_TOKEN)));
+  return { tokens: last ? Math.min(LAST_ANSWER_TOKENS, tokens) : tokens, message: ANSWER_CUT_SHORT };
+}
+
+/**
+ * Whether the last answering request keeps the run's thinking level, `first`
+ * being the reply that came to nothing, and `cut` that it was still thinking
+ * when it was stopped, by us or by its backend's own length limit.
+ *
+ * Kept where the first reply shows its backend ended the thinking (the
+ * message above is in it): the small budget will hold too, and the prompt
+ * stays as it was. Otherwise nothing says the budget is kept to: an older
+ * llama.cpp ignores the field, as does a chat template whose thinking it does
+ * not recognise. The level is lowered as well then, unless the model cannot
+ * turn thinking off and its reply ended by itself: a lower effort word can
+ * sit at the head of the prompt and have a whole long conversation read
+ * again, which only a reply that would not stop thinking is worth.
+ */
+export function keepsThinkingLevel(first: { thinking: string; cut: boolean; canTurnOff: boolean }): boolean {
+  if (first.cut) return false;
+  return !first.canTurnOff || first.thinking.includes(ANSWER_CUT_SHORT.trim());
+}
 
 /** The same for a review: a verdict is a few lines of judgement, and a model
  * that thinks at length over one holds up the run it is judging. */
@@ -281,52 +321,171 @@ export function answerOverdue(reply: { text: string; thinking: string }, budget:
  *   any number of them, one cut short included.
  *
  * Any prose beside them makes the reply an answer: a sentence with a stray
- * fragment of a call is still something to read. Not recognised, and so
+ * fragment of a call is still something to read, and so is one after a call
+ * whose arguments were never closed (`jsonEnd`). Not recognised, and so
  * still taken as an answer: Llama's `<|python_tag|>`, a bare JSON object
  * naming a function, and a call inside a code fence.
  */
 export function onlyToolCallMarkup(text: string): boolean {
-  const rest = withoutBracketCalls(text)
-    .replace(/<tool_call>[\s\S]*?<\/tool_call>/g, "")
-    .replace(/<function=[^>]*>[\s\S]*?<\/function>/g, "")
-    .replace(/<tool_call>[\s\S]*$/, "");
-  return text.trim() !== "" && rest.trim() === "";
-}
-
-/** `text` without its `[TOOL_CALLS]` calls. The arguments are JSON, which can
- * hold brackets in its strings, so their end is found by reading them: a
- * pattern would stop at the first one, or run on into the prose after. */
-function withoutBracketCalls(text: string): string {
-  const MARK = "[TOOL_CALLS]";
-  let out = "";
+  if (text.trim() === "") return false;
+  // Where each mark comes next. Looked for again only once it is passed, so a
+  // mark the text does not hold is looked for once.
+  const next = CALL_MARKS.map(() => -1);
   let pos = 0;
   for (;;) {
-    const at = text.indexOf(MARK, pos);
-    if (at < 0) return out + text.slice(pos);
-    out += text.slice(pos, at);
-    // A name, a call id, `[ARGS]`: whatever stands before the arguments.
-    const head = /^\s*(?:[\w.-]+\s*)?(?:\[(?:CALL_ID|ARGS)\]\s*[\w.-]*\s*)*/.exec(text.slice(at + MARK.length))?.[0] ?? "";
-    const start = at + MARK.length + head.length;
-    pos = text[start] === "{" || text[start] === "[" ? jsonEnd(text, start) : start;
+    for (const [i, mark] of CALL_MARKS.entries()) {
+      if (next[i] >= pos) continue;
+      const found = text.indexOf(mark, pos);
+      next[i] = found < 0 ? Infinity : found;
+    }
+    // Whichever comes first is the call: another mark inside it is an argument.
+    const at = Math.min(...next);
+    if (text.slice(pos, at).trim() !== "") return false;
+    if (at === Infinity) return true;
+    if (at === next[0]) {
+      pos = bracketCallEnd(text, at);
+      continue;
+    }
+    const wrapped = at === next[1];
+    const close = wrapped ? "</tool_call>" : "</function>";
+    const end = text.indexOf(close, at);
+    // Left open by a reply cut at its token limit.
+    if (end < 0) return wrapped;
+    pos = end + close.length;
   }
 }
 
-/** Where the JSON value that opens at `start` ends, or the end of the text for
- * one cut short. */
+// These run on the server's one thread, over whatever a model wrote, so each
+// reads the text once however badly formed it is. A lazy pattern does not: it
+// looks for the end again from every opening that has none.
+
+const CALL_MARK = "[TOOL_CALLS]";
+
+const CALL_MARKS = [CALL_MARK, "<tool_call>", "<function="];
+
+/** Where the `[TOOL_CALLS]` call at `at` ends. Its arguments are JSON, which
+ * can hold brackets in its strings, so their end is found by reading them: a
+ * pattern would stop at the first one, or run on into the prose after. */
+function bracketCallEnd(text: string, at: number): number {
+  // A name, a call id, `[ARGS]`: whatever stands before the arguments. A
+  // word is a name only with one of those after it, or the arguments:
+  // alone, it is the answer.
+  CALL_HEAD.lastIndex = at + CALL_MARK.length;
+  const start = CALL_HEAD.lastIndex + (CALL_HEAD.exec(text)?.[0].length ?? 0);
+  return text[start] === "{" || text[start] === "[" ? jsonEnd(text, start) : start;
+}
+const CALL_HEAD = /\s*(?:[\w.-]+\s*(?=\[|\{))?(?:\[CALL_ID\]\s*[\w.-]*\s*|\[ARGS\]\s*)*/y;
+
+/**
+ * Where the JSON value that opens at `start` ends.
+ *
+ * One that never closes was cut short, and runs to the end of the text, or was
+ * written wrong (a missing brace, a quote not escaped) with the answer after
+ * it. The answer starts at the first line, outside a string, that opens with
+ * something JSON does not, or at such a word after a closed value on the same
+ * line. Failing that, it starts after the first blank line: a string that was
+ * never closed takes everything after it for its own, and JSON has no raw line
+ * break in one. Only failing that, because a script pasted into a string can
+ * hold blank lines and still be closed.
+ *
+ * With no blank line either, it starts at the first line break inside the
+ * string that never closed. A script pasted in and cut short looks the same,
+ * and is then shown as the answer: that costs less than losing one.
+ */
 function jsonEnd(text: string, start: number): number {
   let depth = 0;
   let quoted = false;
-  for (let i = start; i < text.length; i++) {
+  // The last character outside a string that is not blank, closing quotes too.
+  let last = "";
+  let afterBlank = -1;
+  // The first line that starts inside the string being read.
+  let inString = -1;
+  let limit = text.length;
+  for (let i = start; i < limit; i++) {
     const c = text[i];
+    if (c === "\n") {
+      let next = i + 1;
+      let blank = false;
+      for (; next < text.length && /\s/.test(text[next]); next++) if (text[next] === "\n") blank = true;
+      if (next === text.length) break;
+      if (!quoted && !continuesJson(text, next, last)) return afterBlank < 0 ? next : afterBlank;
+      if (quoted && inString < 0) inString = next;
+      if (blank && afterBlank < 0) {
+        afterBlank = next;
+        // Past here a new call ends this one, so no text is read twice.
+        const mark = text.indexOf(CALL_MARK, next);
+        if (mark >= 0) limit = mark;
+      }
+      i = next - 1;
+      continue;
+    }
     if (quoted) {
       if (c === "\\") i++;
       else if (c === '"') quoted = false;
-    } else if (c === '"') quoted = true;
-    else if (c === "{" || c === "[") depth++;
+      continue;
+    }
+    if (c.trim() === "") continue;
+    // Only after a space: a quote inside a string that was not escaped closes
+    // it too, with the string's next word right behind.
+    if (last !== "" && '"}]'.includes(last) && /\s/.test(text[i - 1]) && !continuesJson(text, i, last)) return afterBlank < 0 ? i : afterBlank;
+    last = c;
+    if (c === '"') {
+      quoted = true;
+      inString = -1;
+    } else if (c === "{" || c === "[") depth++;
     else if ((c === "}" || c === "]") && --depth === 0) return i + 1;
   }
-  return text.length;
+  if (afterBlank >= 0) return afterBlank;
+  // Not where another call starts: that one would be read to the end again.
+  const answer = quoted && inString >= 0 && !CALL_MARKS.some((mark) => text.startsWith(mark, inString));
+  return answer ? inString : text.length;
 }
+
+/**
+ * Whether what stands at `at`, at the start of a line or after a space, can
+ * carry on a JSON value whose last character before it was `last`.
+ *
+ * An answer can open like JSON: a link, a quotation, a footnote, a bare
+ * number. So this looks one token further, and at what came before: after a
+ * finished value only a separator or a closing bracket belongs. Two things a
+ * model leaves the comma out before are let through there, a key and an
+ * object, so an answer that is itself JSON is still taken for more of the call.
+ */
+function continuesJson(text: string, at: number, last: string): boolean {
+  if (text.startsWith(CALL_MARK, at)) return false;
+  const finished = !"{[,:".includes(last);
+  const followedBy = (what: RegExp, from: number): boolean => {
+    what.lastIndex = from;
+    return what.test(text);
+  };
+  switch (text[at]) {
+    case "}":
+    case "]":
+      return true;
+    case ",":
+    case ":":
+      return followedBy(JSON_NEXT, at + 1);
+    case "[":
+      return !finished && followedBy(JSON_NEXT, at + 1);
+    case "{":
+      return followedBy(JSON_KEY, at + 1);
+    case '"': {
+      let end = at + 1;
+      while (end < text.length && text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+      // Never closed: cut short.
+      if (end >= text.length) return true;
+      return followedBy(finished ? AFTER_KEY : AFTER_STRING, end + 1);
+    }
+    default:
+      return !finished && followedBy(JSON_SCALAR, at);
+  }
+}
+// Each allows for the text having been cut there.
+const JSON_NEXT = /\s*(?:["{}[\]]|-?\d|(?:true|false|null)\b|$)/y;
+const JSON_KEY = /\s*(?:["}]|$)/y;
+const AFTER_KEY = /\s*[:}\]]/y;
+const AFTER_STRING = /\s*(?:[,:}\]]|$)/y;
+const JSON_SCALAR = /(?:-?\d[\d.eE+-]*|true|false|null)(?=\s*(?:[,}\]]|$))/y;
 
 /** Whether an answering reply wrote an answer: words, and not only a tool
  * call spelled out. */
@@ -370,7 +529,11 @@ export const DIGEST_STEPS = 10;
 // The whole task section; its parts (reviewTask) come to less.
 const TASK_CHARS = 7_500;
 const LATEST_ASK_CHARS = 2_000;
+// A message that accepts a plan is that sentence alone, so it invokes no skill:
+// one of these two at most.
 const PLAN_CHARS = 4_000;
+const SKILL_CHARS = 3_500;
+const FIRST_SKILL_CHARS = 300;
 const FIRST_ASK_CHARS = 1_000;
 const ARGS_CHARS = 300;
 const RESULT_CHARS = 300;
@@ -408,10 +571,19 @@ export interface RunWork {
   step: number;
   /** Tokens written in those steps; null when the backend never said. */
   tokens: number | null;
-  /** The newest todo list, or null for a run that never wrote one. */
+  /** The newest todo list, or null for none. */
   todos: readonly Todo[] | null;
+  /** That list is from an earlier turn: this run has not written one. */
+  todosInherited?: boolean;
+  /** Todo items it has finished, counted as each was: a list written anew can
+   * hold fewer done than the one before it. */
+  finished: number;
   /** Every file it changed with its file tools: the steps that did. */
   files: ReadonlyMap<string, readonly number[]>;
+  /** The step of every shell command and of every sub-agent it ran. What those
+   * changed is not known here. */
+  shell: readonly number[];
+  subagents: readonly number[];
 }
 
 /** Todo items done. */
@@ -427,16 +599,18 @@ function newFiles(files: RunWork["files"], from: number, to = Infinity): string[
 /** Whether a run has something new to show since a point in it: a file it had
  * never changed, or a todo item done. Changing the same file again is not
  * that: a run going round in one bug does it at every turn. */
-export function movedOnSince(work: Pick<RunWork, "todos" | "files">, since: { step: number; done: number }): boolean {
-  return newFiles(work.files, since.step).length > 0 || todosDone(work.todos) > since.done;
+export function movedOnSince(work: Pick<RunWork, "finished" | "files">, since: { step: number; done: number }): boolean {
+  return newFiles(work.files, since.step).length > 0 || work.finished > since.done;
 }
 
 /** A review this run has already had, as the next one is told about it. */
 export interface PastReview {
-  /** The steps the run had finished when it ended, and its todo items done. */
+  /** The steps the run had finished when it ended, and the todo items. */
   step: number;
   done: number;
   verdict: ReviewVerdict | null;
+  /** What the run was told, once it was: a decision can be withdrawn, or
+   * softened, while it waits. */
   action: ReviewAction;
   reason?: string;
 }
@@ -450,11 +624,27 @@ export interface TaskEntry {
   text: string;
   /** The plan, when this is the assistant's `propose_plan` call. */
   plan?: string;
+  /** The instructions of the skill this message invoked ("/name"). */
+  skill?: string;
+}
+
+/** What a person sent in one message, apart from the notices ahead of it. */
+export interface TypedMessage {
+  text: string;
+  skill?: string;
+}
+
+/** What was typed, or for a message of files alone, their names: it is an ask
+ * like any other, and the newest one. */
+export function typedText(text: string, attachments: readonly { name?: string }[]): string {
+  if (text.trim() !== "" || attachments.length === 0) return text;
+  const names = attachments.slice(0, 10).map((a) => clip((a.name ?? "").replace(/\s+/g, " ").trim(), NAME_CHARS) || "an unnamed file");
+  return `(No words, only ${plural(attachments.length, "attachment")}: ${names.join(", ")}${attachments.length > names.length ? ", and more" : ""})`;
 }
 
 /** A run's history, as `reviewTask` reads it. `typed` is what each message
  * says without what Loxaic put ahead of it (`loadHistory`). */
-export function taskEntries(messages: readonly ChatMessage[], typed: ReadonlyMap<ChatMessage, string> = new Map()): TaskEntry[] {
+export function taskEntries(messages: readonly ChatMessage[], typed: ReadonlyMap<ChatMessage, TypedMessage> = new Map()): TaskEntry[] {
   return messages.map((m) => {
     if (m.role === "assistant") {
       const call = m.tool_calls?.find((c) => c.function.name === PLAN_TOOL_NAME);
@@ -468,7 +658,9 @@ export function taskEntries(messages: readonly ChatMessage[], typed: ReadonlyMap
       }
       return { role: m.role, text: m.content ?? "", ...(plan ? { plan } : {}) };
     }
-    return { role: m.role, text: m.role === "user" ? (typed.get(m) ?? textOfContent(m.content)) : m.content };
+    if (m.role !== "user") return { role: m.role, text: m.content };
+    const said = typed.get(m);
+    return { role: m.role, text: said?.text ?? textOfContent(m.content), ...(said?.skill ? { skill: said.skill } : {}) };
   });
 }
 
@@ -477,22 +669,30 @@ export function taskEntries(messages: readonly ChatMessage[], typed: ReadonlyMap
  * typed — never a note the server wrote into the run — with what that message
  * leans on. "I accept this plan" says nothing without the plan, and "yes, go
  * on" nothing without the request it answers, so the accepted plan and the
- * conversation's first request ride along. Bounded part by part.
+ * conversation's first request ride along. "/audit" says nothing without what
+ * that skill asks for, so its instructions do too. Bounded part by part.
  *
- * The entries hold what was typed and nothing Loxaic put ahead of it (the time,
- * a notice, a skill's instructions): an acceptance is recognised by its text.
+ * An entry's text is what was typed and nothing Loxaic put ahead of it (the
+ * time, a notice, a skill's instructions): an acceptance is recognised by it.
  */
 export function reviewTask(entries: readonly TaskEntry[]): string {
   const typed = entries.filter((e) => e.role === "user" && e.text.trim() !== "" && !isNudgeText(e.text));
   const latest = typed.at(-1);
   if (!latest) return "";
+  // Set off line by line: a skill can come with a repository, and a heading in
+  // it must not read as a section of the digest.
+  const skill = (text: string, max: number): string => `The skill that message invokes says:\n${clip(text.trim(), max).replace(/^/gm, "> ")}`;
   const parts = [clip(latest.text.trim(), LATEST_ASK_CHARS)];
+  if (latest.skill?.trim()) parts.push(skill(latest.skill, SKILL_CHARS));
   if (latest.text.trim() === PLAN_ACCEPTED_MESSAGE) {
     const plan = entries.slice(0, entries.indexOf(latest)).reverse().find((e) => e.plan?.trim())?.plan;
     if (plan) parts.push(`The plan that message accepts:\n${clip(plan.trim(), PLAN_CHARS)}`);
   }
   const first = typed[0];
-  if (first !== latest) parts.push(`What the user first asked in this conversation:\n${clip(first.text.trim(), FIRST_ASK_CHARS)}`);
+  if (first !== latest) {
+    parts.push(`What the user first asked in this conversation:\n${clip(first.text.trim(), FIRST_ASK_CHARS)}`);
+    if (first.skill?.trim()) parts.push(skill(first.skill, FIRST_SKILL_CHARS));
+  }
   return parts.join("\n\n");
 }
 
@@ -523,23 +723,38 @@ const REPEATED_SHARE_SHOWN = 0.1;
 const TODOS_SHOWN = 20;
 const FILES_SHOWN = 20;
 const NAME_CHARS = 140;
+const UNLISTED = "what its shell commands and sub-agents changed is not listed";
 
 const plural = (n: number, one: string): string => `${String(n)} ${one}${n === 1 ? "" : "s"}`;
+
+/** A path in the digest: quoted, on one line. Whoever made the repository chose
+ * it, and a name can hold line breaks and words of its own. */
+function pathName(path: string): string {
+  return quoted(clip(path.replace(/\s+/g, " ").trim(), NAME_CHARS));
+}
 
 /** The files of a list by name, as many as are shown. */
 function named(paths: readonly string[], most: number): string {
   const more = paths.length - most;
-  return paths.slice(0, most).map((p) => clip(p, NAME_CHARS)).join(", ") + (more > 0 ? ` and ${String(more)} more` : "");
+  return paths.slice(0, most).map(pathName).join(", ") + (more > 0 ? ` and ${String(more)} more` : "");
 }
 
 /** What a run did between a warning and the review after it. */
 function whatFollowed(work: RunWork, from: PastReview, to: { step: number; done: number }): string {
   const fresh = newFiles(work.files, from.step, to.step);
-  const again = [...work.files].filter(([path, steps]) => !fresh.includes(path) && steps.some((n) => n > from.step && n <= to.step)).length;
+  const within = (n: number): boolean => n > from.step && n <= to.step;
+  const again = [...work.files].filter(([path, steps]) => !fresh.includes(path) && steps.some(within)).length;
+  // Said beside "no new file": work done this way is work all the same.
+  const unseen = [
+    [work.shell.filter(within).length, "shell command"],
+    [work.subagents.filter(within).length, "sub-agent"],
+  ] as const;
+  const ran = unseen.flatMap(([n, what]) => (n > 0 ? [plural(n, what)] : []));
   const parts = [
-    fresh.length > 0 ? `${plural(fresh.length, "file")} changed for the first time (${named(fresh, 6)})` : "no new file changed",
+    fresh.length > 0 ? `${plural(fresh.length, "file")} changed for the first time (${named(fresh, 6)})` : "no new file changed with its file tools",
     ...(again > 0 ? [`${plural(again, "file")} changed before changed again`] : []),
     to.done > from.done ? `${plural(to.done - from.done, "todo item")} done` : "no todo item done",
+    ...(ran.length > 0 ? [`it also ran ${ran.join(" and ")}, and what those changed is not known here`] : []),
   ];
   return `${plural(to.step - from.step, "step")}: ${parts.join("; ")}`;
 }
@@ -588,17 +803,17 @@ export function reviewDigest(input: {
   out.push(`- ${plural(work.step, "step")} done${work.tokens !== null ? `, about ${String(work.tokens)} tokens written` : ""}`);
   if (input.contextTokens != null) out.push(`- context: about ${String(input.contextTokens)} tokens`);
   if (work.todos && work.todos.length > 0) {
-    out.push(`- its todo list, ${String(todosDone(work.todos))} of ${String(work.todos.length)} done:`);
+    out.push(`- ${work.todosInherited ? "a todo list left from an earlier message, which may have nothing to do with this task" : "its todo list"}, ${String(todosDone(work.todos))} of ${String(work.todos.length)} done:`);
     for (const t of work.todos.slice(0, TODOS_SHOWN)) out.push(`  - [${t.status}] ${clip(t.text.replace(/\s+/g, " ").trim(), NAME_CHARS)}`);
     if (work.todos.length > TODOS_SHOWN) out.push(`  - and ${String(work.todos.length - TODOS_SHOWN)} more`);
   }
   if (work.files.size > 0) {
     // Newest last, so a long list keeps what the run is on now.
     const files = [...work.files].slice(-FILES_SHOWN);
-    out.push(`- files changed with its file tools, ${String(work.files.size)} (what its shell commands changed is not listed):`);
+    out.push(`- files changed with its file tools, ${String(work.files.size)} (${UNLISTED}):`);
     if (work.files.size > files.length) out.push(`  - ${String(work.files.size - files.length)} earlier ones`);
-    for (const [path, at] of files) out.push(`  - ${clip(path, NAME_CHARS)} (${at.length === 1 ? `step ${String(at[0])}` : `${String(at.length)} times, steps ${String(at[0])} to ${String(at.at(-1))}`})`);
-  } else out.push("- no file changed with its file tools (what its shell commands changed is not listed)");
+    for (const [path, at] of files) out.push(`  - ${pathName(path)} (${at.length === 1 ? `step ${String(at[0])}` : `${String(at.length)} times, steps ${String(at[0])} to ${String(at.at(-1))}`})`);
+  } else out.push(`- no file changed with its file tools (${UNLISTED})`);
   out.push("");
   const earlier = input.earlier.slice(-DIGEST_PAST_REVIEWS);
   if (earlier.length > 0) {
@@ -610,7 +825,7 @@ export function reviewDigest(input: {
       );
       if (past.action !== "steer") return;
       const next = earlier.at(i + 1);
-      out.push(`  ${next ? "Before the next check" : "Since then"}, ${whatFollowed(work, past, next ?? { step: work.step, done: todosDone(work.todos) })}.`);
+      out.push(`  ${next ? "Before the next check" : "Since then"}, ${whatFollowed(work, past, next ?? { step: work.step, done: work.finished })}.`);
     });
     out.push("");
   }
@@ -765,9 +980,10 @@ export function parseVerdict(text: string): ReadVerdict | null {
  * first: one was, with four new files written after its warning.
  *
  * `stop` is the one choice that cannot be taken back, so it is held to two
- * things. The run has been redirected before (`warned`): on a real model the
- * same reply was called finished in one sample and progressing in another, and
- * one wrong verdict must cost a note, never the work. And the run has nothing
+ * things. The run has been redirected, and no check since found it getting on
+ * (`warned`): on a real model the same reply was called finished in one sample
+ * and progressing in another, and one wrong verdict must cost a note, never the
+ * work. And the run has nothing
  * new to show since the review was asked for (`movedOn`): it goes on working
  * while a slow reviewer writes, and a verdict on what it was doing minutes ago
  * is not one on what it has done since. Either way it is redirected instead.
@@ -938,7 +1154,8 @@ export interface ReviewModel {
   model: string;
   providerId: string;
   thinking: Record<string, unknown>;
-  /** Its backend is a local runtime, so its thinking can be capped. */
+  /** Its backend is a local runtime, so its thinking can be capped. Read for
+   * each review: the run's own can turn out to be one after it started. */
   capsThinking?: boolean;
 }
 
@@ -972,6 +1189,13 @@ const RECHECK_MS = 30_000;
 /** How often a streaming reply's size is looked at. */
 const REPLY_POLL_MS = 10_000;
 
+/** A decision the run has not been given yet, and the check it came from (none
+ * for the ceiling's): `asked` is where the run stood when that was asked for. */
+interface Pending {
+  decision: ReviewDecision;
+  review?: { past: PastReview; record: ReviewRecord; asked: { step: number; done: number } };
+}
+
 /**
  * Sequences reviews for one run. The engine calls `recordStep` and then
  * `atStepEnd` after every step, and acts on what `atStepEnd` returns. Around
@@ -985,14 +1209,23 @@ export class ProgressReviewer {
   private stepsDone = 0;
   private stepsAtLast = 0;
   private workedAtLast = 0;
-  /** Whether this run has been told to change approach. */
+  /** Whether this run has been told to change approach, and no check since has
+   * found it getting on. Set when it is told, not when that is decided. */
   private warned = false;
   private tokens: number | null = null;
   private todos: readonly Todo[] | null;
+  private todosInherited: boolean;
+  /** Every todo item it has been seen to finish, by its text: ids start again
+   * from 1 in a new list. */
+  private readonly finished = new Set<string>();
+  /** Those of them that an earlier turn finished. */
+  private readonly finishedBefore: number;
   private readonly files = new Map<string, number[]>();
+  private readonly shell: number[] = [];
+  private readonly subagents: number[] = [];
   private readonly earlier: PastReview[] = [];
   private inFlight: Promise<void> | null = null;
-  private ready: ReviewDecision | null = null;
+  private ready: Pending | null = null;
   private readonly cancel = new AbortController();
   private disposed = false;
   private limitSaid = false;
@@ -1047,7 +1280,8 @@ export class ProgressReviewer {
       position?: () => number;
       /** A review that ended, for its record. Awaited before its
        * `run.review.end` when it returns a promise, so the record can be read
-       * by whoever hears the event; must never reject. */
+       * by whoever hears the event; must never reject. Called again, with the
+       * same id, when what the run was told is not what was decided. */
       onReview?: (record: ReviewRecord) => Promise<void> | void;
       /** How often a streaming reply's size is looked at; `REPLY_POLL_MS`
        * unless a test wants it sooner. */
@@ -1063,6 +1297,13 @@ export class ProgressReviewer {
     // One with nothing left to do was for work that is over: shown beside a new
     // message, it reads as this run having finished before it began.
     this.todos = opts.todos && hasUnfinishedTodos(opts.todos) ? opts.todos : null;
+    this.todosInherited = this.todos !== null;
+    this.noteFinished(opts.todos ?? []);
+    this.finishedBefore = this.finished.size;
+  }
+
+  private noteFinished(todos: readonly Todo[]): void {
+    for (const t of todos) if (t.status === "completed") this.finished.add(t.text.replace(/\s+/g, " ").trim().toLowerCase());
   }
 
   /** A finished step, for the digest. Clipped here, to what the digest will
@@ -1092,7 +1333,16 @@ export class ProgressReviewer {
     } catch {
       return;
     }
-    if (call.tool === "todo_write") this.todos = parseTodoList(args) ?? this.todos;
+    if (call.tool === "bash") this.shell.push(this.stepsDone);
+    if (call.tool === SUBAGENT_TOOL_NAME) this.subagents.push(this.stepsDone);
+    if (call.tool === "todo_write") {
+      const todos = parseTodoList(args);
+      if (todos) {
+        this.todos = todos;
+        this.todosInherited = false;
+        this.noteFinished(todos);
+      }
+    }
     if (call.tool !== "fs_write" && call.tool !== "fs_edit") return;
     const path = (args as { path?: unknown } | null)?.path;
     if (typeof path !== "string" || path === "") return;
@@ -1102,19 +1352,62 @@ export class ProgressReviewer {
   }
 
   private work(): RunWork {
-    return { step: this.stepsDone, tokens: this.tokens, todos: this.todos, files: this.files };
+    return {
+      step: this.stepsDone,
+      tokens: this.tokens,
+      todos: this.todos,
+      todosInherited: this.todosInherited,
+      finished: this.finished.size - this.finishedBefore,
+      files: this.files,
+      shell: this.shell,
+      subagents: this.subagents,
+    };
   }
 
   /** The waiting decision, if it still stands: one that calls for something,
    * and that the conversation's switch has not been turned off under since. */
-  private standing(): ReviewDecision | null {
-    const ready = this.ready;
-    if (!ready || ready.action === "none") return null;
-    if (!ready.forced && this.opts.switchedOff()) {
-      this.ready = null;
+  private standing(): Pending | null {
+    const { ready } = this;
+    if (!ready || ready.decision.action === "none") return null;
+    if (!ready.decision.forced && this.opts.switchedOff()) {
+      this.hold(null);
       return null;
     }
     return ready;
+  }
+
+  /** Puts a decision where the engine will find it. One still waiting there
+   * was never given to the run, and is taken back; the ceiling's stays, and the
+   * new one is. */
+  private hold(next: Pending | null): void {
+    const { ready } = this;
+    const dropped = next && ready?.decision.forced ? next : ready;
+    if (dropped === ready) this.ready = next;
+    if (dropped && dropped.decision.action !== "none") this.revise(dropped, "none");
+  }
+
+  /**
+   * What came of a check is not what it decided: says so to the next check, on
+   * its card and in its record. The ceiling's own decision has none of these
+   * and always stands.
+   */
+  private revise(pending: Pending, action: ReviewAction): void {
+    if (!pending.review) return;
+    const { past, record } = pending.review;
+    pending.decision = { ...pending.decision, action };
+    past.action = action;
+    const revised: ReviewRecord = { ...record, action };
+    pending.review.record = revised;
+    // The record first, as for a review that ends: whoever hears the event
+    // may read it.
+    void Promise.resolve(this.opts.onReview?.(revised)).then(() => {
+      if (!this.isDisposed()) this.emitEnd(revised);
+    });
+  }
+
+  private emitEnd(record: ReviewRecord): void {
+    const { verdict, reason, action } = record;
+    this.opts.emit({ kind: "run.review.end", verdict, ...(reason ? { reason } : {}), action, review: reviewCard(this.opts.streamId, record) });
   }
 
   /** Whether a decision reached beside the run is waiting to be acted on. */
@@ -1122,11 +1415,23 @@ export class ProgressReviewer {
     return this.standing() !== null;
   }
 
-  /** That decision. Taken once. */
+  /**
+   * That decision, as it stands now. Taken once, and given to the run by
+   * whoever takes it: from here the run has been warned.
+   *
+   * A stop is held to `movedOn` again: it can wait for a step's tools, and that
+   * step's work is counted only once they are done.
+   */
   takeReady(): ReviewDecision | null {
     const ready = this.standing();
+    if (!ready) {
+      this.ready = null;
+      return null;
+    }
+    if (ready.decision.action === "answer" && ready.review && movedOnSince(this.work(), ready.review.asked)) this.revise(ready, "steer");
     this.ready = null;
-    return ready;
+    if (ready.decision.action === "steer") this.warned = true;
+    return ready.decision;
   }
 
   /** The ceiling, once: a decision when an unattended run has used up its
@@ -1228,7 +1533,7 @@ export class ProgressReviewer {
     this.inFlight = this.review(to, messages, start)
       .then((decision) => {
         if (this.isDisposed()) return;
-        this.ready = decision;
+        this.hold(decision);
         // Read here, in the same step as the interrupt, so no word can
         // arrive between the two. A reply that began its answer while the
         // review ran is left to finish: the decision waits in `ready` for
@@ -1281,8 +1586,8 @@ export class ProgressReviewer {
       return null;
     }
     if (!worthPausingFor(trigger, this.contextTokens)) return null;
-    const decision = await this.review(to, messages, this.announce("paused", trigger, workedMs, to.model));
-    return decision.action === "none" ? null : decision;
+    this.hold(await this.review(to, messages, this.announce("paused", trigger, workedMs, to.model)));
+    return this.takeReady();
   }
 
   /**
@@ -1350,7 +1655,7 @@ export class ProgressReviewer {
     const workedMs = this.opts.workedMs();
     const over = this.overLimit(workedMs);
     if (over) {
-      this.ready = over;
+      this.hold({ decision: over });
       this.interrupt?.();
       return;
     }
@@ -1381,8 +1686,9 @@ export class ProgressReviewer {
     this.startBeside(to, spare, messages, timeDue ? "time" : "in-reply", workedMs);
   }
 
-  private async review(to: ReviewModel, messages: ChatMessage[], start: ReviewStart): Promise<ReviewDecision> {
-    const asked = { step: this.stepsDone, done: todosDone(this.todos) };
+  private async review(to: ReviewModel, messages: ChatMessage[], start: ReviewStart): Promise<Pending> {
+    const nothing: Pending = { decision: { verdict: null, reason: "", action: "none" } };
+    const asked = { step: this.stepsDone, done: this.work().finished };
     const signal = AbortSignal.any([this.opts.runSignal, this.cancel.signal]);
     const { read, result } = await reviewRun({ userId: this.opts.userId, model: to.model, messages, thinking: to.thinking, capsThinking: to.capsThinking, signal });
     // Real tokens whatever became of the run meanwhile.
@@ -1395,19 +1701,20 @@ export class ProgressReviewer {
     const reason = read?.reason ?? (pickFailed ? "The model chosen for reviews gave no answer, so the next check uses the run's own model." : "");
     // A stop or the run ending says nothing about the run's progress: no
     // verdict is recorded and no event follows the stream's end.
-    if (this.isDisposed() || (signal.aborted && !read)) return { verdict: null, reason: "", action: "none" };
+    if (this.isDisposed() || (signal.aborted && !read)) return nothing;
     // Read now, after the reply: the run may have gone on working beside it.
     const outcome = reviewOutcome({ read, warned: this.warned, movedOn: movedOnSince(this.work(), asked) });
     // Switched off while the review ran: its verdict is still said, but it
-    // neither steers nor ends a run its owner just asked to be left alone. Nor
-    // is it a warning the run was given, for the next one to stop it on.
+    // neither steers nor ends a run its owner just asked to be left alone.
     const action = this.opts.switchedOff() ? "none" : outcome;
-    if (action === "steer") this.warned = true;
+    // Found getting on: whatever it was warned about is behind it.
+    if (read && outcome === "none") this.warned = false;
     this.stepsAtLast = this.stepsDone;
     this.workedAtLast = this.opts.workedMs();
     // The cadence starts again from here, so the next look is its to time.
     this.retryAt = 0;
-    this.earlier.push({ step: this.stepsDone, done: todosDone(this.todos), verdict, action, ...(reason ? { reason } : {}) });
+    const past: PastReview = { step: this.stepsDone, done: this.work().finished, verdict, action, ...(reason ? { reason } : {}) };
+    this.earlier.push(past);
     if (this.earlier.length > DIGEST_PAST_REVIEWS) this.earlier.shift();
     const record: ReviewRecord = {
       ...start,
@@ -1424,10 +1731,10 @@ export class ProgressReviewer {
     if (saved) {
       await saved;
       // The run ended while the record was written: no event follows its end.
-      if (this.isDisposed()) return { verdict: null, reason: "", action: "none" };
+      if (this.isDisposed()) return nothing;
     }
-    this.opts.emit({ kind: "run.review.end", verdict, ...(reason ? { reason } : {}), action, review: reviewCard(this.opts.streamId, record) });
-    return { verdict, reason, action };
+    this.emitEnd(record);
+    return { decision: { verdict, reason, action }, review: { past, record, asked } };
   }
 
   private sitsOut(model: string): boolean {

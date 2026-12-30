@@ -82,11 +82,11 @@ The stream log, run registry and conversation authorization shared by every run 
 - A review never starts on, and never cuts, a reply that has written any of its answer (`answerStarted`); only a reply still thinking is reviewed mid-stream. The unattended ceiling cuts either.
 - A review that interrupts a reply aborts only that request (its own controller beside `abort`): the partial row ends `cancelled`, which no replay sends.
 - A note that cuts a reply short carries that reply's end (`carriedReply`, as `progressNoteText`'s `carried`): the cancelled row is all the work a run that only thinks has. Clients show a note through `parseProgressNote`, never its raw text.
-- Nothing reviews a run once it is told to answer; `answerUnwritten` in `engine.ts` is what ends it. Every exit from the answer phase is words, a stop, or its `ended` note (a sub-agent's report too). Never skip its last request.
+- Nothing reviews a run once it is told to answer; `answerUnwritten` in `engine.ts` is what ends it. Every exit is words, a stop, a failure, or its `ended` note. Never skip its last request.
 - Count working time as wall clock less `RunSlot.parkedMs()`; model work done while the slot is lent goes through `working`.
 - Wrap every model request in `reviewer.watchRequest`: the time cadence and the ceiling must not wait for a reply to end.
 - Tell a progress note from a typed message with `isServerNote(text, authorUserId)` wherever the row is at hand; its text alone is anyone's to type.
-- Every review that ends is a `run_reviews` row (`run-reviews.ts`, through `onReview`), written before its `run.review.end` so the card's id can be read at once; the ceiling's too (`trigger: "limit"`, no model). One abandoned by a stop or the run's end leaves no row or event.
+- Every review that ends is a `run_reviews` row (`run-reviews.ts`, through `onReview`), written before its `run.review.end` so the card's id can be read at once, corrected if the run is told otherwise; the ceiling's too (`trigger: "limit"`, no model). One abandoned by a stop or the run's end leaves no row or event.
 - A `run_reviews` row is for people: never a `messages` row, never read by `loadHistory` or anything else that builds a prompt.
 - A review's place in the thread is the lamport of the newest row the run had written (`position`), never a value taken from `nextLamport()`.
 - Record a review's completion as `usage_records` with `purpose: "progress_review"` and a null `message_id`.

@@ -13,9 +13,8 @@ import type { Conversation, AgentMode } from '@/lib/types';
 import type { RunState } from '@/hooks/useAgentSession';
 import type { WaitView } from '@/hooks/usePermissionChecks';
 import { reviewLineMode } from '@/lib/progressReview';
-import { RunStatusLine } from '@/components/chat/RunStatusLine';
 import { ToolCardStatesContext } from '@/components/chat/ToolCardStates';
-import type { RunPhaseView, ToolCardState } from '@/lib/runPhase';
+import type { ToolCardState } from '@/lib/runPhase';
 
 interface AgentStreamProps {
   run: Conversation | null;
@@ -44,9 +43,9 @@ interface AgentStreamProps {
   promptCache?: PromptCacheStatus | null;
   /** Rewind and Retry — see MessageList. */
   actions?: MessageActions | null;
-  /** What the run is doing or waiting for, and each call's card state, from
+  /** The typing indicator's words, and each call's card state, from
    * `threadRunView` — the same decision chat makes. */
-  phase?: RunPhaseView | null;
+  statusText?: string;
   cardStates?: ReadonlyMap<string, ToolCardState> | null;
 }
 
@@ -67,7 +66,7 @@ export function AgentStream({
   stageCard,
   promptCache,
   actions = null,
-  phase = null,
+  statusText,
   cardStates = null,
 }: AgentStreamProps) {
   if (!run) {
@@ -109,13 +108,11 @@ export function AgentStream({
           promptCache={promptCache}
           actions={actions}
           reviews={reviews}
-          statusText={phase?.text}
+          statusText={statusText}
         />
         </ToolCardStatesContext.Provider>
       </Box>
       {mode === 'planning' && <PlanningBanner />}
-      {/* What the run is doing or waiting for, for as long as it goes. */}
-      <RunStatusLine view={phase} />
       <WaitBar view={wait} selectorMode={mode} />
       {/* Only for a review an older server sent no card for: the card in the
           thread says it otherwise. */}

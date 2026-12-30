@@ -3,6 +3,7 @@ import type { PendingApproval, CheckingCall } from '@/lib/pendingWaits';
 import { canChangeReviewer, canRecheck, panelWait, sameWait, shownWait, type ShownWait } from '@/lib/permissionChecks';
 import { useSession } from '@/lib/session';
 import { SHEET_EXIT_MS } from '@/lib/sheetExit';
+import { subAgentCounterSince } from '@/lib/subAgents';
 import type { useSubAgents } from './useSubAgents';
 
 /** What can be done about one wait: the props a bar takes. Those left out are
@@ -26,6 +27,8 @@ export interface WaitActions {
 export interface WaitView {
   shown: ShownWait;
   actions: WaitActions;
+  /** When the check began, once its own conversation is known. */
+  checkSince?: number;
 }
 
 /**
@@ -98,7 +101,8 @@ export function usePermissionChecks(input: {
         : {}),
       stopping: checkId !== undefined && isStopping(checkId),
     };
-    return { shown: target, actions };
+    const check = checkId ? subAgents.all?.find((s) => s.conversation_id === checkId) : undefined;
+    return { shown: target, actions, ...(check ? { checkSince: subAgentCounterSince(check) } : {}) };
   };
 
   const closeChange = useCallback(() => { setChanging(null); }, []);

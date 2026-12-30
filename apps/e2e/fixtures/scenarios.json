@@ -71,6 +71,18 @@
     "finalText": "[Mock] counted.\n"
   },
   {
+    "match": "count for a while, then note it",
+    "steps": [
+      {
+        "tool": "bash",
+        "args": {
+          "command": "sleep 20 && touch counted-note.txt"
+        }
+      }
+    ],
+    "finalText": "[Mock] Counted and noted.\n"
+  },
+  {
     "match": "write two files, asking each time",
     "steps": [
       {
@@ -1951,6 +1963,19 @@
       }
     ],
     "finalText": "[Mock] The slow review drill finished.\n"
+  },
+  {
+    "match": "delegate an investigation that drops out",
+    "steps": [
+      {
+        "tool": "subagent",
+        "args": {
+          "description": "Dropped digger",
+          "prompt": "review-stuck: circle the review drill until told otherwise, and lose the connection when told to answer."
+        }
+      }
+    ],
+    "finalText": "[Mock] Parent carried on without it.\n"
   },
   {
     "match": "delegate a stuck investigation",

@@ -2,7 +2,7 @@
  * The theme choice survives the app's next start.
  *
  * The preference is a device setting: set to Light or Automatic, it has to be
- * what the app shows after a relaunch, not the dark default.
+ * what the app shows after a relaunch, not the default (the system's).
  *
  * What this spec actually pins is the web/Electron reload path: the choice is
  * written to localStorage and must be the theme on the next page load. It
@@ -23,6 +23,7 @@ import { uniqueCreds } from '../../helpers/auth.ts';
 import { shot } from '../../helpers/screenshot.ts';
 import { isSelected, tap, waitForSelected } from '../../helpers/selectors.ts';
 import { openSettings, signUp, waitForComposerReady } from '../../helpers/app.ts';
+import { setSystemTheme } from '../../helpers/theme.ts';
 
 /** The theme class on <html>: 'light' or 'dark', never both. */
 async function appliedTheme(): Promise<string> {
@@ -40,11 +41,10 @@ describe('the theme choice', () => {
   });
 
   after(async () => {
-    // Leave the shared profile on the default: the next spec in the lane must
-    // not inherit a light page.
+    // Leave the shared profile on the default.
     await openSettings();
-    await tap('settings.theme.dark');
-    await waitForSelected('settings.theme.dark');
+    await tap('settings.theme.system');
+    await waitForSelected('settings.theme.system');
   });
 
   it('applies Light and keeps it across a reload', async () => {
@@ -93,19 +93,39 @@ describe('the theme choice', () => {
     expect(await isSelected('settings.theme.dark')).toBe(true);
   });
 
-  it('starts dark on a profile with no choice stored', async () => {
-    // The default with nothing stored: dark is the app's default (global.css),
-    // and a launch with no preference must not flash a different theme. The
-    // session token stays in storage, so the reload lands in the app, not the
-    // login screen.
+  it('follows the system on a profile with no choice stored', async () => {
     await browser.execute(() => {
       window.localStorage.removeItem('loxaic-theme');
     });
-    await browser.refresh();
-    await waitForComposerReady();
-    await browser.waitUntil(async () => (await appliedTheme()) === 'dark', {
-      timeout: 10_000,
-      timeoutMsg: 'a profile with no stored choice did not start dark',
+    for (const system of ['light', 'dark'] as const) {
+      // The session token stays in storage, so the reload lands in the app.
+      await setSystemTheme(system);
+      await browser.refresh();
+      await waitForComposerReady();
+      await browser.waitUntil(async () => (await appliedTheme()) === system, {
+        timeout: 10_000,
+        timeoutMsg: `with the system set to ${system} the app did not start ${system}`,
+      });
+    }
+    // And a change while the app is open.
+    await setSystemTheme('light');
+    await browser.waitUntil(async () => (await appliedTheme()) === 'light', {
+      timeout: 5_000,
+      timeoutMsg: 'the app did not follow the system to light',
+    });
+    await openSettings();
+    expect(await isSelected('settings.theme.system')).toBe(true);
+  });
+
+  it('takes up the system theme the moment Automatic is chosen', async () => {
+    await setSystemTheme('light');
+    await openSettings();
+    await tap('settings.theme.dark');
+    await browser.waitUntil(async () => (await appliedTheme()) === 'dark', { timeout: 5_000 });
+    await tap('settings.theme.system');
+    await browser.waitUntil(async () => (await appliedTheme()) === 'light', {
+      timeout: 5_000,
+      timeoutMsg: 'choosing the system theme left the page dark',
     });
   });
 });

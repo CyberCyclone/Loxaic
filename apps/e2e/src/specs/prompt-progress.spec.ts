@@ -11,9 +11,10 @@
  * What would look wrong if it regressed: the word "(estimate)" on figures the
  * backend measured, or a bar that never moves past its first report.
  */
+import { browser } from '@wdio/globals';
 import { uniqueCreds } from '../helpers/auth.ts';
 import { shot } from '../helpers/screenshot.ts';
-import { byTestId, waitForGone, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
+import { byTestId, platform, waitForGone, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
 import { PROGRESS_PROMPT, goToSurface, sendMessage, signUp } from '../helpers/app.ts';
 
 describe('measured prompt progress', () => {
@@ -21,6 +22,13 @@ describe('measured prompt progress', () => {
 
   before(async () => {
     await signUp(creds);
+    // The bar sits beside a ticking timer: UiAutomator2 would wait for idle,
+    // and the mock's eight seconds pass within one lookup.
+    if (platform() === 'android') await browser.updateSettings({ waitForIdleTimeout: 0 });
+  });
+
+  after(async () => {
+    if (platform() === 'android') await browser.updateSettings({ waitForIdleTimeout: 10_000 });
   });
 
   it('shows the backend’s own progress while it evaluates the prompt', async function () {

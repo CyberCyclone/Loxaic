@@ -17,7 +17,9 @@ import { getItem, onStorageHydrated, setItem } from '@/lib/storage';
 export type ThemePreference = 'light' | 'dark' | 'system';
 
 const KEY = 'loxaic-theme';
-const DEFAULT: ThemePreference = 'dark';
+// The system's, which is also the only thing the native splash can follow: the
+// phone draws it (`dark` in app.json) before any of the app's code runs.
+const DEFAULT: ThemePreference = 'system';
 
 const listeners = new Set<() => void>();
 let current: ThemePreference = DEFAULT;
