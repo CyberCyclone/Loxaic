@@ -47,7 +47,7 @@ import {
   type Todo,
 } from "@loxaic/types";
 import { randomUUID } from "node:crypto";
-import { PLAN_TOOL_NAME } from "@loxaic/agent";
+import { PLAN_TOOL_NAME, SUBAGENT_TOOL_NAME } from "@loxaic/agent";
 import { MAX_THINKING_BUDGET_TOKENS, streamCompletion, textOfContent, type ChatMessage, type CompletionResult, type ThinkingBudget } from "../../inference/provider.ts";
 import { tryAcquireReviewLane, tryAcquireRunSlot } from "../../inference/scheduler.ts";
 import { REVIEW_OUTPUT_CONTRACT } from "./review-marker.ts";
@@ -423,7 +423,7 @@ function jsonEnd(text: string, start: number): number {
     if (c.trim() === "") continue;
     // Only after a space: a quote inside a string that was not escaped closes
     // it too, with the string's next word right behind.
-    if ('"}]'.includes(last) && /\s/.test(text[i - 1]) && !continuesJson(text, i, last)) return afterBlank < 0 ? i : afterBlank;
+    if (last !== "" && '"}]'.includes(last) && /\s/.test(text[i - 1]) && !continuesJson(text, i, last)) return afterBlank < 0 ? i : afterBlank;
     last = c;
     if (c === '"') {
       quoted = true;
@@ -525,7 +525,11 @@ export const DIGEST_STEPS = 10;
 // The whole task section; its parts (reviewTask) come to less.
 const TASK_CHARS = 7_500;
 const LATEST_ASK_CHARS = 2_000;
+// A message that accepts a plan is that sentence alone, so it invokes no skill:
+// one of these two at most.
 const PLAN_CHARS = 4_000;
+const SKILL_CHARS = 3_500;
+const FIRST_SKILL_CHARS = 300;
 const FIRST_ASK_CHARS = 1_000;
 const ARGS_CHARS = 300;
 const RESULT_CHARS = 300;
@@ -555,10 +559,19 @@ export interface RunWork {
   step: number;
   /** Tokens written in those steps; null when the backend never said. */
   tokens: number | null;
-  /** The newest todo list, or null for a run that never wrote one. */
+  /** The newest todo list, or null for none. */
   todos: readonly Todo[] | null;
+  /** That list is from an earlier turn: this run has not written one. */
+  todosInherited?: boolean;
+  /** Todo items it has finished, counted as each was: a list written anew can
+   * hold fewer done than the one before it. */
+  finished: number;
   /** Every file it changed with its file tools: the steps that did. */
   files: ReadonlyMap<string, readonly number[]>;
+  /** The step of every shell command and of every sub-agent it ran. What those
+   * changed is not known here. */
+  shell: readonly number[];
+  subagents: readonly number[];
 }
 
 /** Todo items done. */
@@ -574,16 +587,18 @@ function newFiles(files: RunWork["files"], from: number, to = Infinity): string[
 /** Whether a run has something new to show since a point in it: a file it had
  * never changed, or a todo item done. Changing the same file again is not
  * that: a run going round in one bug does it at every turn. */
-export function movedOnSince(work: Pick<RunWork, "todos" | "files">, since: { step: number; done: number }): boolean {
-  return newFiles(work.files, since.step).length > 0 || todosDone(work.todos) > since.done;
+export function movedOnSince(work: Pick<RunWork, "finished" | "files">, since: { step: number; done: number }): boolean {
+  return newFiles(work.files, since.step).length > 0 || work.finished > since.done;
 }
 
 /** A review this run has already had, as the next one is told about it. */
 export interface PastReview {
-  /** The steps the run had finished when it ended, and its todo items done. */
+  /** The steps the run had finished when it ended, and the todo items. */
   step: number;
   done: number;
   verdict: ReviewVerdict | null;
+  /** What the run was told, once it was: a decision can be withdrawn, or
+   * softened, while it waits. */
   action: ReviewAction;
   reason?: string;
 }
@@ -597,11 +612,27 @@ export interface TaskEntry {
   text: string;
   /** The plan, when this is the assistant's `propose_plan` call. */
   plan?: string;
+  /** The instructions of the skill this message invoked ("/name"). */
+  skill?: string;
+}
+
+/** What a person sent in one message, apart from the notices ahead of it. */
+export interface TypedMessage {
+  text: string;
+  skill?: string;
+}
+
+/** What was typed, or for a message of files alone, their names: it is an ask
+ * like any other, and the newest one. */
+export function typedText(text: string, attachments: readonly { name?: string }[]): string {
+  if (text.trim() !== "" || attachments.length === 0) return text;
+  const names = attachments.slice(0, 10).map((a) => clip((a.name ?? "").replace(/\s+/g, " ").trim(), NAME_CHARS) || "an unnamed file");
+  return `(No words, only ${plural(attachments.length, "attachment")}: ${names.join(", ")}${attachments.length > names.length ? ", and more" : ""})`;
 }
 
 /** A run's history, as `reviewTask` reads it. `typed` is what each message
  * says without what Loxaic put ahead of it (`loadHistory`). */
-export function taskEntries(messages: readonly ChatMessage[], typed: ReadonlyMap<ChatMessage, string> = new Map()): TaskEntry[] {
+export function taskEntries(messages: readonly ChatMessage[], typed: ReadonlyMap<ChatMessage, TypedMessage> = new Map()): TaskEntry[] {
   return messages.map((m) => {
     if (m.role === "assistant") {
       const call = m.tool_calls?.find((c) => c.function.name === PLAN_TOOL_NAME);
@@ -615,7 +646,9 @@ export function taskEntries(messages: readonly ChatMessage[], typed: ReadonlyMap
       }
       return { role: m.role, text: m.content ?? "", ...(plan ? { plan } : {}) };
     }
-    return { role: m.role, text: m.role === "user" ? (typed.get(m) ?? textOfContent(m.content)) : m.content };
+    if (m.role !== "user") return { role: m.role, text: m.content };
+    const said = typed.get(m);
+    return { role: m.role, text: said?.text ?? textOfContent(m.content), ...(said?.skill ? { skill: said.skill } : {}) };
   });
 }
 
@@ -624,22 +657,30 @@ export function taskEntries(messages: readonly ChatMessage[], typed: ReadonlyMap
  * typed — never a note the server wrote into the run — with what that message
  * leans on. "I accept this plan" says nothing without the plan, and "yes, go
  * on" nothing without the request it answers, so the accepted plan and the
- * conversation's first request ride along. Bounded part by part.
+ * conversation's first request ride along. "/audit" says nothing without what
+ * that skill asks for, so its instructions do too. Bounded part by part.
  *
- * The entries hold what was typed and nothing Loxaic put ahead of it (the time,
- * a notice, a skill's instructions): an acceptance is recognised by its text.
+ * An entry's text is what was typed and nothing Loxaic put ahead of it (the
+ * time, a notice, a skill's instructions): an acceptance is recognised by it.
  */
 export function reviewTask(entries: readonly TaskEntry[]): string {
   const typed = entries.filter((e) => e.role === "user" && e.text.trim() !== "" && !isNudgeText(e.text));
   const latest = typed.at(-1);
   if (!latest) return "";
+  // Set off line by line: a skill can come with a repository, and a heading in
+  // it must not read as a section of the digest.
+  const skill = (text: string, max: number): string => `The skill that message invokes says:\n${clip(text.trim(), max).replace(/^/gm, "> ")}`;
   const parts = [clip(latest.text.trim(), LATEST_ASK_CHARS)];
+  if (latest.skill?.trim()) parts.push(skill(latest.skill, SKILL_CHARS));
   if (latest.text.trim() === PLAN_ACCEPTED_MESSAGE) {
     const plan = entries.slice(0, entries.indexOf(latest)).reverse().find((e) => e.plan?.trim())?.plan;
     if (plan) parts.push(`The plan that message accepts:\n${clip(plan.trim(), PLAN_CHARS)}`);
   }
   const first = typed[0];
-  if (first !== latest) parts.push(`What the user first asked in this conversation:\n${clip(first.text.trim(), FIRST_ASK_CHARS)}`);
+  if (first !== latest) {
+    parts.push(`What the user first asked in this conversation:\n${clip(first.text.trim(), FIRST_ASK_CHARS)}`);
+    if (first.skill?.trim()) parts.push(skill(first.skill, FIRST_SKILL_CHARS));
+  }
   return parts.join("\n\n");
 }
 
@@ -670,23 +711,38 @@ const REPEATED_SHARE_SHOWN = 0.1;
 const TODOS_SHOWN = 20;
 const FILES_SHOWN = 20;
 const NAME_CHARS = 140;
+const UNLISTED = "what its shell commands and sub-agents changed is not listed";
 
 const plural = (n: number, one: string): string => `${String(n)} ${one}${n === 1 ? "" : "s"}`;
+
+/** A path in the digest: quoted, on one line. Whoever made the repository chose
+ * it, and a name can hold line breaks and words of its own. */
+function pathName(path: string): string {
+  return quoted(clip(path.replace(/\s+/g, " ").trim(), NAME_CHARS));
+}
 
 /** The files of a list by name, as many as are shown. */
 function named(paths: readonly string[], most: number): string {
   const more = paths.length - most;
-  return paths.slice(0, most).map((p) => clip(p, NAME_CHARS)).join(", ") + (more > 0 ? ` and ${String(more)} more` : "");
+  return paths.slice(0, most).map(pathName).join(", ") + (more > 0 ? ` and ${String(more)} more` : "");
 }
 
 /** What a run did between a warning and the review after it. */
 function whatFollowed(work: RunWork, from: PastReview, to: { step: number; done: number }): string {
   const fresh = newFiles(work.files, from.step, to.step);
-  const again = [...work.files].filter(([path, steps]) => !fresh.includes(path) && steps.some((n) => n > from.step && n <= to.step)).length;
+  const within = (n: number): boolean => n > from.step && n <= to.step;
+  const again = [...work.files].filter(([path, steps]) => !fresh.includes(path) && steps.some(within)).length;
+  // Said beside "no new file": work done this way is work all the same.
+  const unseen = [
+    [work.shell.filter(within).length, "shell command"],
+    [work.subagents.filter(within).length, "sub-agent"],
+  ] as const;
+  const ran = unseen.flatMap(([n, what]) => (n > 0 ? [plural(n, what)] : []));
   const parts = [
-    fresh.length > 0 ? `${plural(fresh.length, "file")} changed for the first time (${named(fresh, 6)})` : "no new file changed",
+    fresh.length > 0 ? `${plural(fresh.length, "file")} changed for the first time (${named(fresh, 6)})` : "no new file changed with its file tools",
     ...(again > 0 ? [`${plural(again, "file")} changed before changed again`] : []),
     to.done > from.done ? `${plural(to.done - from.done, "todo item")} done` : "no todo item done",
+    ...(ran.length > 0 ? [`it also ran ${ran.join(" and ")}, and what those changed is not known here`] : []),
   ];
   return `${plural(to.step - from.step, "step")}: ${parts.join("; ")}`;
 }
@@ -735,17 +791,17 @@ export function reviewDigest(input: {
   out.push(`- ${plural(work.step, "step")} done${work.tokens !== null ? `, about ${String(work.tokens)} tokens written` : ""}`);
   if (input.contextTokens != null) out.push(`- context: about ${String(input.contextTokens)} tokens`);
   if (work.todos && work.todos.length > 0) {
-    out.push(`- its todo list, ${String(todosDone(work.todos))} of ${String(work.todos.length)} done:`);
+    out.push(`- ${work.todosInherited ? "a todo list left from an earlier message, which may have nothing to do with this task" : "its todo list"}, ${String(todosDone(work.todos))} of ${String(work.todos.length)} done:`);
     for (const t of work.todos.slice(0, TODOS_SHOWN)) out.push(`  - [${t.status}] ${clip(t.text.replace(/\s+/g, " ").trim(), NAME_CHARS)}`);
     if (work.todos.length > TODOS_SHOWN) out.push(`  - and ${String(work.todos.length - TODOS_SHOWN)} more`);
   }
   if (work.files.size > 0) {
     // Newest last, so a long list keeps what the run is on now.
     const files = [...work.files].slice(-FILES_SHOWN);
-    out.push(`- files changed with its file tools, ${String(work.files.size)} (what its shell commands changed is not listed):`);
+    out.push(`- files changed with its file tools, ${String(work.files.size)} (${UNLISTED}):`);
     if (work.files.size > files.length) out.push(`  - ${String(work.files.size - files.length)} earlier ones`);
-    for (const [path, at] of files) out.push(`  - ${clip(path, NAME_CHARS)} (${at.length === 1 ? `step ${String(at[0])}` : `${String(at.length)} times, steps ${String(at[0])} to ${String(at.at(-1))}`})`);
-  } else out.push("- no file changed with its file tools (what its shell commands changed is not listed)");
+    for (const [path, at] of files) out.push(`  - ${pathName(path)} (${at.length === 1 ? `step ${String(at[0])}` : `${String(at.length)} times, steps ${String(at[0])} to ${String(at.at(-1))}`})`);
+  } else out.push(`- no file changed with its file tools (${UNLISTED})`);
   out.push("");
   const earlier = input.earlier.slice(-DIGEST_PAST_REVIEWS);
   if (earlier.length > 0) {
@@ -757,7 +813,7 @@ export function reviewDigest(input: {
       );
       if (past.action !== "steer") return;
       const next = earlier.at(i + 1);
-      out.push(`  ${next ? "Before the next check" : "Since then"}, ${whatFollowed(work, past, next ?? { step: work.step, done: todosDone(work.todos) })}.`);
+      out.push(`  ${next ? "Before the next check" : "Since then"}, ${whatFollowed(work, past, next ?? { step: work.step, done: work.finished })}.`);
     });
     out.push("");
   }
@@ -904,9 +960,10 @@ export function parseVerdict(text: string): ReadVerdict | null {
  * first: one was, with four new files written after its warning.
  *
  * `stop` is the one choice that cannot be taken back, so it is held to two
- * things. The run has been redirected before (`warned`): on a real model the
- * same reply was called finished in one sample and progressing in another, and
- * one wrong verdict must cost a note, never the work. And the run has nothing
+ * things. The run has been redirected, and no check since found it getting on
+ * (`warned`): on a real model the same reply was called finished in one sample
+ * and progressing in another, and one wrong verdict must cost a note, never the
+ * work. And the run has nothing
  * new to show since the review was asked for (`movedOn`): it goes on working
  * while a slow reviewer writes, and a verdict on what it was doing minutes ago
  * is not one on what it has done since. Either way it is redirected instead.
@@ -1108,6 +1165,13 @@ const RECHECK_MS = 30_000;
 /** How often a streaming reply's size is looked at. */
 const REPLY_POLL_MS = 10_000;
 
+/** A decision the run has not been given yet, and the check it came from (none
+ * for the ceiling's): `asked` is where the run stood when that was asked for. */
+interface Pending {
+  decision: ReviewDecision;
+  review?: { past: PastReview; record: ReviewRecord; asked: { step: number; done: number } };
+}
+
 /**
  * Sequences reviews for one run. The engine calls `recordStep` and then
  * `atStepEnd` after every step, and acts on what `atStepEnd` returns. Around
@@ -1121,14 +1185,23 @@ export class ProgressReviewer {
   private stepsDone = 0;
   private stepsAtLast = 0;
   private workedAtLast = 0;
-  /** Whether this run has been told to change approach. */
+  /** Whether this run has been told to change approach, and no check since has
+   * found it getting on. Set when it is told, not when that is decided. */
   private warned = false;
   private tokens: number | null = null;
   private todos: readonly Todo[] | null;
+  private todosInherited: boolean;
+  /** Every todo item it has been seen to finish, by its text: ids start again
+   * from 1 in a new list. */
+  private readonly finished = new Set<string>();
+  /** Those of them that an earlier turn finished. */
+  private readonly finishedBefore: number;
   private readonly files = new Map<string, number[]>();
+  private readonly shell: number[] = [];
+  private readonly subagents: number[] = [];
   private readonly earlier: PastReview[] = [];
   private inFlight: Promise<void> | null = null;
-  private ready: ReviewDecision | null = null;
+  private ready: Pending | null = null;
   private readonly cancel = new AbortController();
   private disposed = false;
   private limitSaid = false;
@@ -1183,7 +1256,8 @@ export class ProgressReviewer {
       position?: () => number;
       /** A review that ended, for its record. Awaited before its
        * `run.review.end` when it returns a promise, so the record can be read
-       * by whoever hears the event; must never reject. */
+       * by whoever hears the event; must never reject. Called again, with the
+       * same id, when what the run was told is not what was decided. */
       onReview?: (record: ReviewRecord) => Promise<void> | void;
       /** How often a streaming reply's size is looked at; `REPLY_POLL_MS`
        * unless a test wants it sooner. */
@@ -1199,6 +1273,13 @@ export class ProgressReviewer {
     // One with nothing left to do was for work that is over: shown beside a new
     // message, it reads as this run having finished before it began.
     this.todos = opts.todos && hasUnfinishedTodos(opts.todos) ? opts.todos : null;
+    this.todosInherited = this.todos !== null;
+    this.noteFinished(opts.todos ?? []);
+    this.finishedBefore = this.finished.size;
+  }
+
+  private noteFinished(todos: readonly Todo[]): void {
+    for (const t of todos) if (t.status === "completed") this.finished.add(t.text.replace(/\s+/g, " ").trim().toLowerCase());
   }
 
   /** A finished step, for the digest. Clipped here, to what the digest will
@@ -1228,7 +1309,16 @@ export class ProgressReviewer {
     } catch {
       return;
     }
-    if (call.tool === "todo_write") this.todos = parseTodoList(args) ?? this.todos;
+    if (call.tool === "bash") this.shell.push(this.stepsDone);
+    if (call.tool === SUBAGENT_TOOL_NAME) this.subagents.push(this.stepsDone);
+    if (call.tool === "todo_write") {
+      const todos = parseTodoList(args);
+      if (todos) {
+        this.todos = todos;
+        this.todosInherited = false;
+        this.noteFinished(todos);
+      }
+    }
     if (call.tool !== "fs_write" && call.tool !== "fs_edit") return;
     const path = (args as { path?: unknown } | null)?.path;
     if (typeof path !== "string" || path === "") return;
@@ -1238,19 +1328,62 @@ export class ProgressReviewer {
   }
 
   private work(): RunWork {
-    return { step: this.stepsDone, tokens: this.tokens, todos: this.todos, files: this.files };
+    return {
+      step: this.stepsDone,
+      tokens: this.tokens,
+      todos: this.todos,
+      todosInherited: this.todosInherited,
+      finished: this.finished.size - this.finishedBefore,
+      files: this.files,
+      shell: this.shell,
+      subagents: this.subagents,
+    };
   }
 
   /** The waiting decision, if it still stands: one that calls for something,
    * and that the conversation's switch has not been turned off under since. */
-  private standing(): ReviewDecision | null {
-    const ready = this.ready;
-    if (!ready || ready.action === "none") return null;
-    if (!ready.forced && this.opts.switchedOff()) {
-      this.ready = null;
+  private standing(): Pending | null {
+    const { ready } = this;
+    if (!ready || ready.decision.action === "none") return null;
+    if (!ready.decision.forced && this.opts.switchedOff()) {
+      this.hold(null);
       return null;
     }
     return ready;
+  }
+
+  /** Puts a decision where the engine will find it. One still waiting there
+   * was never given to the run, and is taken back; the ceiling's stays, and the
+   * new one is. */
+  private hold(next: Pending | null): void {
+    const { ready } = this;
+    const dropped = next && ready?.decision.forced ? next : ready;
+    if (dropped === ready) this.ready = next;
+    if (dropped && dropped.decision.action !== "none") this.revise(dropped, "none");
+  }
+
+  /**
+   * What came of a check is not what it decided: says so to the next check, on
+   * its card and in its record. The ceiling's own decision has none of these
+   * and always stands.
+   */
+  private revise(pending: Pending, action: ReviewAction): void {
+    if (!pending.review) return;
+    const { past, record } = pending.review;
+    pending.decision = { ...pending.decision, action };
+    past.action = action;
+    const revised: ReviewRecord = { ...record, action };
+    pending.review.record = revised;
+    // The record first, as for a review that ends: whoever hears the event
+    // may read it.
+    void Promise.resolve(this.opts.onReview?.(revised)).then(() => {
+      if (!this.isDisposed()) this.emitEnd(revised);
+    });
+  }
+
+  private emitEnd(record: ReviewRecord): void {
+    const { verdict, reason, action } = record;
+    this.opts.emit({ kind: "run.review.end", verdict, ...(reason ? { reason } : {}), action, review: reviewCard(this.opts.streamId, record) });
   }
 
   /** Whether a decision reached beside the run is waiting to be acted on. */
@@ -1258,11 +1391,23 @@ export class ProgressReviewer {
     return this.standing() !== null;
   }
 
-  /** That decision. Taken once. */
+  /**
+   * That decision, as it stands now. Taken once, and given to the run by
+   * whoever takes it: from here the run has been warned.
+   *
+   * A stop is held to `movedOn` again: it can wait for a step's tools, and that
+   * step's work is counted only once they are done.
+   */
   takeReady(): ReviewDecision | null {
     const ready = this.standing();
+    if (!ready) {
+      this.ready = null;
+      return null;
+    }
+    if (ready.decision.action === "answer" && ready.review && movedOnSince(this.work(), ready.review.asked)) this.revise(ready, "steer");
     this.ready = null;
-    return ready;
+    if (ready.decision.action === "steer") this.warned = true;
+    return ready.decision;
   }
 
   /** The ceiling, once: a decision when an unattended run has used up its
@@ -1364,7 +1509,7 @@ export class ProgressReviewer {
     this.inFlight = this.review(to, messages, start)
       .then((decision) => {
         if (this.isDisposed()) return;
-        this.ready = decision;
+        this.hold(decision);
         // Read here, in the same step as the interrupt, so no word can
         // arrive between the two. A reply that began its answer while the
         // review ran is left to finish: the decision waits in `ready` for
@@ -1417,8 +1562,8 @@ export class ProgressReviewer {
       return null;
     }
     if (!worthPausingFor(trigger, this.contextTokens)) return null;
-    const decision = await this.review(to, messages, this.announce("paused", trigger, workedMs, to.model));
-    return decision.action === "none" ? null : decision;
+    this.hold(await this.review(to, messages, this.announce("paused", trigger, workedMs, to.model)));
+    return this.takeReady();
   }
 
   /**
@@ -1486,7 +1631,7 @@ export class ProgressReviewer {
     const workedMs = this.opts.workedMs();
     const over = this.overLimit(workedMs);
     if (over) {
-      this.ready = over;
+      this.hold({ decision: over });
       this.interrupt?.();
       return;
     }
@@ -1517,8 +1662,9 @@ export class ProgressReviewer {
     this.startBeside(to, spare, messages, timeDue ? "time" : "in-reply", workedMs);
   }
 
-  private async review(to: ReviewModel, messages: ChatMessage[], start: ReviewStart): Promise<ReviewDecision> {
-    const asked = { step: this.stepsDone, done: todosDone(this.todos) };
+  private async review(to: ReviewModel, messages: ChatMessage[], start: ReviewStart): Promise<Pending> {
+    const nothing: Pending = { decision: { verdict: null, reason: "", action: "none" } };
+    const asked = { step: this.stepsDone, done: this.work().finished };
     const signal = AbortSignal.any([this.opts.runSignal, this.cancel.signal]);
     const { read, result } = await reviewRun({ userId: this.opts.userId, model: to.model, messages, thinking: to.thinking, capsThinking: to.capsThinking, signal });
     // Real tokens whatever became of the run meanwhile.
@@ -1531,19 +1677,20 @@ export class ProgressReviewer {
     const reason = read?.reason ?? (pickFailed ? "The model chosen for reviews gave no answer, so the next check uses the run's own model." : "");
     // A stop or the run ending says nothing about the run's progress: no
     // verdict is recorded and no event follows the stream's end.
-    if (this.isDisposed() || (signal.aborted && !read)) return { verdict: null, reason: "", action: "none" };
+    if (this.isDisposed() || (signal.aborted && !read)) return nothing;
     // Read now, after the reply: the run may have gone on working beside it.
     const outcome = reviewOutcome({ read, warned: this.warned, movedOn: movedOnSince(this.work(), asked) });
     // Switched off while the review ran: its verdict is still said, but it
-    // neither steers nor ends a run its owner just asked to be left alone. Nor
-    // is it a warning the run was given, for the next one to stop it on.
+    // neither steers nor ends a run its owner just asked to be left alone.
     const action = this.opts.switchedOff() ? "none" : outcome;
-    if (action === "steer") this.warned = true;
+    // Found getting on: whatever it was warned about is behind it.
+    if (read && outcome === "none") this.warned = false;
     this.stepsAtLast = this.stepsDone;
     this.workedAtLast = this.opts.workedMs();
     // The cadence starts again from here, so the next look is its to time.
     this.retryAt = 0;
-    this.earlier.push({ step: this.stepsDone, done: todosDone(this.todos), verdict, action, ...(reason ? { reason } : {}) });
+    const past: PastReview = { step: this.stepsDone, done: this.work().finished, verdict, action, ...(reason ? { reason } : {}) };
+    this.earlier.push(past);
     if (this.earlier.length > DIGEST_PAST_REVIEWS) this.earlier.shift();
     const record: ReviewRecord = {
       ...start,
@@ -1560,10 +1707,10 @@ export class ProgressReviewer {
     if (saved) {
       await saved;
       // The run ended while the record was written: no event follows its end.
-      if (this.isDisposed()) return { verdict: null, reason: "", action: "none" };
+      if (this.isDisposed()) return nothing;
     }
-    this.opts.emit({ kind: "run.review.end", verdict, ...(reason ? { reason } : {}), action, review: reviewCard(this.opts.streamId, record) });
-    return { verdict, reason, action };
+    this.emitEnd(record);
+    return { decision: { verdict, reason, action }, review: { past, record, asked } };
   }
 
   private sitsOut(model: string): boolean {

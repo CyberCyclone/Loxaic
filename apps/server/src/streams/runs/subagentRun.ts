@@ -641,7 +641,8 @@ export function mirrorProgress(
  * thinking had got to. `unanswered` marks it, so the parent's call fails
  * rather than passing as a finished job.
  *
- * One whose request for the answer failed or was stopped has no such note.
+ * One whose request for the answer failed or was stopped, or whose backend
+ * called a tool all the same, has no such note.
  * Its work is in the note that asked, and in the failed reply's thinking
  * (`unfinishedReport`). Read here rather than written into the thread as a
  * closing note: this holds however the run ended, and a failed reply stays the
@@ -681,8 +682,8 @@ async function finalText(childConvId: string): Promise<{ text: string; unanswere
   const note = asked?.authorUserId === null ? parseProgressNote(textOf(asked.content)) : null;
   if (!asked || note?.action !== "answer") return { text };
   // A reply from before the note is the one it cut, and the note carries that.
-  const thinking = reply && reply.lamport > asked.lamport ? said(reply.content, "thinking") : "";
-  return { text: unfinishedReport([note.carried ?? "", carriedReply({ text: "", thinking })]) || text };
+  const own = reply && reply.lamport > asked.lamport ? carriedReply({ text, thinking: said(reply.content, "thinking") }) : "";
+  return { text: unfinishedReport([note.carried ?? "", own]), unanswered: true };
 }
 
 export async function markSubagentEnded(

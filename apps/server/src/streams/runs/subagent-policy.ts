@@ -349,14 +349,16 @@ export function unansweredReport(note: { reason: string; carried?: string }): st
 }
 
 /**
- * What the parent reads for a child whose run failed, or was stopped, after it
- * was told to give its final answer and before it wrote one: `carried` is the
- * work that is left, oldest first. Goes under `subagentResultText`'s own words
- * on how the run ended. Pure, like the one above.
+ * What the parent reads for a child that was told to give its final answer and
+ * whose run ended without one and without a closing note: it failed, it was
+ * stopped, or its last reply was a tool call. `carried` is the work that is
+ * left, oldest first. Goes under `subagentResultText`'s own words on how the
+ * run ended. Pure, like the one above.
  */
 export function unfinishedReport(carried: readonly string[]): string {
   const work = carried.filter((part) => part !== "");
-  return work.length === 0 ? "" : `Nothing in words. It had been told to give its final answer, and this, written to the sub-agent, shows where its work had got to:\n\n${work.join("\n\n")}`;
+  const head = "Nothing in words: it was told to give its final answer and never wrote one";
+  return work.length === 0 ? `${head}.` : `${head}. This, written to the sub-agent, shows where its work had got to:\n\n${work.join("\n\n")}`;
 }
 
 /** Cuts at a character boundary at or below `maxBytes`, saying so. */

@@ -58,7 +58,7 @@ async function make(over: {
   for (let i = 0; i <= (over.otherRuns ?? 0); i++) {
     if (!(await tryAcquireRunSlot(DEFAULT_PROVIDER_ID))) throw new Error("a run's slot was not free");
   }
-  const state = { worked: 0, off: false, realTime: null as number | null };
+  const state = { worked: 0, off: false, realTime: null as number | null, task: over.task ?? "review-stuck: go round again" };
   const events: Emitted[] = [];
   const usage: CompletionResult[] = [];
   const usageModels: string[] = [];
@@ -75,7 +75,9 @@ async function make(over: {
     subagent: over.subagent ?? false,
     unattended: over.unattended ?? false,
     limitMs: over.limitMs ?? null,
-    task: over.task ?? "review-stuck: go round again",
+    get task() {
+      return state.task;
+    },
     todos: over.todos,
     own: { model: MODEL, providerId: over.ownProviderId ?? DEFAULT_PROVIDER_ID, thinking: {} },
     ...(over.pick ? { pick: over.pick } : {}),
@@ -106,8 +108,8 @@ async function make(over: {
   const write = (path: string, ok = true) => {
     reviewer.recordStep({ calls: [{ tool: "fs_edit", args: JSON.stringify({ path, oldText: "a", newText: "b" }), result: "Edited", ok }], toolMs: 1, thinkingChars: 0, completionTokens: 1 }, { text: "", thinking: "", contextTokens: 1_000 });
   };
-  const todo = (done: number) => {
-    const todos = [0, 1, 2].map((i) => ({ id: String(i), text: `item ${String(i)}`, status: i < done ? "completed" : "pending" }));
+  const todo = (done: number, what = "item", of = 3) => {
+    const todos = Array.from({ length: of }, (_, i) => ({ id: String(i), text: `${what} ${String(i)}`, status: i < done ? "completed" : "pending" }));
     reviewer.recordStep({ calls: [{ tool: "todo_write", args: JSON.stringify({ todos }), result: "ok", ok: true }], toolMs: 1, thinkingChars: 0, completionTokens: 1 }, { text: "", thinking: "", contextTokens: 1_000 });
   };
   return { reviewer, state, events, usage, usageModels, records, position, step, write, todo };
@@ -181,7 +183,7 @@ describe("ProgressReviewer", () => {
     step();
     expect(await reviewer.atStepEnd()).toMatchObject({ action: "answer" });
     // What the second was told: the first, and that nothing came of it.
-    expect(records[1].digest).toMatch(/- after step 1: stuck, redirected — .+\n {2}Since then, 1 step: no new file changed; no todo item done\./);
+    expect(records[1].digest).toMatch(/- after step 1: stuck, redirected — .+\n {2}Since then, 1 step: no new file changed with its file tools; no todo item done\./);
   });
 
   it("redirects a run as often as its reviewer asks, and never stops it for the number", async () => {
@@ -216,6 +218,101 @@ describe("ProgressReviewer", () => {
     expect(m.reviewer.takeReady()).toMatchObject({ verdict: "stuck", action: "answer" });
   });
 
+  it("does not stop a run whose step finished something new while the decision waited for it", async () => {
+    const m = await track(make({ slots: 2 }));
+    m.step();
+    await m.reviewer.atStepEnd();
+    await waitFor("the warning", () => m.reviewer.hasDecision());
+    expect(m.reviewer.takeReady()).toMatchObject({ action: "steer" });
+
+    // The stop is decided while a step's tools run: nothing new is known yet.
+    m.step();
+    await m.reviewer.atStepEnd();
+    await waitFor("the stop", () => m.reviewer.hasDecision());
+    expect(ended(m.events).at(-1)).toMatchObject({ action: "answer" });
+    m.write("src/new.ts");
+    expect(await m.reviewer.atStepEnd()).toMatchObject({ verdict: "stuck", action: "steer" });
+
+    // Its record and its card say what the run was told, not what was decided.
+    await waitFor("the card to be put right", () => ended(m.events).length === 3);
+    expect(ended(m.events)[2].review).toEqual({ ...ended(m.events)[1].review, action: "steer" });
+    expect(m.records.map((r) => r.action)).toEqual(["steer", "answer", "steer"]);
+    expect(m.records[2].id).toBe(m.records[1].id);
+  });
+
+  it("does not take a warning the run was never given for one", async () => {
+    const m = await track(make({ slots: 2 }));
+    m.step();
+    await m.reviewer.atStepEnd();
+    await waitFor("the warning", () => m.reviewer.hasDecision());
+    // Withdrawn while it waited for the step to end, then on again.
+    m.state.off = true;
+    expect(m.reviewer.hasDecision()).toBe(false);
+    m.state.off = false;
+    await waitFor("its card to say nothing was done", () => ended(m.events).length === 2);
+    expect(ended(m.events)[1]).toMatchObject({ verdict: "stuck", action: "none" });
+
+    m.step();
+    await m.reviewer.atStepEnd();
+    await waitFor("the next check", () => m.reviewer.hasDecision());
+    expect(m.reviewer.takeReady()).toMatchObject({ action: "steer" });
+    expect(m.records.at(-1)?.digest).toContain("- after step 1: stuck — ");
+    expect(m.records.at(-1)?.digest).not.toContain("redirected");
+  });
+
+  it("forgets a warning once a check finds the run getting on", async () => {
+    const m = await track(make({}));
+    m.step();
+    expect(await m.reviewer.atStepEnd()).toMatchObject({ action: "steer" });
+    m.state.task = "an ordinary task";
+    m.step();
+    expect(await m.reviewer.atStepEnd()).toBeNull();
+    // Called stuck again, and the reviewer asks for a stop: one verdict against
+    // the last costs a note, and only the next one the run.
+    m.state.task = "review-stuck: go round again";
+    m.step();
+    expect(await m.reviewer.atStepEnd()).toMatchObject({ verdict: "stuck", action: "steer" });
+    m.step();
+    expect(await m.reviewer.atStepEnd()).toMatchObject({ verdict: "stuck", action: "answer" });
+  });
+
+  it("keeps a warning through a check that failed", async () => {
+    const m = await track(make({}));
+    m.step();
+    expect(await m.reviewer.atStepEnd()).toMatchObject({ action: "steer" });
+    m.state.task = "review-garbage";
+    m.step();
+    expect(await m.reviewer.atStepEnd()).toBeNull();
+    m.state.task = "review-stuck: go round again";
+    m.step();
+    expect(await m.reviewer.atStepEnd()).toMatchObject({ action: "answer" });
+  });
+
+  it("counts todo items as they are finished, through a list written anew", async () => {
+    const m = await track(make({ todos: [{ id: "9", text: "From before", status: "completed" }, { id: "10", text: "Left", status: "pending" }] }));
+    m.todo(2);
+    expect(await m.reviewer.atStepEnd()).toMatchObject({ action: "steer" });
+    // A shorter list, with fewer done than the last one had.
+    m.todo(1, "other", 2);
+    expect(await m.reviewer.atStepEnd()).toMatchObject({ action: "answer" });
+    expect(m.records[1].digest).toContain("Since then, 1 step: no new file changed with its file tools; 1 todo item done.");
+    // The same list again, and one an earlier turn finished, are nothing new.
+    m.todo(1, "other", 2);
+    m.reviewer.recordStep({ calls: [{ tool: "todo_write", args: JSON.stringify({ todos: [{ id: "1", text: "From  before", status: "completed" }] }), result: "ok", ok: true }], toolMs: 1, thinkingChars: 0, completionTokens: 1 }, { text: "", thinking: "", contextTokens: 1_000 });
+    await m.reviewer.atStepEnd();
+    expect(m.records[2].digest.match(/todo items? done/g)?.length).toBe(1);
+  });
+
+  it("tells the reviewer of the shell commands and sub-agents a warned run used", async () => {
+    const m = await track(make({}));
+    m.step();
+    await m.reviewer.atStepEnd();
+    const call = (tool: string) => ({ tool, args: "{}", result: "ok", ok: true });
+    m.reviewer.recordStep({ calls: [call("bash"), call("subagent"), call("subagent")], toolMs: 1, thinkingChars: 0, completionTokens: 1 }, { text: "", thinking: "", contextTokens: 1_000 });
+    await m.reviewer.atStepEnd();
+    expect(m.records[1].digest).toContain("it also ran 1 shell command and 2 sub-agents, and what those changed is not known here.");
+  });
+
   it("starts from an earlier turn's todo list only while it has work left in it", async () => {
     const list = (last: "completed" | "pending"): Todo[] => [
       { id: "1", text: "Earlier work", status: "completed" },
@@ -224,7 +321,7 @@ describe("ProgressReviewer", () => {
     const going = await track(make({ task: "carry on", todos: list("pending") }));
     going.step();
     await going.reviewer.atStepEnd();
-    expect(going.records[0].digest).toContain("its todo list, 1 of 2 done:");
+    expect(going.records[0].digest).toContain("a todo list left from an earlier message, which may have nothing to do with this task, 1 of 2 done:");
     __resetSchedulerForTest();
     // All of it done: it says nothing about what was asked since, and a real
     // reviewer shown it called runs finished that had just begun.
@@ -251,7 +348,7 @@ describe("ProgressReviewer", () => {
     expect(digest).not.toContain("- fs_edit");
     expect(digest).toContain("its todo list, 1 of 3 done:");
     expect(digest).toContain("files changed with its file tools, 1 (");
-    expect(digest).toContain("- src/schema.ts (2 times, steps 1 to 4)");
+    expect(digest).toContain("- «src/schema.ts» (2 times, steps 1 to 4)");
     expect(digest).toContain("16 steps done, about 16 tokens written");
   });
 

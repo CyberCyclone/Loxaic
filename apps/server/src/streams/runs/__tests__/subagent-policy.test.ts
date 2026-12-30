@@ -168,15 +168,15 @@ describe("a child's ending, as the parent's tool result", () => {
 describe("unfinishedReport", () => {
   it("hands on what work is left, in order, under what became of the run", () => {
     const text = unfinishedReport(["First.", "", "Then."]);
-    expect(text).toMatch(/Nothing in words\..*:\n\nFirst\.\n\nThen\.$/s);
+    expect(text).toMatch(/Nothing in words: .*never wrote one\..*:\n\nFirst\.\n\nThen\.$/s);
     const outcome = subagentOutcome({ description: "Audit", status: "error", text, error: "the connection dropped." });
     expect(outcome.ok).toBe(false);
-    expect(outcome.output).toContain("This sub-agent failed: the connection dropped. What it had written so far:\n\nNothing in words.");
+    expect(outcome.output).toContain("This sub-agent failed: the connection dropped. What it had written so far:\n\nNothing in words: it was told");
     expect(outcome.output).toContain("First.");
   });
-  it("says nothing when there is none", () => {
-    expect(unfinishedReport([])).toBe("");
-    expect(unfinishedReport(["", ""])).toBe("");
+  it("still says it never answered when no work is left", () => {
+    expect(unfinishedReport([])).toBe("Nothing in words: it was told to give its final answer and never wrote one.");
+    expect(unfinishedReport(["", ""])).toBe(unfinishedReport([]));
   });
 });
 

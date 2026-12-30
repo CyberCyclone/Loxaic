@@ -146,6 +146,8 @@ import {
   type DigestStep,
   type ReviewDecision,
   type ReviewPrefs,
+  type TypedMessage,
+  typedText,
 } from "./progress-review.ts";
 import { recordRunReview } from "./run-reviews.ts";
 import { streamForcingTool } from "./forced-tool.ts";
@@ -3586,9 +3588,10 @@ export async function loadHistory(conversationId: string): Promise<{
   /** The tool results among `messages` that carry a stale-todo reminder, by
    * the stored `todo_reminder`: a tool's own output can say anything. */
   reminded: ReadonlySet<ChatMessage>;
-  /** What the person typed in each user message that Loxaic put something
-   * ahead of (`noticesOf`), for whatever reads their words and not the prompt. */
-  typed: ReadonlyMap<ChatMessage, string>;
+  /** What the person sent in each user message that Loxaic put something ahead
+   * of (`noticesOf`) or that has attachments, for whatever reads their words
+   * and not the prompt. */
+  typed: ReadonlyMap<ChatMessage, TypedMessage>;
 }> {
   const { summaryRow, replayable } = await historyWindow(conversationId);
   const summaryText = summaryRow?.text ?? null;
@@ -3647,7 +3650,7 @@ export async function loadHistory(conversationId: string): Promise<{
 
   const out: ChatMessage[] = [];
   const reminded = new Set<ChatMessage>();
-  const typed = new Map<ChatMessage, string>();
+  const typed = new Map<ChatMessage, TypedMessage>();
   for (const row of complete) {
     const blocks = (row.content ?? []) as ContentBlock[];
 
@@ -3670,7 +3673,10 @@ export async function loadHistory(conversationId: string): Promise<{
         out.push({ role: "user", content: notice ? (text ? `${notice}\n\n${text}` : notice) : text });
       }
       const pushed = out.at(-1);
-      if (notice && pushed) typed.set(pushed, text);
+      if (pushed && (notice || atts.length > 0)) {
+        const skill = skillTextOf(blocks);
+        typed.set(pushed, { text: typedText(text, atts), ...(skill ? { skill } : {}) });
+      }
       continue;
     }
 
@@ -3722,10 +3728,16 @@ function noticesOf(blocks: ContentBlock[]): string {
   const notices = blocks
     .filter((b) => b.kind === "instructions_update" || b.kind === "skills_update")
     .map((b) => (b as { text: string }).text);
-  const invoked = blocks
+  const invoked = skillTextOf(blocks);
+  return [...sent, ...notices, ...(invoked ? [invoked] : [])].join("\n\n");
+}
+
+/** The instructions of the skill a message invoked, or "". */
+function skillTextOf(blocks: ContentBlock[]): string {
+  return blocks
     .filter((b): b is Extract<ContentBlock, { kind: "skill" }> => b.kind === "skill")
-    .map((b) => b.text);
-  return [...sent, ...notices, ...invoked].join("\n\n");
+    .map((b) => b.text)
+    .join("\n\n");
 }
 
 function textOf(blocks: ContentBlock[]): string {

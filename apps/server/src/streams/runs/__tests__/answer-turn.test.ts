@@ -46,8 +46,8 @@ const seam = vi.hoisted(() => ({
 }));
 /** What each answering request thinks before it ends without an answer, in
  * order, the tool call it spells out after that, if any, and whether the
- * backend then drops the connection. */
-const thoughts = vi.hoisted((): (string | { thinking: string; call: string; fails?: boolean })[] => []);
+ * backend then drops the connection, or calls a tool it was told not to. */
+const thoughts = vi.hoisted((): (string | { thinking: string; call: string; fails?: boolean; callsTool?: boolean })[] => []);
 
 vi.mock("../../../inference/provider.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../inference/provider.ts")>();
@@ -71,6 +71,12 @@ vi.mock("../../../inference/provider.ts", async (importOriginal) => {
           if (said.thinking) yield { type: "thinking" as const, content: said.thinking };
           if (said.call) yield { type: "delta" as const, content: said.call };
           if ("fails" in said && said.fails) throw new Error("the backend hung up");
+          if (typeof next === "object" && next.callsTool) {
+            for await (const event of actual.streamCompletion(model, msgs, options)) {
+              if (event.type === "done") yield { ...event, result: { ...event.result, toolCalls: [{ id: uuid(), type: "function" as const, function: { name: "bash", arguments: "{}" } }] } };
+            }
+            return;
+          }
           yield* actual.streamCompletion(model, msgs, options);
         })();
       }
@@ -548,9 +554,10 @@ describe("a run that only thinks", () => {
   it.each([
     ["the last request", [{ thinking: "The leak is in pool.ts.", call: "" }, { thinking: "Writing it now.", call: "", fails: true }], ["The leak is in pool.ts.", "Writing it now."]],
     ["the first request", [{ thinking: "The leak is in pool.ts.", call: "", fails: true }], ["The leak is in pool.ts."]],
+    ["a request answered with a tool call", [{ thinking: "The leak is in pool.ts.", call: "", callsTool: true }], ["The leak is in pool.ts."]],
     // Words it did write are its report, as for any run that fails.
     ["a request that had begun its answer", [{ thinking: "Weighing it.", call: "The fix is one line.", fails: true }], ["The fix is one line."]],
-  ])("hands a parent the work of a sub-agent told to answer when %s fails", async (_which, said, kept) => {
+  ])("hands a parent the work of a sub-agent told to answer when it gets no answer: %s", async (_which, said, kept) => {
     thoughts.push(...said);
     useScenarios([
       {
@@ -569,11 +576,12 @@ describe("a run that only thinks", () => {
       .filter((b): b is Extract<ContentBlock, { kind: "tool_result" }> => b.kind === "tool_result");
     expect(results).toHaveLength(1);
     expect(results[0].ok).toBe(false);
-    expect(results[0].output).toContain("This sub-agent failed");
+    const refused = said.some((s) => "callsTool" in s);
+    if (!refused) expect(results[0].output).toContain("This sub-agent failed");
     for (const work of kept) expect(results[0].output.split(work), work).toHaveLength(2);
     // The failed reply stays the newest thing in the child's thread.
     const [child] = await db.query.conversations.findMany({ where: eq(conversations.parentConversationId, convId) });
-    expect((await rowsOf(child.id)).at(-1)).toMatchObject({ authorType: "assistant", status: "error" });
+    if (!refused) expect((await rowsOf(child.id)).at(-1)).toMatchObject({ authorType: "assistant", status: "error" });
   });
 
   it("gives a parent a report from a sub-agent that never answers", async () => {
