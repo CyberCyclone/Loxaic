@@ -32,4 +32,4 @@ Never commit them — that directory is gitignored.
 ## What you need to do
 
 <!-- Actions only the repository owner can take, in order. If there are none, leave this line. -->
-Nothing. Merge when CI is green.
+Nothing. Merge when CI is green and the review of the latest commit is answered.
