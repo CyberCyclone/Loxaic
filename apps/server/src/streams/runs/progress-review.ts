@@ -47,6 +47,7 @@ import {
   type Todo,
 } from "@loxaic/types";
 import { randomUUID } from "node:crypto";
+import { jsonbSafe } from "./jsonb-safe.ts";
 import { PLAN_TOOL_NAME, SUBAGENT_TOOL_NAME } from "@loxaic/agent";
 import { MAX_THINKING_BUDGET_TOKENS, streamCompletion, textOfContent, type ChatMessage, type CompletionResult, type ThinkingBudget } from "../../inference/provider.ts";
 import { tryAcquireReviewLane, tryAcquireRunSlot } from "../../inference/scheduler.ts";
@@ -929,11 +930,13 @@ export function reviewDigest(input: {
   return out.join("\n");
 }
 
-/** The request a review sends: the instructions, then the fixed contract. */
+/** The request a review sends: the instructions, then the fixed contract. Made
+ * safe here because the digest is cut to size in many places, and a cut through
+ * an emoji leaves half of one, which a backend's JSON parser refuses. */
 export function reviewMessages(instructions: string, digest: string): ChatMessage[] {
   return [
     { role: "system", content: `${instructions.trim()}\n\n${REVIEW_OUTPUT_CONTRACT}` },
-    { role: "user", content: digest },
+    { role: "user", content: jsonbSafe(digest) },
   ];
 }
 
@@ -1234,9 +1237,14 @@ export const LEAD_IN_CHARS = 1_000;
  * answer whose last act is to tick off a todo list, and cutting that loses it.
  * A short call is over in moments, and the decision with it; only a long one is
  * worth cutting for.
+ *
+ * And a call is cut only by a check that saw it (`sawCall`). One on what the
+ * run did before can say "you only ever read", and land as the run writes the
+ * very file it was told to.
  */
-export function mayCut(reply: { text: string; calls?: readonly WritingCall[] }): boolean {
+export function mayCut(reply: { text: string; calls?: readonly WritingCall[] }, sawCall: boolean): boolean {
   if (answerStarted(reply)) return false;
+  if (reply.calls?.length && !sawCall) return false;
   return reply.text.trim() === "" || (reply.calls ?? []).reduce((sum, call) => sum + call.text.length, 0) >= LONG_CALL_CHARS;
 }
 
@@ -1252,7 +1260,7 @@ const REPLY_POLL_MS = 10_000;
  * for the ceiling's): `asked` is where the run stood when that was asked for. */
 interface Pending {
   decision: ReviewDecision;
-  review?: { past: PastReview; record: ReviewRecord; asked: Point };
+  review?: { past: PastReview; record: ReviewRecord; asked: Point; sawCallOf: Ask["sawCallOf"] };
 }
 
 /** How far a run had got: its steps, and the todo items it had finished. */
@@ -1265,6 +1273,9 @@ interface Point {
 interface Ask {
   messages: ChatMessage[];
   asked: Point;
+  /** The request whose tool call it shows, as `watchRequest` was given it; null
+   * for none. The reply being written when the verdict lands may be another. */
+  sawCallOf: (() => LiveRequest) | null;
 }
 
 /**
@@ -1484,6 +1495,14 @@ export class ProgressReviewer {
     this.opts.emit({ kind: "run.review.end", verdict, ...(reason ? { reason } : {}), action, review: reviewCard(this.opts.streamId, record) });
   }
 
+  /** Whether the waiting decision may end the reply being written, if one is. */
+  private mayCutNow(): boolean {
+    const { watched } = this;
+    // The ceiling ends whatever is being written.
+    if (watched === null || this.ready?.decision.forced) return true;
+    return mayCut(watched(), this.ready?.review?.sawCallOf === watched);
+  }
+
   /** Whether a decision reached beside the run is waiting to be acted on. */
   hasDecision(): boolean {
     return this.standing() !== null;
@@ -1562,7 +1581,9 @@ export class ProgressReviewer {
     return { step: this.stepsDone, done: this.work().finished };
   }
 
-  private askFor(live: LiveRequest | null): Ask {
+  private askFor(live: LiveRequest | null, request: (() => LiveRequest) | null = null): Ask {
+    // A decision still waiting has not been given: the run was told nothing.
+    const waiting = this.ready?.review?.past;
     const messages = reviewMessages(
       this.opts.prefs.instructions,
       reviewDigest({
@@ -1573,13 +1594,13 @@ export class ProgressReviewer {
         lastText: this.lastText,
         thinkingTail: this.thinkingTail,
         contextTokens: this.contextTokens,
-        earlier: this.earlier,
+        earlier: this.earlier.map((past) => (past === waiting ? { ...past, action: "none" as const } : past)),
         inFlight: live ? { text: live.text, thinking: live.thinking, ...(live.calls ? { calls: live.calls } : {}) } : null,
       }),
     );
     // Taken with the digest: finding a reviewer can take a moment, and what the
     // run does in it is in neither.
-    return { messages, asked: this.point() };
+    return { messages, asked: this.point(), sawCallOf: live?.calls?.length ? request : null };
   }
 
   /**
@@ -1622,8 +1643,7 @@ export class ProgressReviewer {
         // review ran is left to finish: the decision waits in `ready` for
         // the step's end, as one that lands between two requests does, and
         // goes with the run if the reply was its last.
-        const watched = this.watched?.();
-        if (this.hasDecision() && !(watched && !mayCut(watched))) this.interrupt?.();
+        if (this.hasDecision() && this.mayCutNow()) this.interrupt?.();
       })
       // `review` never throws by design; a fault there must still not
       // become an unhandled rejection, which would take the server down.
@@ -1748,8 +1768,14 @@ export class ProgressReviewer {
     if (answerStarted(now)) return;
     // Decided while the reply was a line of words, which it is not any more.
     if (this.hasDecision()) {
-      if (mayCut(now)) this.interrupt?.();
-      return;
+      if (this.mayCutNow()) {
+        this.interrupt?.();
+        return;
+      }
+      // One that saw this call waits for it. One that did not leaves the call
+      // unlooked at, however long it grows: it is due a check of its own, whose
+      // decision takes this one's place.
+      if (!now.calls?.length || this.ready?.review?.sawCallOf === live) return;
     }
     // Every call: the size of the one being written starts again with each.
     const written = now.thinking.length + (now.calls ?? []).reduce((sum, call) => sum + call.text.length, 0);
@@ -1761,7 +1787,7 @@ export class ProgressReviewer {
       this.retryAt = Date.now() + RECHECK_MS;
       return;
     }
-    const ask = this.askFor(now);
+    const ask = this.askFor(now, live);
     const { to, spare } = await this.reviewerFor(false);
     if (!spare) {
       this.retryAt = Date.now() + RECHECK_MS;
@@ -1775,7 +1801,7 @@ export class ProgressReviewer {
     this.startBeside(to, spare, ask, timeDue ? "time" : "in-reply", workedMs);
   }
 
-  private async review(to: ReviewModel, { messages, asked }: Ask, start: ReviewStart): Promise<Pending> {
+  private async review(to: ReviewModel, { messages, asked, sawCallOf }: Ask, start: ReviewStart): Promise<Pending> {
     const nothing: Pending = { decision: { verdict: null, reason: "", action: "none" } };
     const signal = AbortSignal.any([this.opts.runSignal, this.cancel.signal]);
     const { read, result } = await reviewRun({ userId: this.opts.userId, model: to.model, messages, thinking: to.thinking, capsThinking: to.capsThinking, signal });
@@ -1822,7 +1848,7 @@ export class ProgressReviewer {
       if (this.isDisposed()) return nothing;
     }
     this.emitEnd(record);
-    return { decision: { verdict, reason, action }, review: { past, record, asked } };
+    return { decision: { verdict, reason, action }, review: { past, record, asked, sawCallOf } };
   }
 
   private sitsOut(model: string): boolean {

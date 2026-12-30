@@ -113,12 +113,17 @@ describe("a reply writing a tool call", () => {
   });
   it("is cut after words of its own only for a call that is long, and without words for any", () => {
     const calls = (n: number) => [{ tool: "bash", text: "z".repeat(n - 100) }, { tool: "bash", text: "z".repeat(100) }];
-    expect(mayCut({ text: "", calls: [] })).toBe(true);
-    expect(mayCut({ text: " ", calls: [call] })).toBe(true);
-    expect(mayCut({ text: "All done." })).toBe(false);
-    expect(mayCut({ text: "All done.", calls: calls(LONG_CALL_CHARS - 1) })).toBe(false);
-    expect(mayCut({ text: "All done.", calls: calls(LONG_CALL_CHARS) })).toBe(true);
-    expect(mayCut({ text: "x".repeat(LEAD_IN_CHARS + 1), calls: calls(LONG_CALL_CHARS) })).toBe(false);
+    expect(mayCut({ text: "", calls: [] }, false)).toBe(true);
+    expect(mayCut({ text: " ", calls: [call] }, true)).toBe(true);
+    expect(mayCut({ text: "All done." }, true)).toBe(false);
+    expect(mayCut({ text: "All done.", calls: calls(LONG_CALL_CHARS - 1) }, true)).toBe(false);
+    expect(mayCut({ text: "All done.", calls: calls(LONG_CALL_CHARS) }, true)).toBe(true);
+    expect(mayCut({ text: "x".repeat(LEAD_IN_CHARS + 1), calls: calls(LONG_CALL_CHARS) }, true)).toBe(false);
+  });
+  it("is never cut while it writes a call the check did not see", () => {
+    const long = { tool: "fs_write", text: "z".repeat(1_000_000) };
+    expect(mayCut({ text: "", calls: [long] }, false)).toBe(false);
+    expect(mayCut({ text: "Let me write it.", calls: [long] }, false)).toBe(false);
   });
   it("names every call that never ran, not only the one it was cut in", () => {
     const bash = { tool: "bash", text: '{"comm' };
@@ -859,6 +864,27 @@ describe("reviewMessages", () => {
       content: `Only say stuck if it repeats a call three times.\n\n${REVIEW_OUTPUT_CONTRACT}`,
     });
     expect(user).toEqual({ role: "user", content: "digest" });
+  });
+  it("sends no half of an emoji, wherever the digest was cut", () => {
+    // Every excerpt is cut at a character count, so of two alignments one is
+    // through the middle of a pair.
+    for (const pad of ["", "x"]) {
+      const emoji = pad + "😀".repeat(20_000);
+      const digest = reviewDigest({
+        task: emoji,
+        subagent: false,
+        steps: [step(1, { calls: [{ tool: "bash", args: emoji, result: emoji, ok: true }] })],
+        work: { step: 1, tokens: 1, todos: null, finished: 0, files: new Map(), shell: [], subagents: [] },
+        lastText: emoji,
+        thinkingTail: "",
+        contextTokens: null,
+        earlier: [],
+        inFlight: { text: "", thinking: emoji, calls: [{ tool: "fs_write", text: emoji }] },
+      });
+      const sent = JSON.stringify(reviewMessages("Judge it.", digest));
+      expect(sent).toContain("😀");
+      expect(sent).not.toMatch(/\\ud[89a-f][0-9a-f]{2}/i);
+    }
   });
 });
 

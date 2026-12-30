@@ -6,7 +6,6 @@ import { __resetSchedulerForTest, resetSlotProbe, schedulerState, tryAcquireRevi
 import { reportBackendSlots } from "../../../inference/__tests__/fake-backend-slots.ts";
 import {
   DEFAULT_REVIEW_PROMPT,
-  LONG_CALL_CHARS,
   PAUSED_STEP_REVIEW_MAX_CONTEXT,
   ProgressReviewer,
   REPLY_REVIEW_CHARS,
@@ -563,28 +562,51 @@ describe("ProgressReviewer", () => {
     stop();
   });
 
-  it("acts on a waiting decision once a line of words turns out to lead into a call", async () => {
-    const { reviewer, events, step } = await track(make({ slots: 2 }));
+  it("does not throw away a call on the word of a check that never saw it, and checks the call itself", async () => {
+    const { reviewer, events, records, step } = await track(make({ slots: 2 }));
     const interrupt = vi.fn();
     reviewer.interrupt = interrupt;
-    const reply = { text: "Let me look.", calls: [] as { tool: string; text: string }[] };
+    const reply = { text: "Let me write it.", calls: [] as { tool: string; text: string }[] };
     const stop = reviewer.watchRequest(() => ({ ...reply, thinking: "", startedAt: Date.now() }));
+    // On what the run did before this reply: nothing in it of the file.
     step();
     await reviewer.atStepEnd();
-    await waitFor("the decision", () => ended(events).length === 1);
-    // Words so far: they may be the answer, and are left to it.
-    await new Promise((r) => setTimeout(r, 300));
+    await waitFor("the first decision", () => ended(events).length === 1);
+    expect(reviewer.hasDecision()).toBe(true);
+    reply.calls = [{ tool: "fs_write", text: "z".repeat(REPLY_REVIEW_CHARS - 1) }];
+    await new Promise((r) => setTimeout(r, 400));
     expect(interrupt).not.toHaveBeenCalled();
-    // Nor for a call that is over in a moment: it may be the answer's last act.
-    reply.calls = [{ tool: "todo_write", text: "{" }];
-    await new Promise((r) => setTimeout(r, 300));
-    expect(interrupt).not.toHaveBeenCalled();
-    reply.calls = [{ tool: "bash", text: "z".repeat(LONG_CALL_CHARS) }];
+    expect(records).toHaveLength(1);
+
+    // As long as any reply may grow unlooked at: a check of its own, which is
+    // not told that the run heard the first.
+    reply.calls = [{ tool: "fs_write", text: "z".repeat(REPLY_REVIEW_CHARS) }];
     await waitFor("the reply to be cut", () => interrupt.mock.calls.length > 0);
     stop();
-    // And no second check began on a digest that says it was told.
-    expect(events.filter((e) => e.kind === "run.review.start")).toHaveLength(1);
+    const second = records.find((r) => r.trigger === "in-reply");
+    expect(second?.digest).toContain("### The call it is writing: fs_write");
+    expect(second?.digest).toContain("- after step 1: stuck — ");
+    expect(second?.digest).not.toContain("redirected");
+    // The first was never given, and says so; the second is what the run hears.
+    await waitFor("the first to be withdrawn", () => records.some((r) => r.id === records[0].id && r.action === "none"));
     expect(reviewer.takeReady()).toMatchObject({ action: "steer" });
+  });
+
+  it("does not take one reply's call for another's", async () => {
+    // Two seconds to decide ("review-brief"): the reply it looked at is over.
+    const { reviewer, records, events } = await track(make({ slots: 2, everySteps: 500, task: "review-stuck review-brief: go round" }));
+    const interrupt = vi.fn();
+    reviewer.interrupt = interrupt;
+    const writing = (chars: number) => () => ({ text: "", thinking: "", calls: [{ tool: "fs_write", text: "z".repeat(chars) }], startedAt: Date.now() });
+    const first = reviewer.watchRequest(writing(REPLY_REVIEW_CHARS));
+    await waitFor("the look", () => events.length === 1);
+    first();
+    const second = reviewer.watchRequest(writing(5_000));
+    await waitFor("the decision", () => records.length === 1);
+    await new Promise((r) => setTimeout(r, 300));
+    second();
+    expect(interrupt).not.toHaveBeenCalled();
+    expect(reviewer.hasDecision()).toBe(true);
   });
 
   it("does not cut a reply that began its answer while the review of its thinking ran", async () => {
