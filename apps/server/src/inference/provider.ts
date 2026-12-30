@@ -528,10 +528,12 @@ const MOCK_SPELLED_CALL_MATCH = /\bwrite the call out as text\b/i;
 const MOCK_SPELLED_CALL_ONCE_MATCH = /\bwrite the call out as text once\b/i;
 const MOCK_SPELLED_CALL = "<tool_call>\n<function=bash>\n<parameter=command>\npython3 /tmp/solve.py\n</parameter>\n</function>\n</tool_call>";
 
-/** A prompt whose tool call the mock takes eight seconds to write, 20,000
- * characters of it, as a slow model writes a long file. */
+/** A prompt whose tool call the mock takes twenty seconds to write, 20,000
+ * characters of it, as a slow model writes a long file. So long because a slow
+ * Android emulator took eight to look the first time, and has to look twice. */
 const MOCK_LONG_CALL_MATCH = /\bwrite the long call out slowly\b/i;
 const MOCK_LONG_CALL_CHUNKS = 80;
+const MOCK_LONG_CALL_TICK_MS = 250;
 
 /** A prompt the mock starts to answer, once its tools are switched off, and
  * then fails: a backend that goes away while a run told to stop is thinking
@@ -1042,7 +1044,7 @@ async function* mockStream(
     ttftMs ??= Date.now() - startTime;
     if (options.reportToolArgs && MOCK_LONG_CALL_MATCH.test(prompt)) {
       for (let i = 0; i < MOCK_LONG_CALL_CHUNKS; i++) {
-        await sleepUnlessAborted(100, options.signal);
+        await sleepUnlessAborted(MOCK_LONG_CALL_TICK_MS, options.signal);
         throwIfAborted(options.signal);
         yield { type: "tool_args", index: 0, tool: triggered[0].name, content: `line ${String(i)} `.padEnd(250, ".") };
       }

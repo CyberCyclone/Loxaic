@@ -43,6 +43,7 @@ import {
   patchPrefs,
   relaunchApp,
   runRoutine,
+  scrollThreadBackTo,
   selectThread,
   sendInNewRun,
   signUp,
@@ -179,10 +180,7 @@ describe('sub-agents', () => {
     await tap(`${card}.chevron`);
     await waitForVisible('subagent.panel');
     await waitForFreshText('subagent.panel.status', 'Running');
-    // The task it was handed, and the tool call it has made since.
-    await waitForTextIn('subagent.panel.messageList', 'take your time and survey in passes');
-    // Marked as the agent's: nobody typed a sub-agent's task.
-    await waitForVisible('chat.message.fromAgent');
+    // A tool call it has made, at the end the list opens on.
     await waitForTextIn('subagent.panel.messageList', 'todo_write', 20_000);
     await waitForFreshText('subagent.panel.context', '% context');
     await shot('subagent-panel-running');
@@ -191,6 +189,11 @@ describe('sub-agents', () => {
     await tap('subagent.panel.stop');
     await waitForFreshText('subagent.panel.status', 'Stopped', 30_000);
     await shot('subagent-panel-stopped');
+    // The task it was handed, marked as the agent's: nobody typed it. Looked for
+    // last, and scrolled back to: a slow phone opens the panel after enough
+    // steps to have pushed it off the screen.
+    await scrollThreadBackTo('chat.message.fromAgent');
+    await waitForTextIn('subagent.panel.messageList', 'take your time and survey in passes');
     await waitForStatus(creds, convId, child, 'cancelled');
     await tap('subagent.close');
     await waitForAbsent('subagent.panel.stop');
