@@ -4,7 +4,7 @@
 /* ─── UniWind theme variants ─────────────────────────────────────
    Loxaic design tokens, from the Loxaic design system (tokens.json):
    neutrals, one leaf-green signal (primary), amber for "a person is needed",
-   Instrument Sans + JetBrains Mono; dark is the default.
+   Instrument Sans + JetBrains Mono; the default follows the system.
    Switched at runtime via Uniwind.setTheme('light' | 'dark' | 'system')
    through GluestackUIProvider. Values are RGB triples so alpha
    utilities work (bg-primary/15 etc). SVG hex lives in lib/designTokens.ts. */

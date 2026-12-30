@@ -1,25 +1,33 @@
 import { describe, it, expect } from "vitest";
-import { launchSplashPageUrl, SPLASH_BACKGROUND } from "../launch-splash.js";
+import { launchSplashPageUrl, splashBackground, windowBackground } from "../launch-splash.js";
 
-const page = () => decodeURIComponent(launchSplashPageUrl().replace(/^data:text\/html;charset=utf-8,/, ""));
+const page = (dark) => decodeURIComponent(launchSplashPageUrl(dark).replace(/^data:text\/html;charset=utf-8,/, ""));
 
 describe("launchSplashPageUrl", () => {
   it("is a self-contained data: URL", () => {
-    expect(launchSplashPageUrl()).toMatch(/^data:text\/html;charset=utf-8,/);
+    expect(launchSplashPageUrl(false)).toMatch(/^data:text\/html;charset=utf-8,/);
   });
 
-  it("draws the mark on the design system's dark background", () => {
-    expect(SPLASH_BACKGROUND).toBe("#13161a");
-    expect(page()).toContain(`background:${SPLASH_BACKGROUND}`);
-    expect(page()).toMatch(/<svg viewBox="0 0 64 64"[^>]*><path fill="#a3e635" d="M36 59 /);
+  it.each([
+    ["light", false, "#ffffff", "#47740e"],
+    ["dark", true, "#13161a", "#a3e635"],
+  ])("draws the mark in the design system's colours in %s", (_theme, dark, background, mark) => {
+    expect(splashBackground(dark)).toBe(background);
+    expect(page(dark)).toContain(`background:${background}`);
+    expect(page(dark)).toMatch(new RegExp(`<svg viewBox="0 0 64 64"[^>]*><path fill="${mark}" d="M36 59 `));
+  });
+
+  it("gives the app's own window the page's background in the same theme", () => {
+    expect(windowBackground(false)).toBe("#f9fafc");
+    expect(windowBackground(true)).toBe("#13161a");
   });
 
   it("loads nothing from anywhere (no script, no remote resource)", () => {
-    expect(page()).toContain("default-src 'none'");
-    expect(page()).not.toMatch(/<script|src=|href=/i);
+    expect(page(true)).toContain("default-src 'none'");
+    expect(page(true)).not.toMatch(/<script|src=|href=/i);
   });
 
   it("says what is happening", () => {
-    expect(page()).toContain("Starting Loxaic…");
+    expect(page(false)).toContain("Starting Loxaic…");
   });
 });
