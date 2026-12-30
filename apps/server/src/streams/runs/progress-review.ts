@@ -217,6 +217,20 @@ export function carriedReply(reply: { text: string; thinking: string }): string 
 }
 
 /**
+ * Whether an answering reply that came to nothing got at least as far as the
+ * `best` one before it, for the note that closes the run. Its thinking says
+ * how far: any text it has is a tool call spelled out (`answerWritten`), and a
+ * long script nobody ran must not stand in for what the other reply found. The
+ * text counts only when neither thought at all.
+ */
+export function gotAsFar(reply: { text: string; thinking: string }, best: { text: string; thinking: string }): boolean {
+  const thought = reply.thinking.trim().length;
+  const bestThought = best.thinking.trim().length;
+  if (thought || bestThought) return thought >= bestThought;
+  return reply.text.trim().length >= best.text.trim().length;
+}
+
+/**
  * How much a run told to answer may think before it has written a word: the
  * operator's `ANSWER_THINKING_CHARS`, else `REPLY_REVIEW_CHARS`, the size at
  * which any other reply is looked at. Nothing reviews the answering request
@@ -359,6 +373,8 @@ const CALL_HEAD = /\s*(?:[\w.-]+\s*(?=\[|\{))?(?:\[CALL_ID\]\s*[\w.-]*\s*|\[ARGS
 function jsonEnd(text: string, start: number): number {
   let depth = 0;
   let quoted = false;
+  // The last character outside a string that is not blank, closing quotes too.
+  let last = "";
   let afterBlank = -1;
   let limit = text.length;
   for (let i = start; i < limit; i++) {
@@ -368,7 +384,7 @@ function jsonEnd(text: string, start: number): number {
       let blank = false;
       for (; next < text.length && /\s/.test(text[next]); next++) if (text[next] === "\n") blank = true;
       if (next === text.length) break;
-      if (!quoted && !continuesJson(text, next)) return afterBlank < 0 ? next : afterBlank;
+      if (!quoted && !continuesJson(text, next, last)) return afterBlank < 0 ? next : afterBlank;
       if (blank && afterBlank < 0) {
         afterBlank = next;
         // Past here a new call ends this one, so no text is read twice.
@@ -376,24 +392,65 @@ function jsonEnd(text: string, start: number): number {
         if (mark >= 0) limit = mark;
       }
       i = next - 1;
-    } else if (quoted) {
+      continue;
+    }
+    if (quoted) {
       if (c === "\\") i++;
       else if (c === '"') quoted = false;
-    } else if (c === '"') quoted = true;
+      continue;
+    }
+    if (c.trim() !== "") last = c;
+    if (c === '"') quoted = true;
     else if (c === "{" || c === "[") depth++;
     else if ((c === "}" || c === "]") && --depth === 0) return i + 1;
   }
   return afterBlank < 0 ? text.length : afterBlank;
 }
 
-/** Whether a line that opens at `at` can carry on a JSON value: with a string,
- * a bracket or a separator, or a number or literal with nothing but JSON after
- * it. "42 files" and "- 42" cannot, nor can another call. */
-function continuesJson(text: string, at: number): boolean {
+/**
+ * Whether a line that opens at `at` can carry on a JSON value whose last
+ * character before it was `last`.
+ *
+ * An answer can open like JSON: a link, a quotation, a footnote, a bare
+ * number. So this looks one token further, and at what came before: after a
+ * finished value only a separator or a closing bracket belongs. Two things a
+ * model leaves the comma out before are let through there, a key and an
+ * object, so an answer that is itself JSON is still taken for more of the call.
+ */
+function continuesJson(text: string, at: number, last: string): boolean {
   if (text.startsWith(CALL_MARK, at)) return false;
-  JSON_SCALAR.lastIndex = at;
-  return '"{}[],:'.includes(text[at]) || JSON_SCALAR.test(text);
+  const finished = !"{[,:".includes(last);
+  const followedBy = (what: RegExp, from: number): boolean => {
+    what.lastIndex = from;
+    return what.test(text);
+  };
+  switch (text[at]) {
+    case "}":
+    case "]":
+      return true;
+    case ",":
+    case ":":
+      return followedBy(JSON_NEXT, at + 1);
+    case "[":
+      return !finished && followedBy(JSON_NEXT, at + 1);
+    case "{":
+      return followedBy(JSON_KEY, at + 1);
+    case '"': {
+      let end = at + 1;
+      while (end < text.length && text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+      // Never closed: cut short.
+      if (end >= text.length) return true;
+      return followedBy(finished ? AFTER_KEY : AFTER_STRING, end + 1);
+    }
+    default:
+      return !finished && followedBy(JSON_SCALAR, at);
+  }
 }
+// Each allows for the text having been cut there.
+const JSON_NEXT = /\s*(?:["{}[\]]|-?\d|(?:true|false|null)\b|$)/y;
+const JSON_KEY = /\s*(?:["}]|$)/y;
+const AFTER_KEY = /\s*[:}\]]/y;
+const AFTER_STRING = /\s*(?:[,:}\]]|$)/y;
 const JSON_SCALAR = /(?:-?\d[\d.eE+-]*|true|false|null)(?=\s*(?:[,}\]]|$))/y;
 
 /** Whether an answering reply wrote an answer: words, and not only a tool

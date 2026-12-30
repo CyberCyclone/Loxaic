@@ -44,8 +44,9 @@ const seam = vi.hoisted(() => ({
   loadsLate: false,
   flaky: false,
 }));
-/** What each answering request thinks before it ends without a word, in order. */
-const thoughts = vi.hoisted((): string[] => []);
+/** What each answering request thinks before it ends without an answer, in
+ * order, and the tool call it spells out after that, if any. */
+const thoughts = vi.hoisted((): (string | { thinking: string; call: string })[] => []);
 
 vi.mock("../../../inference/provider.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../inference/provider.ts")>();
@@ -63,9 +64,11 @@ vi.mock("../../../inference/provider.ts", async (importOriginal) => {
       } else reviewBudgets.push(options.thinkingBudget?.tokens);
       if (seam.ignoresBudget) options = { ...options, thinkingBudget: undefined };
       if (thoughts.length > 0 && options.toolChoice === "none") {
-        const thought = thoughts.shift() ?? "";
+        const next = thoughts.shift() ?? "";
+        const said = typeof next === "string" ? { thinking: next, call: "" } : next;
         return (async function* () {
-          if (thought) yield { type: "thinking" as const, content: thought };
+          if (said.thinking) yield { type: "thinking" as const, content: said.thinking };
+          if (said.call) yield { type: "delta" as const, content: said.call };
           yield* actual.streamCompletion(model, msgs, options);
         })();
       }
@@ -493,6 +496,11 @@ describe("a run that only thinks", () => {
     ["the first, when the last left a few lines", [`Read all nine files. ${"Weighed them. ".repeat(60)}The leak is in pool.ts.`, "Writing it now."], "The leak is in pool.ts."],
     ["the last, when it got further", ["Starting.", "The leak is in pool.ts, and the fix is one line."], "the fix is one line"],
     ["the last, when the first left nothing", ["", "The leak is in pool.ts."], "The leak is in pool.ts."],
+    [
+      "the last, when the first only spelled out a longer script",
+      [{ thinking: "Starting.", call: `[TOOL_CALLS]bash[ARGS]{"command": "${"echo step; ".repeat(700)}"}` }, "Read the pool. The leak is in pool.ts."],
+      "The leak is in pool.ts.",
+    ],
   ])("closes with the work of the reply that got further: %s", async (_which, said, kept) => {
     thoughts.push(...said);
     useScenarios([{ match: "review-stuck", steps: steps(12), finalText: "[Mock] never reached.\n" }]);

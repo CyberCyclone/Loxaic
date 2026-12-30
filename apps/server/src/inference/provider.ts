@@ -307,6 +307,9 @@ export async function* streamCompletion(
   // The built-in backend is the router, which knows a model by its router name
   // rather than its id (see routerModelName). An added provider gets the id it
   // listed, untouched.
+  // `options.thinkingBudget` goes to it as it is, and replaces the server's
+  // own `--reasoning-budget` for that request: nothing reports that flag, so
+  // there is nothing to hold it to (docs/RUNTIME.md).
   if (!provider.isDefault) {
     yield* liveStream(provider, upstreamModel, messages, options);
     return;

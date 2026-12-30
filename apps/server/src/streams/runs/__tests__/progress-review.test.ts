@@ -28,6 +28,7 @@ import {
   answerThinkingChars,
   answerWritten,
   carriedReply,
+  gotAsFar,
   clampProgressCheckMs,
   clampProgressCheckSteps,
   clip,
@@ -140,8 +141,13 @@ describe("a tool call written out as text", () => {
       // With brackets of its own, which are not the call's.
       '[TOOL_CALLS]bash[ARGS]{"command": "ls"\n\nClose the block with }',
       '[TOOL_CALLS]bash[ARGS]{"command": "ls\n\nClose the block with }',
-      // Written like JSON, which only the blank line before it tells apart.
-      '[TOOL_CALLS]bash[ARGS]{"command": "ls"\n\n"42" is the answer.',
+      // Opening the way JSON can: a link, a quotation, a footnote, a bare
+      // number, a shortcode, a template's braces.
+      ...["[Report](x) is here: 42", '"42" is it', '"42", says the log.', '"42"', "[1] says 42.", "42", ":tada: 42", "{x} is 42."].flatMap((a) =>
+        ["\n", "\n\n"].map((gap) => `[TOOL_CALLS]bash[ARGS]{"command": "ls"${gap}${a}`),
+      ),
+      // The same where the call stopped at a comma, with a value still to come.
+      ...["[Report](x) is here: 42", '"42" is it', "{x} is 42."].map((a) => `[TOOL_CALLS]bash[ARGS]{"command": "ls",\n${a}`),
     ]) expect(onlyToolCallMarkup(reply), reply).toBe(false);
     // Cut short with nothing after it, however it was laid out.
     for (const reply of [
@@ -151,6 +157,12 @@ describe("a tool call written out as text", () => {
       '[TOOL_CALLS]bash[ARGS]{"command": "ls\n\n[TOOL_CALLS]bash[ARGS]{"command": "pwd"}',
       // Closed after all: blank lines between its values, or a script pasted in.
       '[TOOL_CALLS]bash[ARGS]{\n\n  "timeout":\n\n  42\n}',
+      // Laid out one token to a line, and with its commas left out.
+      '[TOOL_CALLS]\n[\n{\n"name"\n:\n"bash"\n,\n"arguments"\n:\n{\n"list"\n:\n[\n1\n,\n"a\\"b"\n,\nnull\n]\n}\n}\n]',
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls"\n"background": true}',
+      '[TOOL_CALLS][{"name": "ls"}\n{"name": "pwd"}]',
+      // Cut just after a line's first token.
+      ...['"backgr', ",", ',\n"background"', ',\n"list": [', ',\n"list":\n[', ',\n"list":\n{'].map((a) => `[TOOL_CALLS]bash[ARGS]{"command": "ls"\n${a}`),
       '[TOOL_CALLS]bash[ARGS]{"command": "cat <<EOF\nimport os\n\nprint(1)\nEOF"}',
     ]) expect(onlyToolCallMarkup(reply), reply).toBe(true);
   });
@@ -162,6 +174,10 @@ describe("a tool call written out as text", () => {
       ["unclosed strings", `${call}\n\n`.repeat(12_000)],
       // A blank line in a string that does close, in a call that does not.
       ["unclosed calls on one line", '[TOOL_CALLS]{"ls\n\nx" '.repeat(12_000)],
+      ["lines of strings", `${call}",${'\n"a" '.repeat(100_000)}`],
+      ["lines of open strings", `${call}",${'\n"a'.repeat(100_000)}`],
+      ["lines of open brackets", `${call}",${"\n[".repeat(100_000)}`],
+      ["strings that end in blanks", `${call}",\n"a"${" ".repeat(400_000)}x`],
       ["unclosed blocks", "<tool_call>".repeat(60_000)],
       ["unclosed functions", "<function=a>".repeat(60_000)],
     ] as const) {
@@ -185,6 +201,22 @@ describe("a tool call written out as text", () => {
     expect(answerWritten(REAL)).toBe(false);
     expect(answerWritten("")).toBe(false);
     expect(answerWritten("\n ")).toBe(false);
+  });
+});
+
+describe("gotAsFar", () => {
+  it("goes by the thinking, whatever tool call was spelled out beside it", () => {
+    const script = { thinking: "Starting.", text: `[TOOL_CALLS]bash[ARGS]{"command": "${"x".repeat(8_000)}"}` };
+    const finding = { thinking: "Read the pool. The leak is in pool.ts.", text: "" };
+    expect(gotAsFar(finding, script)).toBe(true);
+    expect(gotAsFar(script, finding)).toBe(false);
+    // Even against a reply of nothing but a call.
+    expect(gotAsFar({ thinking: "", text: script.text }, { thinking: "Hm.", text: "" })).toBe(false);
+  });
+  it("goes by the text when neither thought, and prefers the later of two alike", () => {
+    expect(gotAsFar({ thinking: "", text: "longer" }, { thinking: " \n", text: "short" })).toBe(true);
+    expect(gotAsFar({ thinking: "", text: "" }, { thinking: "", text: "short" })).toBe(false);
+    expect(gotAsFar({ thinking: "two", text: "" }, { thinking: "one", text: "longer" })).toBe(true);
   });
 });
 
