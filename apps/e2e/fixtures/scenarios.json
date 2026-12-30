@@ -1569,6 +1569,132 @@
     "finalText": "[Mock] The stuck drill ran out of steps.\n"
   },
   {
+    "match": "review-wanders: work through the review drill",
+    "steps": [
+      {
+        "tool": "todo_write",
+        "args": {
+          "todos": [
+            {
+              "id": "1",
+              "text": "Wandering step 1",
+              "status": "in_progress"
+            }
+          ]
+        }
+      },
+      {
+        "tool": "todo_write",
+        "args": {
+          "todos": [
+            {
+              "id": "1",
+              "text": "Wandering step 2",
+              "status": "in_progress"
+            }
+          ]
+        }
+      },
+      {
+        "tool": "todo_write",
+        "args": {
+          "todos": [
+            {
+              "id": "1",
+              "text": "Wandering step 3",
+              "status": "in_progress"
+            }
+          ]
+        }
+      },
+      {
+        "tool": "todo_write",
+        "args": {
+          "todos": [
+            {
+              "id": "1",
+              "text": "Wandering step 4",
+              "status": "in_progress"
+            }
+          ]
+        }
+      },
+      {
+        "tool": "todo_write",
+        "args": {
+          "todos": [
+            {
+              "id": "1",
+              "text": "Wandering step 5",
+              "status": "in_progress"
+            }
+          ]
+        }
+      },
+      {
+        "tool": "todo_write",
+        "args": {
+          "todos": [
+            {
+              "id": "1",
+              "text": "Wandering step 6",
+              "status": "in_progress"
+            }
+          ]
+        }
+      },
+      {
+        "tool": "todo_write",
+        "args": {
+          "todos": [
+            {
+              "id": "1",
+              "text": "Wandering step 7",
+              "status": "in_progress"
+            }
+          ]
+        }
+      },
+      {
+        "tool": "todo_write",
+        "args": {
+          "todos": [
+            {
+              "id": "1",
+              "text": "Wandering step 8",
+              "status": "in_progress"
+            }
+          ]
+        }
+      },
+      {
+        "tool": "todo_write",
+        "args": {
+          "todos": [
+            {
+              "id": "1",
+              "text": "Wandering step 9",
+              "status": "in_progress"
+            }
+          ]
+        }
+      },
+      {
+        "tool": "todo_write",
+        "args": {
+          "todos": [
+            {
+              "id": "1",
+              "text": "Wandering step 10",
+              "status": "in_progress"
+            }
+          ]
+        }
+      }
+    ],
+    "finalText": "[Mock] It got there in the end.\n"
+  },
+  {
     "match": "review-finished: recheck the review drill",
     "steps": [
       {
@@ -1819,6 +1945,19 @@
       }
     ],
     "finalText": "[Mock] The slow review drill finished.\n"
+  },
+  {
+    "match": "delegate an investigation that drops out",
+    "steps": [
+      {
+        "tool": "subagent",
+        "args": {
+          "description": "Dropped digger",
+          "prompt": "review-stuck: circle the review drill until told otherwise, and lose the connection when told to answer."
+        }
+      }
+    ],
+    "finalText": "[Mock] Parent carried on without it.\n"
   },
   {
     "match": "delegate a stuck investigation",

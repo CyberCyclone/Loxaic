@@ -167,6 +167,17 @@ describe("GET /v1/conversations/:id/reviews", () => {
   const listed = async (convId: string) => (await list(convId)).json<{ reviews: RunReview[] }>().reviews;
   const one = async (convId: string, id: string) => app.inject({ method: "GET", url: `/v1/conversations/${convId}/reviews/${id}` });
 
+  it("keeps one row for a review whose run was told something other than was decided", async () => {
+    as(owner);
+    const { convId, runId, reviewIds } = await thread();
+    const r = record({ lamport: clock + 10, verdict: "stuck", action: "answer" });
+    await recordRunReview({ conversationId: convId, runId, record: r });
+    await recordRunReview({ conversationId: convId, runId, record: { ...r, action: "steer" } });
+    const reviews = await listed(convId);
+    expect(reviews.map((x) => x.id)).toEqual([...reviewIds, r.id]);
+    expect(reviews.at(-1)).toMatchObject({ verdict: "stuck", action: "steer" });
+  });
+
   it("lists a thread's reviews in thread order, without their digests", async () => {
     as(owner);
     const { convId, runId, ids, reviewIds } = await thread();

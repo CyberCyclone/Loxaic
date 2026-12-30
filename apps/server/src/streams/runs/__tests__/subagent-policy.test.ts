@@ -15,6 +15,7 @@ import {
   offersModelChoice,
   subagentOutcome,
   unansweredReport,
+  unfinishedReport,
   subagentModelFor,
   subagentResultText,
   type SubagentModelPolicy,
@@ -161,6 +162,21 @@ describe("a child's ending, as the parent's tool result", () => {
     expect(outcome.output).toContain("never wrote one");
     expect(outcome.output).toContain("The cap is 80%.");
     expect(subagentOutcome({ description: "Audit", status: "complete", text: "found it", unanswered: false }).ok).toBe(true);
+  });
+});
+
+describe("unfinishedReport", () => {
+  it("hands on what work is left, in order, under what became of the run", () => {
+    const text = unfinishedReport(["First.", "", "Then."]);
+    expect(text).toMatch(/Nothing in words: .*never wrote one\..*:\n\nFirst\.\n\nThen\.$/s);
+    const outcome = subagentOutcome({ description: "Audit", status: "error", text, error: "the connection dropped." });
+    expect(outcome.ok).toBe(false);
+    expect(outcome.output).toContain("This sub-agent failed: the connection dropped. What it had written so far:\n\nNothing in words: it was told");
+    expect(outcome.output).toContain("First.");
+  });
+  it("still says it never answered when no work is left", () => {
+    expect(unfinishedReport([])).toBe("Nothing in words: it was told to give its final answer and never wrote one.");
+    expect(unfinishedReport(["", ""])).toBe(unfinishedReport([]));
   });
 });
 

@@ -45,8 +45,9 @@ const seam = vi.hoisted(() => ({
   flaky: false,
 }));
 /** What each answering request thinks before it ends without an answer, in
- * order, and the tool call it spells out after that, if any. */
-const thoughts = vi.hoisted((): (string | { thinking: string; call: string })[] => []);
+ * order, the tool call it spells out after that, if any, and whether the
+ * backend then drops the connection, or calls a tool it was told not to. */
+const thoughts = vi.hoisted((): (string | { thinking: string; call: string; fails?: boolean; callsTool?: boolean })[] => []);
 
 vi.mock("../../../inference/provider.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../inference/provider.ts")>();
@@ -69,6 +70,13 @@ vi.mock("../../../inference/provider.ts", async (importOriginal) => {
         return (async function* () {
           if (said.thinking) yield { type: "thinking" as const, content: said.thinking };
           if (said.call) yield { type: "delta" as const, content: said.call };
+          if ("fails" in said && said.fails) throw new Error("the backend hung up");
+          if (typeof next === "object" && next.callsTool) {
+            for await (const event of actual.streamCompletion(model, msgs, options)) {
+              if (event.type === "done") yield { ...event, result: { ...event.result, toolCalls: [{ id: uuid(), type: "function" as const, function: { name: "bash", arguments: "{}" } }] } };
+            }
+            return;
+          }
           yield* actual.streamCompletion(model, msgs, options);
         })();
       }
@@ -543,6 +551,39 @@ describe("a run that only thinks", () => {
     expect(textOf((await rowsOf(convId)).at(-1)?.content)).toContain("Answering now without tools");
   });
 
+  it.each([
+    ["the last request", [{ thinking: "The leak is in pool.ts.", call: "" }, { thinking: "Writing it now.", call: "", fails: true }], ["The leak is in pool.ts.", "Writing it now."]],
+    ["the first request", [{ thinking: "The leak is in pool.ts.", call: "", fails: true }], ["The leak is in pool.ts."]],
+    ["a request answered with a tool call", [{ thinking: "The leak is in pool.ts.", call: "", callsTool: true }], ["The leak is in pool.ts."]],
+    // Words it did write are its report, as for any run that fails.
+    ["a request that had begun its answer", [{ thinking: "Weighing it.", call: "The fix is one line.", fails: true }], ["The fix is one line."]],
+  ])("hands a parent the work of a sub-agent told to answer when it gets no answer: %s", async (_which, said, kept) => {
+    thoughts.push(...said);
+    useScenarios([
+      {
+        match: "parent hands off",
+        steps: [{ tool: SUBAGENT_TOOL_NAME, args: { description: "Dig", prompt: "child review-stuck: say nothing" } }],
+        finalText: "[Mock] parent finished.\n",
+      },
+      { match: "child review-stuck", steps: steps(9), finalText: "[Mock] child never reached this.\n" },
+    ]);
+    const convId = await newConversation();
+    const streamId = await run("parent hands off", convId);
+
+    expect(await statusOf(streamId)).toBe("complete");
+    const results = (await rowsOf(convId))
+      .flatMap((r) => r.content as ContentBlock[])
+      .filter((b): b is Extract<ContentBlock, { kind: "tool_result" }> => b.kind === "tool_result");
+    expect(results).toHaveLength(1);
+    expect(results[0].ok).toBe(false);
+    const refused = said.some((s) => "callsTool" in s);
+    if (!refused) expect(results[0].output).toContain("This sub-agent failed");
+    for (const work of kept) expect(results[0].output.split(work), work).toHaveLength(2);
+    // The failed reply stays the newest thing in the child's thread.
+    const [child] = await db.query.conversations.findMany({ where: eq(conversations.parentConversationId, convId) });
+    if (!refused) expect((await rowsOf(child.id)).at(-1)).toMatchObject({ authorType: "assistant", status: "error" });
+  });
+
   it("gives a parent a report from a sub-agent that never answers", async () => {
     useScenarios([
       {
@@ -556,11 +597,11 @@ describe("a run that only thinks", () => {
     const streamId = await run("parent hands off", convId);
 
     const [child] = await db.query.conversations.findMany({ where: eq(conversations.parentConversationId, convId) });
-    // A sub-agent is told to answer at its first stuck verdict; it thought,
-    // was asked once more with thinking off, thought again, and was ended.
+    // Warned, then told to answer; it thought, was asked once more, thought
+    // again, and was ended.
     const notes = await notesOf(child.id);
-    expect(notes.map((n) => n.note?.action)).toEqual(["answer", "answer", "ended"]);
-    expect((await rowsOf(child.id)).at(-1)?.id).toBe(notes[2].row.id);
+    expect(notes.map((n) => n.note?.action)).toEqual(["steer", "answer", "answer", "ended"]);
+    expect((await rowsOf(child.id)).at(-1)?.id).toBe(notes[3].row.id);
 
     // The parent did not hang and was not handed nothing: its call's result
     // says the child never answered, why it was ended and where it had got to,
@@ -573,7 +614,7 @@ describe("a run that only thinks", () => {
     expect(results).toHaveLength(1);
     expect(results[0].ok).toBe(false);
     expect(results[0].output).toContain("never wrote one");
-    expect(results[0].output).toContain(notes[2].note?.reason);
+    expect(results[0].output).toContain(notes[3].note?.reason);
     expect(results[0].output).toContain(INTERRUPTED);
     expect(results[0].output).toContain("Thought ");
     expect(textOf(parentRows.filter((r) => r.authorType === "assistant").at(-1)?.content)).toContain("parent finished");

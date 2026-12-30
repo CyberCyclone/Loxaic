@@ -79,6 +79,7 @@ describe("omitted attachments are reported alongside the prompt that dropped the
       .values({ ownerId: userId, title: "omitted test" })
       .returning();
     convIds.push(conv.id);
+    if (docs.length === 0) return conv.id;
     await db.insert(messages).values(
       docs.map((doc, i) => ({
         id: uuid(),
@@ -159,6 +160,26 @@ describe("omitted attachments are reported alongside the prompt that dropped the
     expect(promptMarksAsOmitted(history.messages, missing.name)).toBe(false);
     const text = JSON.stringify(history.messages);
     expect(text).toContain("[image unavailable]");
+  });
+
+  it("hands on what each message says, apart from what rides ahead of it", async () => {
+    // For the progress check, which is shown what was asked and not the prompt.
+    const convId = await conversationOf([]);
+    const at = (lamport: number, content: ContentBlock[]) => ({ id: uuid(), conversationId: convId, authorType: "user" as const, origin: "server" as const, lamport, content, status: "complete" as const, createdAt: new Date() });
+    const time: ContentBlock = { kind: "local_time", at: "2026-12-30T09:00:00+10:00", source: "device", text: "<local-time>Monday</local-time>" };
+    await db.insert(messages).values([
+      at(3000, [time, { kind: "skill", name: "audit", source: "user", text: "Read every route." }, { kind: "text", text: "/audit" }]),
+      at(3001, [time, { kind: "attachment", ref: uuid(), mime: "image/png", name: "spec.png" }]),
+      at(3002, [{ kind: "attachment", ref: uuid(), mime: "image/png", name: "bare.png" }]),
+      at(3003, [{ kind: "text", text: "plain" }]),
+    ]);
+    const history = await loadHistory(convId);
+    expect(history.messages.map((m) => history.typed.get(m))).toEqual([
+      { text: "/audit", skill: "Read every route." },
+      { text: "(No words, only 1 attachment: spec.png)" },
+      { text: "(No words, only 1 attachment: bare.png)" },
+      undefined,
+    ]);
   });
 
   it("reports a repeated ref once, however many turns carried it", async () => {

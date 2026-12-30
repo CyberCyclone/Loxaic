@@ -89,11 +89,15 @@ export function publicRunReviewDetail(row: Row): RunReviewDetail {
   };
 }
 
-/** Writes a review's record. Never throws: a record that could not be
- * written costs the thread a card, never the run its turn. */
+/** Writes a review's record, or for one already written, what the run was told
+ * in the end. Never throws: a record that could not be written costs the thread
+ * a card, never the run its turn. */
 export async function recordRunReview(input: Parameters<typeof runReviewValues>[0]): Promise<void> {
   try {
-    await db.insert(runReviews).values(runReviewValues(input));
+    await db
+      .insert(runReviews)
+      .values(runReviewValues(input))
+      .onConflictDoUpdate({ target: runReviews.id, set: { action: input.record.action } });
   } catch (err) {
     console.warn(`could not record a progress review: ${(err as Error).message}`);
   }

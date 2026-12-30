@@ -74,19 +74,19 @@ The stream log, run registry and conversation authorization shared by every run 
 
 ### Progress review (`runs/progress-review.ts`)
 
-- Nothing but the review bounds a run a person started: no step limit, no check-in, and a review never asks a person. A sub-agent and a routine are reviewed whatever `user_prefs.progress_review` says, and stop at `unattendedRunLimitMs()` of working time; never make either a user setting.
+- Nothing but the review bounds a run a person started: no step limit, no check-in, no count of bad reviews (`reviewOutcome` follows the reviewer), and a review never asks a person. A sub-agent and a routine are reviewed whatever `user_prefs.progress_review` says, and stop at `unattendedRunLimitMs()` of working time; never make either a user setting.
 - A review's verdict enters the run only as a persisted user row (`progressNoteText`, null author), pushed live and replayed byte for byte; never interpolate anything into it the replay cannot reproduce.
 - A review request never carries `conversationId` (it must not restore or overwrite the conversation's saved KV cache) and is shown a bounded digest, never the run's prompt.
-- A chosen reviewer (`reviewerFor`) with no slot, or that gave no answer, leaves reviews to the run's own model; its failure is never a verdict.
+- A chosen reviewer (`reviewerFor`) with no slot, or that gave no answer, leaves reviews to the run's own; a failed one stops nothing.
 - Take a slot beside the run only through `slotBesideRun` (`tryAcquireRunSlot`, then `tryAcquireReviewLane`; neither queues); without one, review in the run's own slot at a step boundary.
 - A review never starts on, and never cuts, a reply that has written any of its answer (`answerStarted`); only a reply still thinking is reviewed mid-stream. The unattended ceiling cuts either.
 - A review that interrupts a reply aborts only that request (its own controller beside `abort`): the partial row ends `cancelled`, which no replay sends.
 - A note that cuts a reply short carries that reply's end (`carriedReply`, as `progressNoteText`'s `carried`): the cancelled row is all the work a run that only thinks has. Clients show a note through `parseProgressNote`, never its raw text.
-- Nothing reviews a run once it is told to answer; `answerUnwritten` in `engine.ts` is what ends it. Every exit from the answer phase is words, a stop, or its `ended` note (a sub-agent's report too). Never skip its last request.
+- Nothing reviews a run once it is told to answer; `answerUnwritten` in `engine.ts` is what ends it. Every exit is words, a stop, a failure, or its `ended` note. Never skip its last request.
 - Count working time as wall clock less `RunSlot.parkedMs()`; model work done while the slot is lent goes through `working`.
 - Wrap every model request in `reviewer.watchRequest`: the time cadence and the ceiling must not wait for a reply to end.
 - Tell a progress note from a typed message with `isServerNote(text, authorUserId)` wherever the row is at hand; its text alone is anyone's to type.
-- Every review that ends is a `run_reviews` row (`run-reviews.ts`, through `onReview`), written before its `run.review.end` so the card's id can be read at once; the ceiling's too (`trigger: "limit"`, no model). One abandoned by a stop or the run's end leaves no row or event.
+- Every review that ends is a `run_reviews` row (`run-reviews.ts`, through `onReview`), written before its `run.review.end` so the card's id can be read at once, corrected if the run is told otherwise; the ceiling's too (`trigger: "limit"`, no model). One abandoned by a stop or the run's end leaves no row or event.
 - A `run_reviews` row is for people: never a `messages` row, never read by `loadHistory` or anything else that builds a prompt.
 - A review's place in the thread is the lamport of the newest row the run had written (`position`), never a value taken from `nextLamport()`.
 - Record a review's completion as `usage_records` with `purpose: "progress_review"` and a null `message_id`.
@@ -115,7 +115,7 @@ The stream log, run registry and conversation authorization shared by every run 
 - Offer `subagent` on the agent surface and in routines only; never in chat or to a child.
 - A child is its own conversation row (`kind: "subagent"`), never rows in the parent's. It shares only, via `role`: the parent's sandbox (`workspaceConvId`), the parent's MCP state, the parent run's sender as `userId`, and the parent's abort signal.
 - A permission check is a child too (`role: "check"`, `checkRun.ts`), always of the thread, never counted as a sub-agent.
-- A child: no plan tools or nudge (`subagentSystemPrompt`, never `planningSystemPrompt`), told to answer on any progress review but `progressing`, no request shape, no after-turn compaction, never extends a context stage.
+- A child: no plan tools or nudge (`subagentSystemPrompt`, never `planningSystemPrompt`), no request shape, no after-turn compaction, never extends a context stage.
 
 ### Tests
 

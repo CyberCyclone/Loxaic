@@ -518,6 +518,12 @@ const MOCK_SPELLED_CALL_MATCH = /\bwrite the call out as text\b/i;
 const MOCK_SPELLED_CALL_ONCE_MATCH = /\bwrite the call out as text once\b/i;
 const MOCK_SPELLED_CALL = "<tool_call>\n<function=bash>\n<parameter=command>\npython3 /tmp/solve.py\n</parameter>\n</function>\n</tool_call>";
 
+/** A prompt the mock starts to answer, once its tools are switched off, and
+ * then fails: a backend that goes away while a run told to stop is thinking
+ * its answer through. */
+const MOCK_DROPS_ANSWER_MATCH = /\blose the connection when told to answer\b/i;
+const MOCK_DROPPED_THOUGHT = "The drill logs end at step six.";
+
 /** A prompt whose tool call the mock makes without a word first. Real models
  * do this all the time; the mock's preamble meant no spec ever saw a reply
  * that is only a tool call, which the thread renders differently. */
@@ -838,7 +844,8 @@ async function* mockStream(
   }
   // A progress review (streams/runs/progress-review.ts), answered from
   // keywords in the task its digest quotes: `review-stuck`, `review-finished`,
-  // `review-garbage` (no verdict), `review-slow` (past any deadline), else
+  // `review-wanders` (stuck, and redirected however often), `review-garbage`
+  // (no verdict), `review-slow` (past any deadline), else
   // progressing. `review-linger` takes twelve seconds over it, long enough
   // for a spec on a phone to watch the review under way; `review-brief` two,
   // so a review beside a slow run decides while the run is mid-reply. The reason quotes
@@ -858,11 +865,15 @@ async function* mockStream(
       await sleepUnlessAborted(delayMs, options.signal);
       throwIfAborted(options.signal);
     }
-    const verdict = /\breview-stuck\b/.test(digest) ? "stuck" : /\breview-finished\b/.test(digest) ? "finished" : "progressing";
+    const wanders = /\breview-wanders\b/.test(digest);
+    const verdict = wanders || /\breview-stuck\b/.test(digest) ? "stuck" : /\breview-finished\b/.test(digest) ? "finished" : "progressing";
+    // As the instructions ask of a real one: stop only a run it is shown an
+    // earlier redirect of, which these drills never make anything of.
+    const next = verdict === "progressing" ? "continue" : !wanders && digest.includes(", redirected") ? "stop" : "redirect";
     const said = system.slice(0, 60).replace(/\s+/g, " ").trim();
     const reply = /\breview-garbage\b/.test(digest)
       ? "I would rather not say."
-      : JSON.stringify({ verdict, reason: `The mock reviewer says ${verdict} (instructions: "${said}").` });
+      : JSON.stringify({ verdict, reason: `The mock reviewer says ${verdict} (instructions: "${said}").`, next });
     yield { type: "delta", content: reply };
     const tokens = mockPromptTokens(digest);
     yield {
@@ -1023,6 +1034,9 @@ async function* mockStream(
         function: { name: t.name, arguments: JSON.stringify(t.args) },
       });
     }
+  } else if (noTools && MOCK_DROPS_ANSWER_MATCH.test(prompt)) {
+    yield { type: "thinking", content: MOCK_DROPPED_THOUGHT };
+    throw new Error("The mock lost its connection.");
   } else if (
     MOCK_RUMINATE_MATCH.test(prompt) &&
     (options.thinking?.reasoning_effort !== "none" || MOCK_RUMINATE_ANY_LEVEL_MATCH.test(prompt) || MOCK_RUMINATE_ALWAYS_MATCH.test(prompt))
