@@ -1238,13 +1238,13 @@ export const LEAD_IN_CHARS = 1_000;
  * A short call is over in moments, and the decision with it; only a long one is
  * worth cutting for.
  *
- * And a call is cut only by a check that saw it (`sawCall`). One on what the
- * run did before can say "you only ever read", and land as the run writes the
- * very file it was told to.
+ * And a reply is cut only by a check that saw every call in it (`sawCalls`).
+ * One on what the run did before can say "you only ever read", and land as the
+ * run writes the very file it was told to.
  */
-export function mayCut(reply: { text: string; calls?: readonly WritingCall[] }, sawCall: boolean): boolean {
+export function mayCut(reply: { text: string; calls?: readonly WritingCall[] }, sawCalls: boolean): boolean {
   if (answerStarted(reply)) return false;
-  if (reply.calls?.length && !sawCall) return false;
+  if (reply.calls?.length && !sawCalls) return false;
   return reply.text.trim() === "" || (reply.calls ?? []).reduce((sum, call) => sum + call.text.length, 0) >= LONG_CALL_CHARS;
 }
 
@@ -1260,7 +1260,7 @@ const REPLY_POLL_MS = 10_000;
  * for the ceiling's): `asked` is where the run stood when that was asked for. */
 interface Pending {
   decision: ReviewDecision;
-  review?: { past: PastReview; record: ReviewRecord; asked: Point; sawCallOf: Ask["sawCallOf"] };
+  review?: { past: PastReview; record: ReviewRecord } & Omit<Ask, "messages">;
 }
 
 /** How far a run had got: its steps, and the todo items it had finished. */
@@ -1273,9 +1273,13 @@ interface Point {
 interface Ask {
   messages: ChatMessage[];
   asked: Point;
-  /** The request whose tool call it shows, as `watchRequest` was given it; null
-   * for none. The reply being written when the verdict lands may be another. */
-  sawCallOf: (() => LiveRequest) | null;
+  /** The request whose reply it shows, as `watchRequest` was given it, and how
+   * many calls that had; null for none. By the time the verdict lands another
+   * reply may be under way, or another call in the same one. */
+  saw: { request: () => LiveRequest; calls: number } | null;
+  /** How many decisions the run had been given. One more by the time the
+   * verdict lands, and it is about a run that had not heard that one. */
+  given: number;
 }
 
 /**
@@ -1294,6 +1298,8 @@ export class ProgressReviewer {
   /** Whether this run has been told to change approach, and no check since has
    * found it getting on. Set when it is told, not when that is decided. */
   private warned = false;
+  /** How many decisions it has been given. */
+  private given = 0;
   private tokens: number | null = null;
   private todos: readonly Todo[] | null;
   private todosInherited: boolean;
@@ -1500,7 +1506,20 @@ export class ProgressReviewer {
     const { watched } = this;
     // The ceiling ends whatever is being written.
     if (watched === null || this.ready?.decision.forced) return true;
-    return mayCut(watched(), this.ready?.review?.sawCallOf === watched);
+    const reply = watched();
+    return mayCut(reply, this.sawCalls(reply, watched));
+  }
+
+  /** Whether the check behind the waiting decision saw every call of a reply. */
+  private sawCalls(reply: LiveRequest, request: () => LiveRequest): boolean {
+    const saw = this.ready?.review?.saw;
+    return saw?.request === request && (reply.calls?.length ?? 0) <= saw.calls;
+  }
+
+  /** Whether the run has been given another check's decision since this one was
+   * asked for: what it says is then about a run that had not heard it. */
+  private overtaken({ given }: Pick<Ask, "given">): boolean {
+    return given !== this.given;
   }
 
   /** Whether a decision reached beside the run is waiting to be acted on. */
@@ -1523,6 +1542,7 @@ export class ProgressReviewer {
     }
     if (ready.decision.action === "answer" && ready.review && movedOnSince(this.work(), ready.review.asked)) this.revise(ready, "steer");
     this.ready = null;
+    this.given++;
     if (ready.decision.action === "steer") this.warned = true;
     // What the run did while this waited came before it was told anything.
     if (ready.review) Object.assign(ready.review.past, this.point());
@@ -1600,7 +1620,7 @@ export class ProgressReviewer {
     );
     // Taken with the digest: finding a reviewer can take a moment, and what the
     // run does in it is in neither.
-    return { messages, asked: this.point(), sawCallOf: live?.calls?.length ? request : null };
+    return { messages, asked: this.point(), saw: request && { request, calls: live?.calls?.length ?? 0 }, given: this.given };
   }
 
   /**
@@ -1637,6 +1657,10 @@ export class ProgressReviewer {
     this.inFlight = this.review(to, ask, start)
       .then((decision) => {
         if (this.isDisposed()) return;
+        // No verdict is no reason to take back a decision still waiting.
+        if (decision.decision.verdict === null && this.hasDecision()) return;
+        // The run can be given one while this one's record is written.
+        if (decision.review && decision.decision.action !== "none" && this.overtaken(decision.review)) this.revise(decision, "none");
         this.hold(decision);
         // Read here, in the same step as the interrupt, so no word can
         // arrive between the two. A reply that began its answer while the
@@ -1774,8 +1798,8 @@ export class ProgressReviewer {
       }
       // One that saw this call waits for it. One that did not leaves the call
       // unlooked at, however long it grows: it is due a check of its own, whose
-      // decision takes this one's place.
-      if (!now.calls?.length || this.ready?.review?.sawCallOf === live) return;
+      // verdict takes this one's place.
+      if (!now.calls?.length || this.sawCalls(now, live)) return;
     }
     // Every call: the size of the one being written starts again with each.
     const written = now.thinking.length + (now.calls ?? []).reduce((sum, call) => sum + call.text.length, 0);
@@ -1801,7 +1825,7 @@ export class ProgressReviewer {
     this.startBeside(to, spare, ask, timeDue ? "time" : "in-reply", workedMs);
   }
 
-  private async review(to: ReviewModel, { messages, asked, sawCallOf }: Ask, start: ReviewStart): Promise<Pending> {
+  private async review(to: ReviewModel, { messages, ...about }: Ask, start: ReviewStart): Promise<Pending> {
     const nothing: Pending = { decision: { verdict: null, reason: "", action: "none" } };
     const signal = AbortSignal.any([this.opts.runSignal, this.cancel.signal]);
     const { read, result } = await reviewRun({ userId: this.opts.userId, model: to.model, messages, thinking: to.thinking, capsThinking: to.capsThinking, signal });
@@ -1817,12 +1841,15 @@ export class ProgressReviewer {
     // verdict is recorded and no event follows the stream's end.
     if (this.isDisposed() || (signal.aborted && !read)) return nothing;
     // Read now, after the reply: the run may have gone on working beside it.
-    const outcome = reviewOutcome({ read, warned: this.warned, movedOn: movedOnSince(this.work(), asked) });
+    const outcome = reviewOutcome({ read, warned: this.warned, movedOn: movedOnSince(this.work(), about.asked) });
     // Switched off while the review ran: its verdict is still said, but it
-    // neither steers nor ends a run its owner just asked to be left alone.
-    const action = this.opts.switchedOff() ? "none" : outcome;
-    // Found getting on: whatever it was warned about is behind it.
-    if (read && outcome === "none") this.warned = false;
+    // neither steers nor ends a run its owner just asked to be left alone. Nor
+    // one told something meanwhile, which it has had no chance to act on.
+    const overtaken = this.overtaken(about);
+    const action = overtaken || this.opts.switchedOff() ? "none" : outcome;
+    // Found getting on: whatever it was warned about is behind it, unless that
+    // came after what this check looked at.
+    if (read && outcome === "none" && !overtaken) this.warned = false;
     this.stepsAtLast = this.stepsDone;
     this.workedAtLast = this.opts.workedMs();
     // The cadence starts again from here, so the next look is its to time.
@@ -1848,7 +1875,7 @@ export class ProgressReviewer {
       if (this.isDisposed()) return nothing;
     }
     this.emitEnd(record);
-    return { decision: { verdict, reason, action }, review: { past, record, asked, sawCallOf } };
+    return { decision: { verdict, reason, action }, review: { past, record, ...about } };
   }
 
   private sitsOut(model: string): boolean {

@@ -609,6 +609,101 @@ describe("ProgressReviewer", () => {
     expect(reviewer.hasDecision()).toBe(true);
   });
 
+  it("does not take the first of a reply's calls for the ones after it", async () => {
+    // Two seconds to decide ("review-brief"): time for a second call to begin.
+    const { reviewer, records, events } = await track(make({ slots: 2, everySteps: 500, task: "review-stuck review-brief: go round" }));
+    const interrupt = vi.fn();
+    reviewer.interrupt = interrupt;
+    const calls = [{ tool: "bash", text: "z".repeat(REPLY_REVIEW_CHARS) }];
+    const stop = reviewer.watchRequest(() => ({ text: "", thinking: "", calls, startedAt: Date.now() }));
+    await waitFor("the look", () => events.length === 1);
+    calls.push({ tool: "fs_write", text: "z".repeat(6_000) });
+    await waitFor("the decision", () => ended(events).length === 1);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(records[0].digest).not.toContain("fs_write");
+    expect(interrupt).not.toHaveBeenCalled();
+    expect(reviewer.hasDecision()).toBe(true);
+    // The later call is still due a check of its own, which may cut it.
+    calls[1].text = "z".repeat(REPLY_REVIEW_CHARS);
+    await waitFor("the reply to be cut", () => interrupt.mock.calls.length > 0);
+    stop();
+    expect(records.some((r) => r.id !== records[0].id && r.digest.includes("### The call it is writing: fs_write"))).toBe(true);
+  });
+
+  describe("with a decision waiting while a call it never saw is checked", () => {
+    /** A redirect waits, and a second check, of `task`, has begun. */
+    async function second(task: string, save?: (record: ReviewRecord) => Promise<void> | void) {
+      const m = await track(make({ slots: 2, save }));
+      const interrupt = vi.fn();
+      m.reviewer.interrupt = interrupt;
+      m.step();
+      await m.reviewer.atStepEnd();
+      await waitFor("the first decision", () => m.reviewer.hasDecision());
+      // It landed between two replies, where there is nothing to spare.
+      interrupt.mockClear();
+      m.state.task = task;
+      const stop = m.reviewer.watchRequest(() => ({ text: "", thinking: "", calls: [{ tool: "bash", text: "z".repeat(REPLY_REVIEW_CHARS) }], startedAt: Date.now() }));
+      await waitFor("the second check", () => m.events.filter((e) => e.kind === "run.review.start").length === 2);
+      /** The next reply: only thinking, so anything may cut it. */
+      const next = () => {
+        stop();
+        return m.reviewer.watchRequest(() => ({ text: "", thinking: "hm", startedAt: Date.now() }));
+      };
+      return { ...m, interrupt, next };
+    }
+
+    it("does not redirect or stop a run on a check of what it did before it was told", async () => {
+      const { reviewer, records, events, interrupt, step, next } = await second("review-stuck review-brief: go round");
+      step();
+      expect(await reviewer.atStepEnd()).toMatchObject({ action: "steer" });
+      const stop = next();
+      await waitFor("the second to land", () => ended(events).length === 2);
+      await new Promise((r) => setTimeout(r, 300));
+      stop();
+      expect(interrupt).not.toHaveBeenCalled();
+      expect(reviewer.hasDecision()).toBe(false);
+      expect(records).toMatchObject([{ action: "steer" }, { verdict: "stuck", action: "none" }]);
+    });
+
+    it("keeps the warning when that check finds it getting on", async () => {
+      const { reviewer, state, events, step } = await second("review-brief: an ordinary task");
+      step();
+      expect(await reviewer.atStepEnd()).toMatchObject({ action: "steer" });
+      await waitFor("the second to land", () => ended(events).length === 2);
+      state.task = "review-stuck: go round again";
+      step();
+      await reviewer.atStepEnd();
+      await waitFor("the third", () => reviewer.hasDecision());
+      expect(reviewer.takeReady()).toMatchObject({ action: "answer" });
+    });
+
+    it("withdraws a second decision when the first is given while its record is written", async () => {
+      let written = (): void => undefined;
+      const { reviewer, records, interrupt, step, next } = await second("review-stuck: go round", (record) =>
+        record.trigger === "in-reply" && record.action !== "none" ? new Promise((r) => (written = r)) : undefined,
+      );
+      await waitFor("the second's record", () => records.length === 2);
+      step();
+      expect(await reviewer.atStepEnd()).toMatchObject({ action: "steer" });
+      const stop = next();
+      written();
+      await waitFor("it to be withdrawn", () => records.length === 3);
+      await new Promise((r) => setTimeout(r, 300));
+      stop();
+      expect(interrupt).not.toHaveBeenCalled();
+      expect(reviewer.hasDecision()).toBe(false);
+      expect(records[2]).toMatchObject({ id: records[1].id, action: "none" });
+    });
+
+    it("keeps the first when the second gives no verdict", async () => {
+      const { reviewer, records, events } = await second("review-garbage");
+      await waitFor("the second to land", () => ended(events).length === 2);
+      await new Promise((r) => setTimeout(r, 300));
+      expect(records).toMatchObject([{ action: "steer" }, { verdict: null, action: "none" }]);
+      expect(reviewer.takeReady()).toMatchObject({ verdict: "stuck", action: "steer" });
+    });
+  });
+
   it("does not cut a reply that began its answer while the review of its thinking ran", async () => {
     // The mock's reviewer takes two seconds ("review-brief") to say stuck.
     const { reviewer, events, step } = await track(make({ slots: 2, everySteps: 500, task: "review-stuck review-brief: go round" }));
