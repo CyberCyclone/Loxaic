@@ -249,6 +249,70 @@ describe("ProgressReviewer", () => {
     expect(digest).not.toContain("Since then");
   });
 
+  describe("with a run that goes round one bug and writes a new file every time", () => {
+    /** A check asked for after a step, and the step it is late for. */
+    async function late(m: Awaited<ReturnType<typeof make>>, path: string) {
+      m.step();
+      await m.reviewer.atStepEnd();
+      const before = ended(m.events).length;
+      m.write(path);
+      await waitFor("the check", () => ended(m.events).length > before);
+    }
+    /** Two seconds to decide ("review-brief"): always longer than a step. */
+    const going = () => track(make({ slots: 2, task: "review-stuck review-brief: go round" }));
+
+    it("redirects it on the second late verdict in a row, whose check was shown what the first was late for", async () => {
+      const m = await going();
+      await late(m, "debug1.py");
+      expect(m.reviewer.takeReady()).toBeNull();
+      await late(m, "debug2.py");
+      expect(m.records.at(-1)?.digest).toContain("debug1.py");
+      expect(m.reviewer.takeReady()).toMatchObject({ verdict: "stuck", action: "steer" });
+      expect(m.records.map((r) => r.action)).toEqual(["none", "steer"]);
+
+      // Told: it starts again, and the next late one is dropped like the first.
+      await late(m, "debug3.py");
+      expect(m.reviewer.takeReady()).toBeNull();
+      // Warned, so this one asks for a stop, on part of its work: a redirect.
+      await late(m, "debug4.py");
+      expect(m.reviewer.takeReady()).toMatchObject({ verdict: "stuck", action: "steer" });
+      expect(m.records.map((r) => r.action)).toEqual(["none", "steer", "none", "steer"]);
+    });
+
+    it("keeps the second when the new file comes while it waits, and softens a stop", async () => {
+      const m = await track(make({ slots: 2 }));
+      const decided = async () => {
+        m.step();
+        await m.reviewer.atStepEnd();
+        await waitFor("the decision", () => m.reviewer.hasDecision());
+      };
+      await decided();
+      expect(m.reviewer.takeReady()).toMatchObject({ action: "steer" });
+      await decided();
+      m.write("debug1.py");
+      expect(m.reviewer.hasDecision()).toBe(false);
+      await decided();
+      expect(m.records.at(-1)).toMatchObject({ action: "answer" });
+      m.write("debug2.py");
+      expect(m.reviewer.takeReady()).toMatchObject({ verdict: "stuck", action: "steer" });
+      // Its card and record say what it was told.
+      await waitFor("the card to be put right", () => ended(m.events).at(-1)?.action === "steer");
+      expect(m.records.at(-1)).toMatchObject({ action: "steer" });
+    });
+
+    it("drops the next late one again once a check found it getting on", async () => {
+      const m = await going();
+      await late(m, "debug1.py");
+      expect(m.reviewer.takeReady()).toBeNull();
+      m.state.task = "review-brief: an ordinary task";
+      await late(m, "debug2.py");
+      m.state.task = "review-stuck review-brief: go round";
+      await late(m, "debug3.py");
+      expect(m.records.map((r) => r.verdict)).toEqual(["stuck", "progressing", "stuck"]);
+      expect(m.reviewer.takeReady()).toBeNull();
+    });
+  });
+
   it("does not stop a run whose step finished something new while the decision waited for it", async () => {
     const m = await track(make({ slots: 2 }));
     m.step();
@@ -647,8 +711,9 @@ describe("ProgressReviewer", () => {
     const { reviewer, records, events } = await track(make({ slots: 2, everySteps: 500, task: "review-stuck review-brief: go round" }));
     const interrupt = vi.fn();
     reviewer.interrupt = interrupt;
-    const calls = [{ tool: "bash", text: "z".repeat(REPLY_REVIEW_CHARS) }];
-    const stop = reviewer.watchRequest(() => ({ text: "", thinking: "", calls, startedAt: Date.now() }));
+    const calls = [{ tool: "bash", text: "z".repeat(LONG_CALL_CHARS - 1) }];
+    const thinking = "y".repeat(REPLY_REVIEW_CHARS);
+    const stop = reviewer.watchRequest(() => ({ text: "", thinking, calls, startedAt: Date.now() }));
     await waitFor("the look", () => events.length === 1);
     calls.push({ tool: "fs_write", text: "z".repeat(6_000) });
     await waitFor("the decision", () => ended(events).length === 1);
@@ -661,6 +726,24 @@ describe("ProgressReviewer", () => {
     await waitFor("the reply to be cut", () => interrupt.mock.calls.length > 0);
     stop();
     expect(records.some((r) => r.id !== records[0].id && r.digest.includes("### The call it is writing: fs_write"))).toBe(true);
+  });
+
+  it("does not throw away a finished file on the word of a check that was told only its name", async () => {
+    const { reviewer, records, events } = await track(make({ slots: 2, everySteps: 500 }));
+    const interrupt = vi.fn();
+    reviewer.interrupt = interrupt;
+    const calls = [
+      { tool: "fs_write", text: "w".repeat(REPLY_REVIEW_CHARS - LONG_CALL_CHARS) },
+      { tool: "bash", text: "z".repeat(LONG_CALL_CHARS) },
+    ];
+    const stop = reviewer.watchRequest(() => ({ text: "", thinking: "", calls, startedAt: Date.now() }));
+    await waitFor("the decision", () => ended(events).length === 1);
+    await new Promise((r) => setTimeout(r, 400));
+    stop();
+    expect(records[0].digest).not.toContain("www");
+    expect(interrupt).not.toHaveBeenCalled();
+    // It waits for the reply to end, and the run is told then.
+    expect(reviewer.takeReady()).toMatchObject({ verdict: "stuck", action: "steer" });
   });
 
   describe("with a check that saw only the start of a call", () => {

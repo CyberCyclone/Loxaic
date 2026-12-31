@@ -1025,8 +1025,8 @@ export function parseVerdict(text: string): ReadVerdict | null {
  * in another, and one wrong verdict must cost a note, never the work. Otherwise
  * it is redirected instead.
  *
- * And neither is done to a run with something new to show since the review was
- * asked for: see `ProgressReviewer.outdated`.
+ * And neither is done, the first time, to a run with something new to show since
+ * the review was asked for: see `ProgressReviewer.late`.
  *
  * A review that failed says nothing about the run and does nothing to it. The
  * same for a sub-agent, whose parent waits: a report cut short because a
@@ -1238,7 +1238,7 @@ export const LEAD_IN_CHARS = 1_000;
  * A short call is over in moments, and the decision with it; only a long one is
  * worth cutting for.
  *
- * And a reply is cut only by a check that saw every call in it (`sawCalls`).
+ * And a reply is cut only by a check that saw what is in it (`sawCalls`).
  * One on what the run did before can say "you only ever read", and land as the
  * run writes the very file it was told to.
  */
@@ -1282,6 +1282,9 @@ interface Ask {
   /** How many decisions the run had been given. One more by the time the
    * verdict lands, and it is about a run that had not heard that one. */
   given: number;
+  /** Whether the last verdict against the run was dropped as late: this check
+   * was shown the work that was late for, and its own verdict stands. */
+  again: boolean;
 }
 
 /**
@@ -1302,6 +1305,9 @@ export class ProgressReviewer {
   private warned = false;
   /** How many decisions it has been given. */
   private given = 0;
+  /** Whether a verdict against it was dropped as `late`, with none given to it
+   * and no check finding it getting on since. */
+  private dropped = false;
   private tokens: number | null = null;
   private todos: readonly Todo[] | null;
   private todosInherited: boolean;
@@ -1464,22 +1470,32 @@ export class ProgressReviewer {
    * what it has done since. Told all the same, it would be told off for work it
    * had moved on from, and the next reviewer that nothing came of it. So
    * nothing is done, and the next check judges the run as it is by then.
+   *
+   * Once, and not for ever: a run going round one bug can write a new file every
+   * step, and would never be told a thing. If the next check, which was shown
+   * that work, still finds against it (`Ask.again`), the run is redirected, late
+   * or not. Never stopped: that is for a check with all of its work in sight.
    */
-  private outdated({ asked }: Pick<Ask, "asked">): boolean {
+  private late({ asked }: Pick<Ask, "asked">): boolean {
     return movedOnSince(this.work(), asked);
   }
 
   /** The waiting decision, if it still stands: one that calls for something,
-   * that the run has not outrun, and that the conversation's switch has not
-   * been turned off under since. Asked before a reply is cut for it: one
-   * withdrawn after that leaves the engine a cut reply and nothing to say. */
+   * that did not come late, and that the conversation's switch has not been
+   * turned off under since. Asked before a reply is cut for it: one withdrawn
+   * after that leaves the engine a cut reply and nothing to say. */
   private standing(): Pending | null {
     const { ready } = this;
     if (!ready || ready.decision.action === "none") return null;
-    if (!ready.decision.forced && (this.opts.switchedOff() || (ready.review && this.outdated(ready.review)))) {
+    if (ready.decision.forced) return ready;
+    const off = this.opts.switchedOff();
+    const late = ready.review !== undefined && this.late(ready.review);
+    if (off || (late && !ready.review?.again)) {
+      if (!off) this.dropped = true;
       this.hold(null);
       return null;
     }
+    if (late && ready.decision.action === "answer") this.revise(ready, "steer");
     return ready;
   }
 
@@ -1490,17 +1506,16 @@ export class ProgressReviewer {
     const { ready } = this;
     const dropped = next && ready?.decision.forced ? next : ready;
     if (dropped === ready) this.ready = next;
-    if (dropped && dropped.decision.action !== "none") this.withdraw(dropped);
+    if (dropped && dropped.decision.action !== "none") this.revise(dropped, "none");
   }
 
   /**
-   * Nothing came of what a check decided: says so to the next check, on its
-   * card and in its record. The ceiling's own decision has none of these and
-   * always stands.
+   * Something else came of a check than it decided: says so to the next check,
+   * on its card and in its record. The ceiling's own decision has none of these
+   * and always stands.
    */
-  private withdraw(pending: Pending): void {
+  private revise(pending: Pending, action: ReviewAction): void {
     if (!pending.review) return;
-    const action = "none";
     const { past, record } = pending.review;
     pending.decision = { ...pending.decision, action };
     past.action = action;
@@ -1528,18 +1543,21 @@ export class ProgressReviewer {
   }
 
   /**
-   * Whether the check behind the waiting decision saw every call of a reply.
+   * Whether the check behind the waiting decision saw what a cut would lose.
    *
-   * All but the newest were whole by then. That one counts once the check had
-   * enough of it to judge: its first line says nothing of the file that
-   * follows. A fixed size and not its growth since, which a call going round
-   * quickly would always have outgrown. One that has not grown was seen whole,
-   * however short: a model that stalls there is still cut.
+   * Of the calls before the newest it was told only the names, so a long one
+   * keeps the whole reply: that can be the very file the run was told to write.
+   * The newest counts once the check had enough of it to judge: its first line
+   * says nothing of the file that follows. A fixed size and not its growth
+   * since, which a call going round quickly would always have outgrown. One that
+   * has not grown was seen whole, however short: a model that stalls there is
+   * still cut.
    */
   private sawCalls(reply: LiveRequest, request: () => LiveRequest): boolean {
     const saw = this.ready?.review?.saw;
     const calls = reply.calls ?? [];
     if (saw?.request !== request || calls.length > saw.calls) return false;
+    if (calls.slice(0, -1).some((call) => call.text.length >= LONG_CALL_CHARS)) return false;
     return saw.newest >= LONG_CALL_CHARS || (calls.at(-1)?.text.length ?? 0) === saw.newest;
   }
 
@@ -1566,6 +1584,7 @@ export class ProgressReviewer {
     }
     this.ready = null;
     this.given++;
+    this.dropped = false;
     if (ready.decision.action === "steer") this.warned = true;
     // What the run did while this waited came before it was told anything.
     if (ready.review) this.remember(Object.assign(ready.review.past, this.point()));
@@ -1653,7 +1672,7 @@ export class ProgressReviewer {
     );
     // Taken with the digest: finding a reviewer can take a moment, and what the
     // run does in it is in neither.
-    return { messages, asked: this.point(), saw: request && { request, calls: live?.calls?.length ?? 0, newest: live?.calls?.at(-1)?.text.length ?? 0 }, given: this.given };
+    return { messages, asked: this.point(), saw: request && { request, calls: live?.calls?.length ?? 0, newest: live?.calls?.at(-1)?.text.length ?? 0 }, given: this.given, again: this.dropped };
   }
 
   /**
@@ -1693,7 +1712,7 @@ export class ProgressReviewer {
         // No verdict is no reason to take back a decision still waiting.
         if (decision.decision.verdict === null && this.hasDecision()) return;
         // The run can be given one while this one's record is written.
-        if (decision.review && decision.decision.action !== "none" && this.overtaken(decision.review)) this.withdraw(decision);
+        if (decision.review && decision.decision.action !== "none" && this.overtaken(decision.review)) this.revise(decision, "none");
         this.hold(decision);
         // Read here, in the same step as the interrupt, so no word can
         // arrive between the two. A reply that began its answer while the
@@ -1876,13 +1895,20 @@ export class ProgressReviewer {
     const outcome = reviewOutcome({ read, warned: this.warned });
     // Switched off while the review ran: its verdict is still said, but it
     // neither steers nor ends a run its owner just asked to be left alone. Nor
-    // one told something meanwhile, which it has had no chance to act on, nor
-    // one that has moved on.
+    // one told something meanwhile, which it has had no chance to act on, nor,
+    // the first time, one that has moved on.
     const overtaken = this.overtaken(about);
-    const action = overtaken || this.outdated(about) || this.opts.switchedOff() ? "none" : outcome;
+    let action = overtaken || this.opts.switchedOff() ? "none" : outcome;
+    if (action !== "none" && this.late(about)) {
+      action = about.again ? "steer" : "none";
+      this.dropped = true;
+    }
     // Found getting on: whatever it was warned about is behind it, unless that
     // came after what this check looked at.
-    if (read && outcome === "none" && !overtaken) this.warned = false;
+    if (read && outcome === "none" && !overtaken) {
+      this.warned = false;
+      this.dropped = false;
+    }
     this.stepsAtLast = this.stepsDone;
     this.workedAtLast = this.opts.workedMs();
     // The cadence starts again from here, so the next look is its to time.
