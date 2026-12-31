@@ -249,6 +249,133 @@ describe("ProgressReviewer", () => {
     expect(digest).not.toContain("Since then");
   });
 
+  describe("with a verdict on a call the check watched being written", () => {
+    const args = (path: string, size: number) => JSON.stringify({ path, content: "" }).replace('""', `"${"w".repeat(size)}"`);
+    interface Call { tool: string; args: string }
+    /** A reply writing `calls`, and a check of it that takes two seconds
+     * ("review-brief") and has seen `seen` characters of the last. */
+    async function checkedWhile(calls: Call[], seen: number, warned = false) {
+      const m = await track(make({ slots: 2, everyMs: 300, everySteps: 1, task: "review-stuck: go round" }));
+      if (warned) {
+        m.step();
+        await m.reviewer.atStepEnd();
+        await waitFor("the warning", () => m.reviewer.hasDecision());
+        expect(m.reviewer.takeReady()).toMatchObject({ action: "steer" });
+        m.events.length = 0;
+        m.records.length = 0;
+      }
+      m.state.task = "review-stuck review-brief: go round";
+      const live = calls.map((c, i) => ({ tool: c.tool, text: i === calls.length - 1 ? c.args.slice(0, seen) : c.args }));
+      m.state.realTime = Date.now();
+      const stop = m.reviewer.watchRequest(() => ({ text: "", thinking: "", calls: live, startedAt: Date.now() }));
+      await waitFor("the look", () => m.events.length === 1);
+      m.state.realTime = null;
+      const record = (all: Call[]) => {
+        m.reviewer.recordStep({ calls: all.map((c) => ({ ...c, result: "ok", ok: true })), toolMs: 1, thinkingChars: 0, completionTokens: 1 }, { text: "", thinking: "", contextTokens: 1_000 });
+      };
+      return { ...m, stop, record, verdict: () => waitFor("the verdict", () => ended(m.events).length >= 1) };
+    }
+    const file = (path = "src/new.ts"): Call => ({ tool: "fs_write", args: args(path, 10_000) });
+
+    it("redirects the run though the file was finished before the verdict", async () => {
+      const m = await checkedWhile([file()], LONG_CALL_CHARS);
+      m.stop();
+      m.record([file()]);
+      await m.verdict();
+      expect(m.records).toMatchObject([{ verdict: "stuck", action: "steer" }]);
+      expect(m.reviewer.takeReady()).toMatchObject({ action: "steer" });
+    });
+
+    it("redirects it when the file lands while the decision waits for the step to end", async () => {
+      const m = await checkedWhile([file()], LONG_CALL_CHARS);
+      m.stop();
+      await m.verdict();
+      m.record([file()]);
+      expect(m.reviewer.takeReady()).toMatchObject({ action: "steer" });
+      expect(m.records).toHaveLength(1);
+    });
+
+    it.each(["before the verdict", "while the decision waits"])("does not stop a warned run for a file it saw part of, finished %s", async (when) => {
+      const m = await checkedWhile([file()], LONG_CALL_CHARS, true);
+      m.stop();
+      if (when === "before the verdict") m.record([file()]);
+      await m.verdict();
+      expect(m.records).toMatchObject([{ verdict: "stuck", action: when === "before the verdict" ? "steer" : "answer" }]);
+      if (when !== "before the verdict") m.record([file()]);
+      expect(m.reviewer.takeReady()).toMatchObject({ action: "steer" });
+    });
+
+    it("stops a warned run on a check that was shown all of the call", async () => {
+      const m = await checkedWhile([file()], file().args.length, true);
+      m.stop();
+      m.record([file()]);
+      await m.verdict();
+      expect(m.reviewer.takeReady()).toMatchObject({ action: "answer" });
+    });
+
+    it("counts a short call it was shown all of", async () => {
+      const list: Call = { tool: "todo_write", args: JSON.stringify({ todos: [{ id: "1", text: "First", status: "completed" }] }) };
+      const m = await checkedWhile([list], list.args.length);
+      m.stop();
+      m.record([list]);
+      await m.verdict();
+      expect(m.reviewer.takeReady()).toMatchObject({ action: "steer" });
+    });
+
+    it.each([
+      ["it saw only the first characters of", async () => {
+        const m = await checkedWhile([file()], 41);
+        m.stop();
+        m.record([file()]);
+        return m;
+      }],
+      ["it was told only the name of", async () => {
+        const calls = [file(), { tool: "bash", args: args("", LONG_CALL_CHARS) }];
+        const m = await checkedWhile(calls, LONG_CALL_CHARS);
+        m.stop();
+        m.record(calls);
+        return m;
+      }],
+      ["the reply went on to after it", async () => {
+        const old = { tool: "bash", args: args("", LONG_CALL_CHARS) };
+        const m = await checkedWhile([old], LONG_CALL_CHARS);
+        m.stop();
+        m.record([old, file()]);
+        return m;
+      }],
+      ["another reply wrote", async () => {
+        const m = await checkedWhile([file("src/one.ts")], LONG_CALL_CHARS);
+        m.stop();
+        m.reviewer.watchRequest(() => ({ text: "", thinking: "", startedAt: Date.now() }))();
+        m.record([file("src/two.ts")]);
+        return m;
+      }],
+    ] as const)("still drops it for a file %s", async (_, run) => {
+      const m = await run();
+      await m.verdict();
+      expect(m.records).toMatchObject([{ verdict: "stuck", action: "none" }]);
+      expect(m.reviewer.takeReady()).toBeNull();
+    });
+  });
+
+  it.each([[true, "ok: «Shared their location.»"], [false, "failed: «Did not share their location.»"]])("never tells the reviewer where the person is (shared: %s)", async (ok, said) => {
+    const m = await track(make({}));
+    const result = ok ? "Approximate location: Brisbane, Queensland, Australia (city-level)." : "The user chose not to share.\nLocal time: 14:00 (Australia/Brisbane).";
+    m.reviewer.recordStep({ calls: [{ tool: "get_location", args: "{}", result, ok, location: ok ? "shared" : "declined" }], toolMs: 1, thinkingChars: 0, completionTokens: 1 }, { text: "", thinking: "", contextTokens: 1_000 });
+    await m.reviewer.atStepEnd();
+    expect(m.records[0].digest).toContain(`- get_location «{}»\n  ${said}`);
+    expect(m.records[0].digest).not.toContain("Brisbane");
+  });
+
+  it("shows the reviewer why a location call failed when nobody was asked", async () => {
+    const m = await track(make({}));
+    const result = 'Unknown tool "get_location". Available tools: see the tool list.';
+    m.reviewer.recordStep({ calls: [{ tool: "get_location", args: "{}", result, ok: false }], toolMs: 1, thinkingChars: 0, completionTokens: 1 }, { text: "", thinking: "", contextTokens: 1_000 });
+    await m.reviewer.atStepEnd();
+    expect(m.records[0].digest).toContain(`- get_location «{}»\n  failed: «${result}»`);
+    expect(m.records[0].digest).not.toContain("share their location");
+  });
+
   describe("with a run that goes round one bug and writes a new file every time", () => {
     /** A check asked for after a step, and the step it is late for. */
     async function late(m: Awaited<ReturnType<typeof make>>, path: string) {
