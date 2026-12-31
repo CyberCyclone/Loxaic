@@ -254,8 +254,17 @@ describe("ProgressReviewer", () => {
     interface Call { tool: string; args: string }
     /** A reply writing `calls`, and a check of it that takes two seconds
      * ("review-brief") and has seen `seen` characters of the last. */
-    async function checkedWhile(calls: Call[], seen: number) {
-      const m = await track(make({ slots: 2, everyMs: 300, everySteps: 500, task: "review-stuck review-brief: go round" }));
+    async function checkedWhile(calls: Call[], seen: number, warned = false) {
+      const m = await track(make({ slots: 2, everyMs: 300, everySteps: 1, task: "review-stuck: go round" }));
+      if (warned) {
+        m.step();
+        await m.reviewer.atStepEnd();
+        await waitFor("the warning", () => m.reviewer.hasDecision());
+        expect(m.reviewer.takeReady()).toMatchObject({ action: "steer" });
+        m.events.length = 0;
+        m.records.length = 0;
+      }
+      m.state.task = "review-stuck review-brief: go round";
       const live = calls.map((c, i) => ({ tool: c.tool, text: i === calls.length - 1 ? c.args.slice(0, seen) : c.args }));
       m.state.realTime = Date.now();
       const stop = m.reviewer.watchRequest(() => ({ text: "", thinking: "", calls: live, startedAt: Date.now() }));
@@ -284,6 +293,24 @@ describe("ProgressReviewer", () => {
       m.record([file()]);
       expect(m.reviewer.takeReady()).toMatchObject({ action: "steer" });
       expect(m.records).toHaveLength(1);
+    });
+
+    it.each(["before the verdict", "while the decision waits"])("does not stop a warned run for a file it saw part of, finished %s", async (when) => {
+      const m = await checkedWhile([file()], LONG_CALL_CHARS, true);
+      m.stop();
+      if (when === "before the verdict") m.record([file()]);
+      await m.verdict();
+      expect(m.records).toMatchObject([{ verdict: "stuck", action: when === "before the verdict" ? "steer" : "answer" }]);
+      if (when !== "before the verdict") m.record([file()]);
+      expect(m.reviewer.takeReady()).toMatchObject({ action: "steer" });
+    });
+
+    it("stops a warned run on a check that was shown all of the call", async () => {
+      const m = await checkedWhile([file()], file().args.length, true);
+      m.stop();
+      m.record([file()]);
+      await m.verdict();
+      expect(m.reviewer.takeReady()).toMatchObject({ action: "answer" });
     });
 
     it("counts a short call it was shown all of", async () => {

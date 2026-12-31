@@ -11,7 +11,7 @@
  */
 import { db, and, asc, desc, eq, getTableColumns, gt, gte, inArray, isNull, type sql } from "@loxaic/db";
 import { runReviews } from "@loxaic/db/schema";
-import { LOCATION_NOT_SHARED_ELSEWHERE, LOCATION_SHARED_ELSEWHERE, LOCATION_TOOL_NAME, type RunReview, type RunReviewDetail } from "@loxaic/types";
+import { LOCATION_NOT_SHARED_ELSEWHERE, LOCATION_SHARED_ELSEWHERE, type RunReview, type RunReviewDetail } from "@loxaic/types";
 import { LOCAL_TIME_CLOSE, LOCAL_TIME_OPEN } from "./local-time.ts";
 import type { ReviewRecord } from "./progress-review.ts";
 
@@ -77,21 +77,23 @@ export function publicRunReview(row: Omit<Row, "digest">): RunReview {
 }
 
 const LOCAL_TIME = new RegExp(`${LOCAL_TIME_OPEN}[^\\n]*?${LOCAL_TIME_CLOSE}\\s*`, "g");
-/** A `get_location` call and its result. The arguments of older ones were
- * written as the model wrote them, line breaks included. */
-const LOCATION_RESULT = new RegExp(`^(- ${LOCATION_TOOL_NAME}\\b[^\\n]*(?:\\n(?!- |#| {2}(?:ok|failed): )[^\\n]*)*\\n {2})(ok|failed): [^\\n]*`, "gm");
+/** A `get_location` result, by the sentences the tool answers with (location.ts):
+ * the call above it was once written as the model wrote it, line breaks and
+ * all, so where that ends cannot be told. */
+const LOCATION_RESULT =
+  /^( {2})(ok|failed): «(?:Approximate location:|The user shared their location|The user chose not to share their location|The user has turned location sharing off|The user's device could not give a location|None of the user's devices that can share a location|The user's device did not answer the location request|This run was started by a schedule, so there is no device)[^\n]*/gm;
 
 /**
- * A stored digest without where its sender is, for whoever may read the
- * conversation. A new one holds neither of these (`resultForReview`, and
- * `reviewTask` reads only what was typed): this is for the ones written before
- * that, which hold the location tool's result, and the sender's time zone ahead
- * of what they asked.
+ * A stored digest as whoever may read the conversation sees it: without the
+ * location tool's result, and without the sender's time zone, which stood ahead
+ * of what they asked. The thread hides both from other people. A new digest
+ * holds neither (`resultForReview`; `reviewTask` reads only what was typed):
+ * this is for the ones written before that.
  */
 export function digestForPeople(digest: string): string {
   return digest
     .replace(LOCAL_TIME, "")
-    .replace(LOCATION_RESULT, (_, call: string, how: string) => `${call}${how}: «${how === "ok" ? LOCATION_SHARED_ELSEWHERE : LOCATION_NOT_SHARED_ELSEWHERE}»`);
+    .replace(LOCATION_RESULT, (_, indent: string, how: string) => `${indent}${how}: «${how === "ok" ? LOCATION_SHARED_ELSEWHERE : LOCATION_NOT_SHARED_ELSEWHERE}»`);
 }
 
 /** A stored review in full, for its panel. */

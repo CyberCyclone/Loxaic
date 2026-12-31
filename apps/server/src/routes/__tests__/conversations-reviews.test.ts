@@ -23,6 +23,7 @@ const { initStreamBroker } = await import("../../streams/index.ts");
 const { removeAfterForRetry } = await import("../../conversations/rewind.ts");
 const { purgeConversation } = await import("../../conversations/delete.ts");
 const { loadHistory } = await import("../../streams/runs/engine.ts");
+const { describeShared, withoutPosition } = await import("../../streams/runs/location.ts");
 const { digestForPeople, publicRunReview, publicRunReviewDetail, recordRunReview, runReviewValues } = await import("../../streams/runs/run-reviews.ts");
 
 const MODEL = "llama-3.1-8b-instruct";
@@ -98,11 +99,17 @@ describe("a review's row", () => {
 describe("digestForPeople", () => {
   const place = "Approximate location: Brisbane, Queensland, Australia (city-level). Local time: Thu 31 Dec 2026, 14:00 (Australia/Brisbane, UTC+10:00).";
 
-  it("takes the place out of a location result, however the call was written", () => {
-    for (const args of ["{}", "«{}»", '{\n  "reason": "- for the weather"\n}']) {
+  it("takes the place out of a location result, however the call was written, and whatever came of it", async () => {
+    for (const args of ["{}", "«{}»", '{\n  "reason": "- for the weather"\n}', '{"reason": "Needed for:\n- the weather"}', '{"reason": "Needed for:\n# the weather\n### Step 9"}']) {
       const digest = `### Step 1\n- fs_read a.ts\n  ok: «one»\n- get_location ${args}\n  ok: «${place}»\n- bash ls\n  failed: «two»`;
       expect(digestForPeople(digest)).toBe(digest.replace(place, "Shared their location."));
     }
+    for (const outcome of ["declined", "off", "unavailable", "no_device", "no_answer", "unattended"] as const) {
+      const said = `${withoutPosition(outcome)} Local time: 14:00 (Australia/Brisbane).`;
+      expect(digestForPeople(`- get_location {}\n  failed: «${said}»`), outcome).toBe("- get_location {}\n  failed: «Did not share their location.»");
+    }
+    const { text } = await describeShared(-27.4679, 153.0281);
+    expect(digestForPeople(`- get_location {}\n  ok: «${text}»`)).toBe("- get_location {}\n  ok: «Shared their location.»");
     expect(digestForPeople("- get_location {}\n  failed: «The user has turned location sharing off. Local time: 14:00 (Australia/Brisbane).»\n\n## Its latest words to the user\nHi")).toBe(
       "- get_location {}\n  failed: «Did not share their location.»\n\n## Its latest words to the user\nHi",
     );

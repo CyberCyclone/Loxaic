@@ -784,8 +784,9 @@ function whatFollowed(work: RunWork, from: PastReview, to: { step: number; done:
 }
 
 /** A call's result as the digest has it. Everyone who can read the conversation
- * can open a review's digest, and its reviewer can be another provider's model:
- * neither is told where the person is, nor is it needed to judge progress. */
+ * can open a review's digest, and the thread hides a location result from all
+ * but its sender. What the run goes on to say of the place is left: they read
+ * that in the thread too. */
 function resultForReview(call: DigestStep["calls"][number]): string {
   if (call.tool !== LOCATION_TOOL_NAME) return call.result;
   return call.ok ? LOCATION_SHARED_ELSEWHERE : LOCATION_NOT_SHARED_ELSEWHERE;
@@ -1515,12 +1516,19 @@ export class ProgressReviewer {
    * What the check watched being written is not new: its verdict is on that very
    * call, which only happened to end first. The newest call of the reply it was
    * shown, that is, and enough of it (`sawEnough`); of the ones before it was
-   * given only the names, and one that came after it knows nothing of.
+   * given only the names, and one that came after it knows nothing of. One it
+   * saw enough of but not the end is "partly" new: it may redirect the run for
+   * that, and not stop it.
    */
-  private late({ asked, saw }: Pick<Ask, "asked" | "saw">): boolean {
-    return this.news.some(
-      (n) => n.step > asked && !(saw !== null && n.request === saw.request && n.call === saw.calls - 1 && sawEnough(saw.newest, n.size)),
-    );
+  private late({ asked, saw }: Pick<Ask, "asked" | "saw">): "unseen" | "partly" | null {
+    let late: "partly" | null = null;
+    for (const n of this.news) {
+      if (n.step <= asked) continue;
+      const watched = saw !== null && n.request === saw.request && n.call === saw.calls - 1;
+      if (!watched || !sawEnough(saw.newest, n.size)) return "unseen";
+      if (saw.newest < n.size) late = "partly";
+    }
+    return late;
   }
 
   /** The waiting decision, if it still stands: one that calls for something,
@@ -1532,8 +1540,8 @@ export class ProgressReviewer {
     if (!ready || ready.decision.action === "none") return null;
     if (ready.decision.forced) return ready;
     const off = this.opts.switchedOff();
-    const late = ready.review !== undefined && this.late(ready.review);
-    if (off || (late && !ready.review?.again)) {
+    const late = ready.review ? this.late(ready.review) : null;
+    if (off || (late === "unseen" && !ready.review?.again)) {
       if (!off) this.dropped = true;
       this.hold(null);
       return null;
@@ -1954,10 +1962,11 @@ export class ProgressReviewer {
     // the first time, one that has moved on.
     const overtaken = this.overtaken(about);
     let action = overtaken || this.opts.switchedOff() ? "none" : outcome;
-    if (action !== "none" && this.late(about)) {
+    const late = action === "none" ? null : this.late(about);
+    if (late === "unseen") {
       action = about.again ? "steer" : "none";
       this.dropped = true;
-    }
+    } else if (late === "partly") action = "steer";
     // Found getting on: whatever it was warned about is behind it, unless that
     // came after what this check looked at.
     if (read && outcome === "none" && !overtaken) {
