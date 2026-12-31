@@ -52,6 +52,12 @@ export const config: WebdriverIO.Config = {
       // Cold start on an emulator is slow, and slow is not the same as broken.
       'appium:appWaitDuration': 60_000,
       'appium:newCommandTimeout': 300,
+      // Asked about an element that has just gone, UiAutomator2 looks for it
+      // again for this long (10 s unless told) before it says so. A bar
+      // answered and dismissed cost one or two of those, and whatever came
+      // after it on screen was over before the next look. WebdriverIO does
+      // this suite's waiting, so the driver looks once.
+      'appium:settings': { waitForSelectorTimeout: 0 },
       ...(process.env.E2E_ANDROID_AVD ? { 'appium:avd': process.env.E2E_ANDROID_AVD } : {}),
     },
   ],

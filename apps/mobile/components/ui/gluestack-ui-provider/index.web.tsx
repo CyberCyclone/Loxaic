@@ -17,27 +17,23 @@ export function GluestackUIProvider({
   mode?: ModeType;
   children?: React.ReactNode;
 }) {
-  const handleMediaQuery = React.useCallback(
-    (e: MediaQueryListEvent) => {
-      const resolvedMode = e.matches ? 'dark' : 'light';
-      script(resolvedMode);
-      Uniwind.setTheme(resolvedMode);
-    },
-    []
-  );
-
   useSafeLayoutEffect(() => {
-    if (mode === 'system') return;
-    script(mode);
-    Uniwind.setTheme(mode);
-  }, [mode]);
-
-  useSafeLayoutEffect(() => {
-    if (mode !== 'system') return;
+    const apply = (theme: 'light' | 'dark') => {
+      script(theme);
+      Uniwind.setTheme(theme);
+    };
+    if (mode !== 'system') {
+      apply(mode);
+      return;
+    }
+    // Now as well as on a change: going back to the system's theme has to
+    // replace the one that was chosen.
     const media = window.matchMedia('(prefers-color-scheme: dark)');
-    media.addListener(handleMediaQuery);
-    return () => media.removeListener(handleMediaQuery);
-  }, [handleMediaQuery, mode]);
+    const follow = () => { apply(media.matches ? 'dark' : 'light'); };
+    follow();
+    media.addEventListener('change', follow);
+    return () => { media.removeEventListener('change', follow); };
+  }, [mode]);
 
   return (
     <>

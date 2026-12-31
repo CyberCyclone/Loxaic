@@ -11,7 +11,8 @@
  */
 import { db, and, asc, desc, eq, getTableColumns, gt, gte, inArray, isNull, type sql } from "@loxaic/db";
 import { runReviews } from "@loxaic/db/schema";
-import type { RunReview, RunReviewDetail } from "@loxaic/types";
+import { LOCATION_NOT_SHARED_ELSEWHERE, LOCATION_SHARED_ELSEWHERE, type RunReview, type RunReviewDetail } from "@loxaic/types";
+import { LOCAL_TIME_CLOSE, LOCAL_TIME_OPEN } from "./local-time.ts";
 import type { ReviewRecord } from "./progress-review.ts";
 
 type Row = typeof runReviews.$inferSelect;
@@ -75,6 +76,26 @@ export function publicRunReview(row: Omit<Row, "digest">): RunReview {
   };
 }
 
+const LOCAL_TIME = new RegExp(`${LOCAL_TIME_OPEN}[^\\n]*?${LOCAL_TIME_CLOSE}\\s*`, "g");
+/** A `get_location` result, by the sentences the tool answers with (location.ts):
+ * the call above it was once written as the model wrote it, line breaks and
+ * all, so where that ends cannot be told. */
+const LOCATION_RESULT =
+  /^( {2})(ok|failed): «(?:Approximate location:|The user shared their location|The user chose not to share their location|The user has turned location sharing off|The user's device could not give a location|None of the user's devices that can share a location|The user's device did not answer the location request|This run was started by a schedule, so there is no device)[^\n]*/gm;
+
+/**
+ * A stored digest as whoever may read the conversation sees it: without the
+ * location tool's result, and without the sender's time zone, which stood ahead
+ * of what they asked. The thread hides both from other people. A new digest
+ * holds neither (`resultForReview`; `reviewTask` reads only what was typed):
+ * this is for the ones written before that.
+ */
+export function digestForPeople(digest: string): string {
+  return digest
+    .replace(LOCAL_TIME, "")
+    .replace(LOCATION_RESULT, (_, indent: string, how: string) => `${indent}${how}: «${how === "ok" ? LOCATION_SHARED_ELSEWHERE : LOCATION_NOT_SHARED_ELSEWHERE}»`);
+}
+
 /** A stored review in full, for its panel. */
 export function publicRunReviewDetail(row: Row): RunReviewDetail {
   return {
@@ -85,15 +106,19 @@ export function publicRunReviewDetail(row: Row): RunReviewDetail {
     prompt_ms: row.promptMs,
     generation_ms: row.generationMs,
     total_ms: row.totalMs,
-    digest: row.digest,
+    digest: digestForPeople(row.digest),
   };
 }
 
-/** Writes a review's record. Never throws: a record that could not be
- * written costs the thread a card, never the run its turn. */
+/** Writes a review's record, or for one already written, what the run was told
+ * in the end. Never throws: a record that could not be written costs the thread
+ * a card, never the run its turn. */
 export async function recordRunReview(input: Parameters<typeof runReviewValues>[0]): Promise<void> {
   try {
-    await db.insert(runReviews).values(runReviewValues(input));
+    await db
+      .insert(runReviews)
+      .values(runReviewValues(input))
+      .onConflictDoUpdate({ target: runReviews.id, set: { action: input.record.action } });
   } catch (err) {
     console.warn(`could not record a progress review: ${(err as Error).message}`);
   }

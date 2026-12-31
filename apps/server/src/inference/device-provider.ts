@@ -122,9 +122,10 @@ export function checkStreamEvent(raw: unknown): StreamEvent | null {
     }
     case "tool_args": {
       const content = text(raw.content);
-      const tool = text(raw.tool);
+      // As long as `checkToolCalls` lets the finished call's name be.
+      const tool = text(raw.tool, 256);
       const index = count(raw.index);
-      return content === null || tool === null || index === null ? null : { type: "tool_args", index, tool, content };
+      return content === null || tool === null || index === null || !Number.isInteger(index) || index >= MAX_TOOL_CALLS ? null : { type: "tool_args", index, tool, content };
     }
     case "progress": {
       const progress = checkProgress(raw.progress);
@@ -195,6 +196,9 @@ export async function* deviceStream(
 ): AsyncGenerator<StreamEvent, void, unknown> {
   if (!provider.deviceId) throw new Error("Not a device provider");
   let finished = false;
+  // How much of each call has come: the finished reply is held to as much
+  // (`checkToolCalls`), but only once all of it has been kept.
+  const args = new Map<number, number>();
   try {
     const stream = streamNodeCall(provider.deviceId, "complete", completeParams(upstreamModel, messages, options), options.signal, inferenceSilenceMs());
     for await (const raw of stream) {
@@ -202,6 +206,11 @@ export async function* deviceStream(
       // Nothing follows a reply's `done`: more text, or a second result,
       // would be appended to or replace one already accepted.
       if (!event || finished) throw new Error(`"${provider.name}" sent something that is not part of a reply.`);
+      if (event.type === "tool_args") {
+        const sent = (args.get(event.index) ?? 0) + event.content.length;
+        if (sent > MAX_EVENT_TEXT) throw new Error(`"${provider.name}" sent a tool call that is too long.`);
+        args.set(event.index, sent);
+      }
       if (event.type === "done") finished = true;
       yield event;
     }

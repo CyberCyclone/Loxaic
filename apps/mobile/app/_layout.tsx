@@ -3,7 +3,7 @@ import { GluestackUIProvider } from '@/components/ui/gluestack-ui-provider';
 import { SafeAreaListener } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { Uniwind, useUniwind } from 'uniwind';
-import { StatusBar } from 'react-native';
+import { Platform, StatusBar } from 'react-native';
 import { Slot } from 'expo-router';
 import {
   useFonts,
@@ -15,22 +15,29 @@ import {
 import { JetBrainsMono_400Regular } from '@expo-google-fonts/jetbrains-mono';
 import { useEffect } from 'react';
 import * as SplashScreen from 'expo-splash-screen';
+import * as SystemUI from 'expo-system-ui';
 import { SessionProvider, useSession } from '@/lib/session';
 import { useThemePreference } from '@/hooks/useTheme';
 import { useLocalExecutorSync } from '@/hooks/useLocalExecutor';
 import { startUpdateChecks } from '@/lib/expo-updates';
 import { usePushSetup } from '@/hooks/usePushSetup';
 import { setMonoLoaded } from '@/lib/fonts';
+import { rootBackground } from '@/lib/rootBackground';
 import { statusBarStyle } from '@/lib/statusBar';
+import { electronBridge } from '@/lib/endpoint';
 
-// Keep the native splash (the mark on the dark background) up until the fonts
-// have settled and the session has hydrated (ThemedApp hides it), so what
-// follows the splash is the first screen rather than a blank frame.
+// Keep the native splash (the mark, on white or dark as the system is set) up
+// until the fonts have settled and the session has hydrated (ThemedApp hides
+// it), so what follows the splash is the first screen rather than a blank frame.
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
-/** Status bar icons in the applied theme's contrast (lib/statusBar.ts). */
-function ThemedStatusBar() {
+/** Status bar icons in the applied theme's contrast (lib/statusBar.ts), and the
+ * native window behind the screens in its background (lib/rootBackground.ts). */
+function ThemedSystemUI() {
   const { theme } = useUniwind();
+  useEffect(() => {
+    if (Platform.OS !== 'web') void SystemUI.setBackgroundColorAsync(rootBackground(theme)).catch(() => undefined);
+  }, [theme]);
   return <StatusBar barStyle={statusBarStyle(theme)} />;
 }
 
@@ -56,10 +63,15 @@ function ThemedApp() {
   useEffect(() => {
     if (ready) void SplashScreen.hideAsync().catch(() => undefined);
   }, [ready]);
+  // The desktop app draws its launch splash before this page exists, so it
+  // keeps the choice for its next start.
+  useEffect(() => {
+    if (ready) void electronBridge()?.theme?.set(themePref).catch(() => undefined);
+  }, [ready, themePref]);
   if (!ready) return null;
   return (
     <GluestackUIProvider mode={themePref}>
-      <ThemedStatusBar />
+      <ThemedSystemUI />
       <Slot />
     </GluestackUIProvider>
   );

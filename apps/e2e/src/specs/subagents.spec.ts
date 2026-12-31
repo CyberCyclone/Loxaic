@@ -43,6 +43,7 @@ import {
   patchPrefs,
   relaunchApp,
   runRoutine,
+  scrollThreadBackTo,
   selectThread,
   sendInNewRun,
   signUp,
@@ -140,7 +141,7 @@ describe('sub-agents', () => {
   });
 
   it('shows a running sub-agent on its card, and its transcript in the panel; Stop ends it and not its parent', async function () {
-    this.timeout(3 * 60_000);
+    this.timeout(5 * 60_000);
 
     await goToSurface('agent');
     await tap('agent.mode.auto');
@@ -157,17 +158,17 @@ describe('sub-agents', () => {
     await waitForFreshText(`${card}.model`, MODEL_A);
     await waitForFreshText(`${card}.elapsed`, 's');
 
-    // Its context and speed, once its first request has finished (the mock's
-    // eight seconds). Both are the child's own figures, mirrored onto the
+    // Its context and speed, once its first request has finished (fourteen
+    // seconds). Both are the child's own figures, mirrored onto the
     // parent's stream: the parent is doing nothing but waiting.
     await waitForFreshText(`${card}.context`, '% context', 40_000);
     await waitForFreshText(`${card}.speed`, 'tok/s', 10_000);
     // Counted from its real start: by the time its first request has
-    // finished it has been running for the mock's eight seconds. ("Contains
+    // finished it has been running for those fourteen seconds. ("Contains
     // an s" passed for a counter stuck at 0.0s.)
     const sinceStart = (Date.now() - child.started_at) / 1000;
     const shown = await readElapsed(`${card}.elapsed`);
-    expect(shown).toBeGreaterThanOrEqual(7);
+    expect(shown).toBeGreaterThanOrEqual(13);
     expect(Math.abs(shown - sinceStart)).toBeLessThan(5);
     // The parent is still running: its own header says so.
     await waitForTextIn('agent.run.status', 'Running');
@@ -179,10 +180,7 @@ describe('sub-agents', () => {
     await tap(`${card}.chevron`);
     await waitForVisible('subagent.panel');
     await waitForFreshText('subagent.panel.status', 'Running');
-    // The task it was handed, and the tool call it has made since.
-    await waitForTextIn('subagent.panel.messageList', 'take your time and survey in passes');
-    // Marked as the agent's: nobody typed a sub-agent's task.
-    await waitForVisible('chat.message.fromAgent');
+    // A tool call it has made, at the end the list opens on.
     await waitForTextIn('subagent.panel.messageList', 'todo_write', 20_000);
     await waitForFreshText('subagent.panel.context', '% context');
     await shot('subagent-panel-running');
@@ -191,6 +189,11 @@ describe('sub-agents', () => {
     await tap('subagent.panel.stop');
     await waitForFreshText('subagent.panel.status', 'Stopped', 30_000);
     await shot('subagent-panel-stopped');
+    // The task it was handed, marked as the agent's: nobody typed it. Looked for
+    // last, and scrolled back to: a slow phone opens the panel after enough
+    // steps to have pushed it off the screen.
+    await scrollThreadBackTo('chat.message.fromAgent');
+    await waitForTextIn('subagent.panel.messageList', 'take your time 14000 and survey in passes');
     await waitForStatus(creds, convId, child, 'cancelled');
     await tap('subagent.close');
     await waitForAbsent('subagent.panel.stop');
@@ -206,13 +209,13 @@ describe('sub-agents', () => {
     // None of the child's transcript is in the parent's thread.
     if (platform() === 'web' || platform() === 'electron') {
       const parent = await browser.$('[data-testid="chat.messageList"]').getText();
-      expect(parent).not.toContain('take your time and survey in passes');
+      expect(parent).not.toContain('take your time 14000 and survey in passes');
     }
     await shot('subagent-card-stopped');
   });
 
   it('lists the thread’s sub-agents from the ⋮ menu, running first, and stops one from its card', async function () {
-    this.timeout(3 * 60_000);
+    this.timeout(5 * 60_000);
 
     await startNewAgentRun();
     await tap('agent.mode.auto');
@@ -370,13 +373,13 @@ describe('sub-agents', () => {
   });
 
   it('keeps the plan from opening over a sub-agent’s panel, and opens it when the panel closes', async function () {
-    this.timeout(3 * 60_000);
+    this.timeout(5 * 60_000);
 
     await startNewAgentRun();
     await tap('agent.mode.planning');
     // A planning run that hands off an investigation and then plans. The
-    // child takes the mock's eight seconds, which is the time to open it in.
-    const convId = await sendInNewRun(creds, 'Use a sub-agent: take your time and say the survey is done');
+    // child takes fourteen seconds, which is the time to open it in.
+    const convId = await sendInNewRun(creds, 'Use a sub-agent: take your time 14000 and say the survey is done');
     const [child] = await waitForSubAgents(creds, convId, 1);
     if (platform() === 'ios') {
       await openSubAgentsList();
@@ -443,7 +446,7 @@ describe('sub-agents', () => {
   });
 
   it('asks for a sub-agent’s approval where the parent’s would be, naming it; denying reaches the child', async function () {
-    this.timeout(3 * 60_000);
+    this.timeout(5 * 60_000);
 
     await startNewAgentRun();
     await tap('agent.mode.manual');
@@ -555,7 +558,7 @@ describe('sub-agents', () => {
   });
 
   it('shows a routine’s sub-agent, and its approval, on the routine’s chat', async function () {
-    this.timeout(3 * 60_000);
+    this.timeout(5 * 60_000);
 
     // A routine set to Manual, so its sub-agent asks before it writes — on
     // the bar chat uses, which is what "the same way as the parent's" means
@@ -605,7 +608,7 @@ describe('sub-agents', () => {
   it('lets the model for sub-agents be chosen in settings, and a sub-agent then runs on it', async function () {
     // The model list is a Modal, which XCUITest cannot reach into; the setting
     // itself is covered there through the API below.
-    this.timeout(3 * 60_000);
+    this.timeout(5 * 60_000);
 
     await openSettings();
     // Both the settings row and the Sub-agents section are below the fold on
@@ -661,11 +664,11 @@ describe('sub-agents', () => {
   });
 
   // Last on purpose: on iOS the case that used to follow it (the plan one,
-  // which has eight seconds to open a panel) then found the ⋮ menu would not
+  // which has seconds to open a panel) then found the ⋮ menu would not
   // open. Not understood; it does not happen on the other platforms, and
   // every case before this one is unaffected.
   it('counts a queued sub-agent\'s wait, then its running time from when it got a slot', async function () {
-    this.timeout(4 * 60_000);
+    this.timeout(5 * 60_000);
 
     await goToSurface('agent');
     await startNewAgentRun();
@@ -695,12 +698,12 @@ describe('sub-agents', () => {
     const sinceCreated = (Date.now() - quick.started_at) / 1000;
     expect(Math.abs((await readElapsed(`${card}.elapsed`)) - sinceCreated)).toBeLessThan(5);
 
-    // Given a slot once the slow one finishes (seven eight-second requests):
+    // Given a slot once the slow one finishes (seven requests of fourteen seconds):
     // the counter starts again from there. It used to carry the whole wait
     // over, and read "Running 60s" the moment the child began. Its own one
-    // request takes eight seconds, which is the window to look in.
+    // request takes fourteen seconds, which is the window to look in.
     await waitForFreshText(`${card}.status`, 'Running', 120_000);
-    expect(await readElapsed(`${card}.elapsed`)).toBeLessThan(6);
+    expect(await readElapsed(`${card}.elapsed`)).toBeLessThan(15);
     await shot('subagent-card-just-admitted');
 
     // Finished: its length is its running time, not its wait.

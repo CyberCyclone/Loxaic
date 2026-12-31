@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { v4 as uuid } from "uuid";
 import { and, db, eq, inArray } from "@loxaic/db";
-import { conversations, messages, runReviews, usageRecords, user, userPrefs } from "@loxaic/db/schema";
+import { commandRules, conversations, messages, runReviews, usageRecords, user, userPrefs } from "@loxaic/db/schema";
 import {
   PLAN_ACCEPTED_MESSAGE,
   SUBAGENT_TOOL_NAME,
@@ -14,7 +14,9 @@ import {
   type StreamEventKind,
 } from "@loxaic/types";
 import { getStreamBroker, initStreamBroker } from "../../index.ts";
-import { getRunByConversation, setRunLimits } from "../../registry.ts";
+import { getRun, getRunByConversation, setRunLimits } from "../../registry.ts";
+import { followStream } from "../../device-presence.ts";
+import { answerDeviceRequest } from "../../../ws/run-actions.ts";
 import { startAgentRun } from "../agentRun.ts";
 import { startChatRun } from "../chatRun.ts";
 import { __resetMockScenariosForTest } from "../../../inference/mock-scenarios.ts";
@@ -71,6 +73,7 @@ describe("progress review", () => {
       await db.delete(conversations).where(eq(conversations.id, id));
     }
     await db.delete(userPrefs).where(eq(userPrefs.userId, userId));
+    await db.delete(commandRules).where(eq(commandRules.userId, userId));
     await db.delete(user).where(eq(user.id, userId));
     delete process.env.MOCK_SCENARIOS_FILE;
     __resetMockScenariosForTest();
@@ -337,6 +340,27 @@ describe("progress review", () => {
     expect(record.digest).toContain(`${PLAN_ACCEPTED_MESSAGE}\n\nThe plan that message accepts:\n1. Tokens\n2. The toggle`);
     expect(record.digest).toContain("What the user first asked in this conversation:\nAdd a dark mode");
     expect(record.digest).not.toContain("local-time");
+  });
+
+  it("keeps the place a chat's sender shared out of the check", async () => {
+    useScenarios([{ match: "where am i", steps: [{ tool: "get_location", args: {} }, ...steps(3)], finalText: "[Mock] there.\n" }]);
+    const { streamId, conversationId } = await startChatRun({ userId, content: "where am i", model: MODEL, localTime: { tz: "Australia/Brisbane" } });
+    convIds.push(conversationId);
+    const release = followStream(userId, streamId);
+    try {
+      await waitFor("the location request", () => (getRun(streamId)?.deviceRequests?.size ?? 0) > 0);
+      const [callId] = [...(getRun(streamId)?.deviceRequests?.keys() ?? [])];
+      await answerDeviceRequest(userId, { stream_id: streamId, call_id: callId, outcome: "shared", location: { lat: -27.4679, lon: 153.0281 }, tz: "Australia/Brisbane" });
+      await waitFor("the run to end", () => getRunByConversation(conversationId) === undefined);
+    } finally {
+      release();
+    }
+
+    // The model was told it: that is what the check must not repeat.
+    expect(JSON.stringify((await rowsOf(conversationId)).map((r) => r.content))).toContain("Approximate location: Brisbane");
+    const [record] = await recordsOf(conversationId);
+    expect(record.digest).toContain("ok: «Shared their location.»");
+    expect(record.digest).not.toContain("Brisbane");
   });
 
   it("redirects a run as often as it takes, and lets it finish", async () => {
@@ -725,6 +749,19 @@ describe("progress review", () => {
     expect(childRows.filter((r) => r.authorType === "tool")).toHaveLength(7);
     expect(textOf(childRows.at(-1)?.content)).toContain("child finished its work");
     expect((await getStreamBroker().getMeta(streamId))?.status).toBe("complete");
+  });
+
+  it("tells the reviewer of the sub-agents that ran and not of the commands that were refused", async () => {
+    await db.insert(commandRules).values({ userId, pattern: "touch *", action: "deny", source: "settings" });
+    const bash = { tool: "bash", args: { command: "touch a.txt" } };
+    const sub = { tool: SUBAGENT_TOOL_NAME, args: { description: "Dig", prompt: "look around" } };
+    useScenarios([{ match: "review-stuck: hand off", steps: [...steps(3), sub, bash, bash, ...steps(3)], finalText: "[Mock] never reached.\n" }]);
+    const convId = await newConversation();
+    await run("review-stuck: hand off", convId);
+    const [, second] = await recordsOf(convId);
+    expect(second.digest).toContain("it also ran 1 sub-agent, and what those changed is not known here");
+    // Both were refused by the rule, which the steps below it still show.
+    expect(second.digest.match(/- bash /g)).toHaveLength(2);
   });
 
   it("redirects a stuck sub-agent, then has it report, and its parent carries on", async () => {

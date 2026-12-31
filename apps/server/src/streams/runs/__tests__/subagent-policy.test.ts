@@ -15,6 +15,7 @@ import {
   offersModelChoice,
   subagentOutcome,
   unansweredReport,
+  unfinishedReport,
   subagentModelFor,
   subagentResultText,
   type SubagentModelPolicy,
@@ -161,6 +162,48 @@ describe("a child's ending, as the parent's tool result", () => {
     expect(outcome.output).toContain("never wrote one");
     expect(outcome.output).toContain("The cap is 80%.");
     expect(subagentOutcome({ description: "Audit", status: "complete", text: "found it", unanswered: false }).ok).toBe(true);
+  });
+});
+
+describe("unfinishedReport", () => {
+  it("hands on what work is left, in order, under what became of the run", () => {
+    const text = unfinishedReport(["First.", "", "Then."]);
+    expect(text).toMatch(/Nothing in words: .*never wrote one\..*:\n\nFirst\.\n\nThen\.$/s);
+    const outcome = subagentOutcome({ description: "Audit", status: "error", text, error: "the connection dropped." });
+    expect(outcome.ok).toBe(false);
+    expect(outcome.output).toContain("This sub-agent failed: the connection dropped. What it had written so far:\n\nNothing in words: it was told");
+    expect(outcome.output).toContain("First.");
+  });
+  it("keeps the end of each part when they do not all fit, in whole characters", () => {
+    // Three bytes a character: what one reply carries is more than a report holds.
+    const part = (n: number) => `第${"思".repeat(9_000)}結論${String(n)}`;
+    for (const [text, ends] of [
+      [unfinishedReport([part(1), part(2)]), ["結論1", "結論2"]],
+      [unansweredReport({ reason: "Why.", carried: part(1) }), ["結論1"]],
+    ] as const) {
+      const { output } = subagentOutcome({ description: "Audit", status: "error", text, error: "the connection dropped." });
+      for (const end of ends) expect(output).toContain(`思${end}`);
+      expect(output).toContain("[Only the end of this is kept] […] 思");
+      expect(output).not.toContain("\uFFFD");
+      expect(output).not.toContain("reply was cut here");
+    }
+  });
+  it("keeps the conclusion under a long reason, and everything that fits", () => {
+    const { output } = subagentOutcome({ description: "Audit", status: "complete", unanswered: true, text: unansweredReport({ reason: "因".repeat(500), carried: `${"思".repeat(6_000)}結論` }) });
+    expect(output).toContain("思結論");
+    expect(output).not.toContain("reply was cut here");
+    // Together under the limit: a long part is not cut because it is not alone.
+    const long = "я".repeat(6_000);
+    expect(unfinishedReport([long, "Short."]).endsWith(`:\n\n${long}\n\nShort.`)).toBe(true);
+    // Over it, a short part leaves its room to the long one.
+    const over = unfinishedReport(["я".repeat(9_000), "Short."]);
+    expect(Buffer.byteLength(over)).toBeGreaterThan(MAX_SUBAGENT_RESULT_BYTES - 10);
+    expect(Buffer.byteLength(over)).toBeLessThanOrEqual(MAX_SUBAGENT_RESULT_BYTES);
+    expect(over.endsWith("я\n\nShort.")).toBe(true);
+  });
+  it("still says it never answered when no work is left", () => {
+    expect(unfinishedReport([])).toBe("Nothing in words: it was told to give its final answer and never wrote one.");
+    expect(unfinishedReport(["", ""])).toBe(unfinishedReport([]));
   });
 });
 

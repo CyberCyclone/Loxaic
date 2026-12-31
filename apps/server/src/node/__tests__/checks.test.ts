@@ -74,6 +74,9 @@ describe("checkCompleteParams", () => {
     for (const bad of [null, 5, {}, { tokens: 0 }, { tokens: 1.5 }, { tokens: "9" }, { tokens: 9, message: 1 }, { tokens: 9, message: "x".repeat(1_001) }]) {
       refusal(() => checkCompleteParams({ ...base, thinkingBudget: bad }));
     }
+    // Whole numbers no llama.cpp reads as the number they are.
+    expect(checkCompleteParams({ ...base, thinkingBudget: { tokens: 1_000_000 } }).options.thinkingBudget).toEqual({ tokens: 1_000_000 });
+    for (const tokens of [1_000_001, 2 ** 40, 1e300]) refusal(() => checkCompleteParams({ ...base, thinkingBudget: { tokens } }));
     // Never inside `thinking`, where a device from before this refuses it.
     refusal(() => checkCompleteParams({ ...base, thinking: { thinking_budget_tokens: 256 } }));
   });

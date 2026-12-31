@@ -302,6 +302,8 @@ export interface SubagentOutcome {
   /** The tool result the parent's model reads, and that is persisted. */
   output: string;
   ok: boolean;
+  /** The child ran, however it ended; not set for one that never started. */
+  ran?: true;
 }
 
 /** What the parent is told when a finished child's reply could not be read. */
@@ -329,11 +331,13 @@ export function subagentOutcome(input: {
     return {
       output: subagentResultText({ description: input.description, status: "error", text: "", error: SUBAGENT_REPORT_UNREAD }),
       ok: false,
+      ran: true,
     };
   }
   return {
     output: subagentResultText({ description: input.description, status: input.status, text: input.text ?? "", error: input.error }),
     ok: input.status === "complete" && !input.unanswered,
+    ran: true,
   };
 }
 
@@ -345,7 +349,50 @@ export function subagentOutcome(input: {
  */
 export function unansweredReport(note: { reason: string; carried?: string }): string {
   const head = `This sub-agent was told to give its final answer and never wrote one, so it was ended. The check that ended it said: ${note.reason}`;
-  return note.carried ? `${head}\n\nThe note that ended it, written to the sub-agent, shows where its work had got to:\n\n${note.carried}` : head;
+  return note.carried ? withWork(`${head}\n\nThe note that ended it, written to the sub-agent, shows where its work had got to:`, [note.carried]) : head;
+}
+
+/**
+ * What the parent reads for a child that was told to give its final answer and
+ * whose run ended without one and without a closing note: it failed, it was
+ * stopped, or its last reply was a tool call. `carried` is the work that is
+ * left, oldest first. Goes under `subagentResultText`'s own words on how the
+ * run ended. Pure, like the one above.
+ */
+export function unfinishedReport(carried: readonly string[]): string {
+  const work = carried.filter((part) => part !== "");
+  const head = "Nothing in words: it was told to give its final answer and never wrote one";
+  return work.length === 0 ? `${head}.` : withWork(`${head}. This, written to the sub-agent, shows where its work had got to:`, work);
+}
+
+/**
+ * `head`, then each part of a child's work, within what a parent is given
+ * (`MAX_SUBAGENT_RESULT_BYTES`). Kept to here, because that cap keeps a report's
+ * start, and carried work has its conclusions, and its newest part, at the end.
+ * Only what does not fit is cut, and the room a short part leaves goes to the
+ * longer ones.
+ */
+function withWork(head: string, parts: readonly string[]): string {
+  const size = (s: string): number => Buffer.byteLength(s, "utf8");
+  let room = MAX_SUBAGENT_RESULT_BYTES - size(head) - 2 * parts.length;
+  const fitted = [...parts];
+  // Shortest first, so what each leaves is known before the next one's share.
+  const order = parts.map((_, i) => i).sort((a, b) => size(parts[a]) - size(parts[b]));
+  order.forEach((i, done) => {
+    fitted[i] = endUtf8(parts[i], Math.floor(room / (order.length - done)));
+    room -= size(fitted[i]);
+  });
+  return [head, ...fitted].join("\n\n");
+}
+
+/** The end of `text`, cut at a character boundary to `maxBytes` or less. */
+function endUtf8(text: string, maxBytes: number): string {
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= maxBytes) return text;
+  const mark = "[Only the end of this is kept] […] ";
+  let start = bytes.length - maxBytes + Buffer.byteLength(mark);
+  while (start < bytes.length && (bytes[start] & 0xc0) === 0x80) start++;
+  return mark + bytes.subarray(start).toString("utf8");
 }
 
 /** Cuts at a character boundary at or below `maxBytes`, saying so. */

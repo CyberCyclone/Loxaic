@@ -28,6 +28,7 @@ import {
   type ToolNotice,
   type ToolPermission,
   LOCATION_TOOL_NAME,
+  type LocationOutcome,
   type ToolDeviceInfo,
 } from "@loxaic/types";
 import {
@@ -135,17 +136,21 @@ import {
   reviewTask,
   taskEntries,
   unattendedRunLimitMs,
-  ANSWER_THINKING,
   ANSWER_UNWRITTEN_REASON,
-  LAST_ANSWER_THINKING,
   answerOverdue,
+  answerThinkingBudget,
   answerThinkingChars,
   answerWritten,
   carriedReply,
+  toolLabel,
+  gotAsFar,
+  keepsThinkingLevel,
   type DigestStep,
   type ReviewDecision,
   type ReviewPrefs,
+  type TypedMessage,
   type WritingCall,
+  typedText,
 } from "./progress-review.ts";
 import { recordRunReview } from "./run-reviews.ts";
 import { streamForcingTool } from "./forced-tool.ts";
@@ -921,6 +926,12 @@ export async function runToolLoop(ctx: {
     // routine: each is reviewed whatever its user's settings say, and held to
     // a ceiling on its working time besides.
     const unattended = ctx.role !== undefined || ctx.subagents?.routine === true;
+    // Whether the backend ends a reply's thinking at a budget, as a local
+    // runtime does. Read again before every request (`readModel`), because an
+    // added llama.cpp says what it is only once it has a model loaded, which
+    // this run's first request may be what does. Never taken back: a lookup
+    // that fails says nothing about the backend.
+    const backend = { capsThinking: thinkingInfo?.nativeRuntime ?? false };
     reviewer = new ProgressReviewer({
       userId,
       prefs: reviewPrefs,
@@ -932,7 +943,14 @@ export async function runToolLoop(ctx: {
       task: reviewTask(taskEntries(history.messages, history.typed)),
       todos: newestTodos(history.messages),
       // As little thinking as the model allows: a verdict, not a project.
-      own: { model, providerId, thinking: thinkingFields(thinkingInfo?.thinking, LEAST_EFFORT), capsThinking: thinkingInfo?.nativeRuntime ?? false },
+      own: {
+        model,
+        providerId,
+        thinking: thinkingFields(thinkingInfo?.thinking, LEAST_EFFORT),
+        get capsThinking() {
+          return backend.capsThinking;
+        },
+      },
       // What its person chose for reviews, if it can be used right now: a
       // device that is offline, or someone else's, leaves the run's own.
       pick: async () => {
@@ -942,7 +960,9 @@ export async function runToolLoop(ctx: {
           if (await isOnOthersDevice(choice.model, userId)) return null;
           await assertModelUsable(choice.model, { userId });
         }
-        return reviewerTarget(choice, userId);
+        const target = await reviewerTarget(choice, userId);
+        // The run's own backend is known better here than by one more lookup.
+        return choice.model === model ? { ...target, capsThinking: target.capsThinking || backend.capsThinking } : target;
       },
       runSignal: abort.signal,
       workedMs: () => Date.now() - workStartedAt - heldSlot.parkedMs(),
@@ -1036,7 +1056,7 @@ export async function runToolLoop(ctx: {
     //
     // Nothing reviews a run once it is told to answer, so the answering
     // request is bounded here. A local runtime ends its thinking at
-    // `ANSWER_THINKING` and has it answer. Behind that, and for every other
+    // `answerThinkingBudget` and has it answer. Behind that, and for every other
     // backend, thinking past `answerThinkingChars()` with not a word written
     // cuts the request (in the loop below), and a reply that ends with no
     // words gets no further either. Then one last request, always, and after
@@ -1044,41 +1064,44 @@ export async function runToolLoop(ctx: {
     //
     // The last request asks for less thinking: by a small budget where the
     // backend keeps to one, which leaves the prompt as it was, and otherwise
-    // by the least level the model allows. A level costs more: with llama.cpp
-    // it is rendered into the prompt (`thinkingFields`), and a template that
-    // puts it in the system prompt re-reads the whole conversation when it
-    // changes. A backend that ran past the first budget does not keep to one
-    // (`budgetIgnored`), so it gets the level as well.
+    // by the least level the model allows (`keepsThinkingLevel`). A level can
+    // cost more: with llama.cpp it is rendered into the prompt
+    // (`thinkingFields`), and a template that puts it in the system prompt
+    // re-reads the whole conversation when it changes.
     const leastThinkingBody = thinkingFields(thinkingInfo?.thinking, "None");
-    const capsThinking = thinkingInfo?.nativeRuntime ?? false;
     // Set once the last request has been asked for. In an object: it is set
     // from the closure below, which the type checker cannot see into from
     // the request loop.
-    const lastAnswer = { asked: false, budgetIgnored: false };
-    // The newest work an answering reply left behind, for the closing note
-    // when the last reply leaves none of its own.
-    let answerCarried = "";
+    const lastAnswer = { asked: false, keepLevel: false };
+    // The work an answering reply left behind, for the closing note: of the two,
+    // the one that got further (`gotAsFar`). A last reply held to a small
+    // budget leaves a few lines, which must not stand in for all the first one
+    // thought.
+    let answerCarried = { text: "", thinking: "" };
     /**
      * An answering reply that came to nothing: `reply` cut short, or ended,
-     * without a word. True when the run goes on to its last request; false
-     * when it has ended here, and the caller leaves the loop.
+     * without a word (`cut` when it was still thinking then). True when the
+     * run goes on to its last request; false when it has ended here, and the
+     * caller leaves the loop.
      */
-    const answerUnwritten = async (reply: { text: string; thinking: string }, after: string, usage?: TurnUsage): Promise<boolean> => {
+    const answerUnwritten = async (reply: { text: string; thinking: string; cut: boolean }, after: string, usage?: TurnUsage): Promise<boolean> => {
       const carried = carriedReply(reply);
-      if (carried) answerCarried = carried;
+      if (gotAsFar(reply, answerCarried)) answerCarried = reply;
       if (isAborted(abort)) {
         await producer.end("cancelled");
         return false;
       }
       if (!lastAnswer.asked) {
         lastAnswer.asked = true;
+        const canTurnOff = thinkingInfo?.thinking?.levels.includes("None") ?? false;
+        lastAnswer.keepLevel = backend.capsThinking && keepsThinkingLevel({ thinking: reply.thinking, cut: reply.cut, canTurnOff });
         await persistServerNote(progressNoteText("answer", ANSWER_UNWRITTEN_REASON, carried), after);
         return true;
       }
       // Asked to answer and did not: the thread says so, and so does the
       // next turn's prompt. For a sub-agent this note is its report
       // (`finalText` in subagentRun.ts).
-      await persistServerNote(progressNoteText("ended", answerReason, answerCarried), after);
+      await persistServerNote(progressNoteText("ended", answerReason, carriedReply(answerCarried)), after);
       await db
         .update(conversations)
         .set({ activeLeafId: parentId, updatedAt: new Date() })
@@ -1130,6 +1153,7 @@ export async function runToolLoop(ctx: {
           // while that run holds an inference slot that may be the deployment's
           // only one.
           const info = await modelRunInfo(model);
+          if (info?.nativeRuntime) backend.capsThinking = true;
           return {
             windowTokens: info?.windowTokens ?? null,
             loadingModel: !!info && !info.loaded,
@@ -1340,7 +1364,7 @@ export async function runToolLoop(ctx: {
       // call is run and announced only once it is whole.
       const callsSoFar = new Map<number, WritingCall>();
       let writingSaidAt = 0;
-      const writingCall = (): WritingCall | undefined => [...callsSoFar.values()].at(-1);
+      const writingCalls = (): WritingCall[] => [...callsSoFar.values()];
       let toolCalls: ToolCall[] = [];
       const streamedBlocks = (): ContentBlock[] => {
         const out: ContentBlock[] = [];
@@ -1401,7 +1425,7 @@ export async function runToolLoop(ctx: {
       let answerCut = false;
       // The review's time cadence, and an unattended run's ceiling, do not
       // wait for this reply to end: it may take an hour, or never end.
-      const stopWatching = reviewer.watchRequest(() => ({ text, thinking, call: writingCall(), startedAt: requestStartedAt }));
+      const stopWatching = reviewer.watchRequest(() => ({ text, thinking, calls: writingCalls(), startedAt: requestStartedAt }));
       try {
         // markBackendErrors is what separates the backend's words from ours:
         // only what the stream itself throws is stored as the reason, since
@@ -1417,8 +1441,8 @@ export async function runToolLoop(ctx: {
             : forceTool
               ? { toolChoice: "required" as const }
               : {}),
-          thinking: lastAnswer.asked && (!capsThinking || lastAnswer.budgetIgnored) ? leastThinkingBody : thinkingBody,
-          ...(answerNow && capsThinking ? { thinkingBudget: lastAnswer.asked ? LAST_ANSWER_THINKING : ANSWER_THINKING } : {}),
+          thinking: lastAnswer.asked && !lastAnswer.keepLevel ? leastThinkingBody : thinkingBody,
+          ...(answerNow && backend.capsThinking ? { thinkingBudget: answerThinkingBudget(lastAnswer.asked) } : {}),
           reportProgress,
           reportToolArgs: true,
           conversationId: convId,
@@ -1453,12 +1477,11 @@ export async function runToolLoop(ctx: {
             producer.emit({ kind: "thinking.delta", message_id: assistantMsgId, text: event.content });
             if (answerNow && !answerCut && answerOverdue({ text, thinking }, answerBudget)) {
               answerCut = true;
-              lastAnswer.budgetIgnored = true;
               interrupt.abort();
             }
           } else if (event.type === "tool_args") {
-            const call = callsSoFar.get(event.index) ?? { tool: event.tool, text: "" };
-            call.tool = event.tool;
+            const call = callsSoFar.get(event.index) ?? { tool: "", text: "" };
+            call.tool = toolLabel(event.tool);
             call.text += event.content;
             callsSoFar.set(event.index, call);
             // Once a second, from a second in: most calls are whole by then.
@@ -1517,10 +1540,10 @@ export async function runToolLoop(ctx: {
           });
           streamingMsgId = null;
           if (!decision) {
-            if (await answerUnwritten({ text, thinking }, assistantMsgId)) continue;
+            if (await answerUnwritten({ text, thinking, cut: true }, assistantMsgId)) continue;
             break;
           }
-          await writeProgressNote(decision, assistantMsgId, carriedReply({ text, thinking, call: writingCall() }));
+          await writeProgressNote(decision, assistantMsgId, carriedReply({ text, thinking, calls: writingCalls() }));
           answerNow = decision.action === "answer";
           continue;
         }
@@ -1712,7 +1735,10 @@ export async function runToolLoop(ctx: {
           const spelledOut = text.trim() !== "";
           if (spelledOut) await db.update(messages).set({ status: "cancelled" }).where(eq(messages.id, assistantMsgId));
           producer.emit({ kind: "message.end", message_id: assistantMsgId, status: spelledOut ? "cancelled" : "complete", usage: iterationUsage });
-          if (await answerUnwritten({ text, thinking }, assistantMsgId, iterationUsage)) continue;
+          // Stopped by the backend's own length limit before a word: it did
+          // not stop thinking by itself.
+          const cut = doneResult?.finishReason === "length" && !spelledOut;
+          if (await answerUnwritten({ text, thinking, cut }, assistantMsgId, iterationUsage)) continue;
           break;
         }
         await endTurnComplete(assistantMsgId);
@@ -1776,6 +1802,9 @@ export async function runToolLoop(ctx: {
       // The outcomes of this message's sub-agent calls, by call index. Filled
       // in one go at the first of them — see `runSubagentGroup`.
       let subagentOutcomes: Map<number, SubagentOutcome> | null = null;
+      // The calls whose tool began, for the review: a denied command, or a
+      // sub-agent over the limit, has done nothing.
+      const startedCalls = new Set<string>();
       // Handed to the first built-in tool that runs, once (runOneToolCall).
       let todoReminderDue = todoStaleness.due(toolCalls.map((c) => c.function.name));
       const takeTodoReminder = (): string | null => {
@@ -1930,6 +1959,7 @@ export async function runToolLoop(ctx: {
               location: { scheduled: ctx.scheduled === true, memo: locationMemo },
               isolation: runIsolation,
               check: { model, refusals: checkRefusals },
+              onStart: () => startedCalls.add(call.id),
             },
             call,
           );
@@ -2045,16 +2075,18 @@ export async function runToolLoop(ctx: {
       // and after the abort check, so a stop pressed during the last tool is
       // not answered with a review.
       {
-        const results = new Map<string, { output: string; ok: boolean }>();
+        const results = new Map<string, { output: string; ok: boolean; location?: LocationOutcome }>();
         for (const block of resultBlocks) {
-          if (block.kind === "tool_result") results.set(block.call_id, { output: block.output, ok: block.ok ?? false });
+          if (block.kind === "tool_result") results.set(block.call_id, { output: block.output, ok: block.ok ?? false, location: block.device?.outcome });
         }
         const step: DigestStep = {
-          calls: toolCalls.map((c) => ({
+          calls: toolCalls.map((c, i) => ({
             tool: c.function.name,
             args: c.function.arguments,
             result: results.get(c.id)?.output ?? "",
             ok: results.get(c.id)?.ok ?? false,
+            location: results.get(c.id)?.location,
+            ...(startedCalls.has(c.id) || subagentOutcomes?.get(i)?.ran || results.get(c.id)?.ok ? {} : { notStarted: true }),
           })),
           toolMs: Math.max(0, Date.now() - toolsStartedAt - (heldSlot.parkedMs() - parkedBefore)),
           thinkingChars: thinking.length,
@@ -2328,6 +2360,8 @@ async function runOneToolCall(
     /** What the permission check sends: this run's model, tools and thinking
      * fields, and the calls of this message still without a result. */
     check: PermissionCheckContext;
+    /** Called as a built-in tool begins, past every refusal and question. */
+    onStart: () => void;
   },
   call: ToolCall,
 ): Promise<{
@@ -2615,6 +2649,7 @@ async function runOneToolCall(
   }
 
   const writeHandle = handle;
+  ctx.onStart();
   const result: ToolResult = await executeTool(
     handle,
     builtinName,
@@ -3583,9 +3618,10 @@ export async function loadHistory(conversationId: string): Promise<{
   /** The tool results among `messages` that carry a stale-todo reminder, by
    * the stored `todo_reminder`: a tool's own output can say anything. */
   reminded: ReadonlySet<ChatMessage>;
-  /** What the person typed in each user message that Loxaic put something
-   * ahead of (`noticesOf`), for whatever reads their words and not the prompt. */
-  typed: ReadonlyMap<ChatMessage, string>;
+  /** What the person sent in each user message that Loxaic put something ahead
+   * of (`noticesOf`) or that has attachments, for whatever reads their words
+   * and not the prompt. */
+  typed: ReadonlyMap<ChatMessage, TypedMessage>;
 }> {
   const { summaryRow, replayable } = await historyWindow(conversationId);
   const summaryText = summaryRow?.text ?? null;
@@ -3644,7 +3680,7 @@ export async function loadHistory(conversationId: string): Promise<{
 
   const out: ChatMessage[] = [];
   const reminded = new Set<ChatMessage>();
-  const typed = new Map<ChatMessage, string>();
+  const typed = new Map<ChatMessage, TypedMessage>();
   for (const row of complete) {
     const blocks = (row.content ?? []) as ContentBlock[];
 
@@ -3667,7 +3703,10 @@ export async function loadHistory(conversationId: string): Promise<{
         out.push({ role: "user", content: notice ? (text ? `${notice}\n\n${text}` : notice) : text });
       }
       const pushed = out.at(-1);
-      if (notice && pushed) typed.set(pushed, text);
+      if (pushed && (notice || atts.length > 0)) {
+        const skill = skillTextOf(blocks);
+        typed.set(pushed, { text: typedText(text, atts), ...(skill ? { skill } : {}) });
+      }
       continue;
     }
 
@@ -3719,10 +3758,16 @@ function noticesOf(blocks: ContentBlock[]): string {
   const notices = blocks
     .filter((b) => b.kind === "instructions_update" || b.kind === "skills_update")
     .map((b) => (b as { text: string }).text);
-  const invoked = blocks
+  const invoked = skillTextOf(blocks);
+  return [...sent, ...notices, ...(invoked ? [invoked] : [])].join("\n\n");
+}
+
+/** The instructions of the skill a message invoked, or "". */
+function skillTextOf(blocks: ContentBlock[]): string {
+  return blocks
     .filter((b): b is Extract<ContentBlock, { kind: "skill" }> => b.kind === "skill")
-    .map((b) => b.text);
-  return [...sent, ...notices, ...invoked].join("\n\n");
+    .map((b) => b.text)
+    .join("\n\n");
 }
 
 function textOf(blocks: ContentBlock[]): string {

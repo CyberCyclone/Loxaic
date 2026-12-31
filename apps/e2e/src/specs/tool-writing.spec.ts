@@ -4,7 +4,7 @@
  * which a run looked stopped. The thread says which call is being written, and
  * how much of it so far.
  *
- * The mock takes eight seconds over one call ("write the long call out
+ * The mock takes twenty seconds over one call ("write the long call out
  * slowly"), which needs no sandbox and no approval.
  */
 import { $, browser } from '@wdio/globals';
