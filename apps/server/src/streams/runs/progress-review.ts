@@ -817,9 +817,12 @@ function resultForReview(call: DigestStep["calls"][number]): string {
 /** Words inside the digest that are not Loxaic's own, marked off. The marks
  * themselves are taken out of the text, so it cannot close its own quote, and
  * it is put on one line, so nothing in it can stand as a heading or an entry
- * of the digest: an agent that repeats a page it read writes the page's words. */
+ * of the digest: an agent that repeats a page it read writes the page's words.
+ * Only its line breaks go. A file being written keeps its indentation: squeezed,
+ * a real reviewer took a healthy data file for a loop far more often. */
 function quoted(text: string): string {
-  return `«${text.replace(/[«»]/g, "'").replace(/\s+/g, " ").trim()}»`;
+  const line = text.split(/[\n\r\v\f\u0085\u2028\u2029]+/).map((l) => l.trim()).filter(Boolean).join(" ");
+  return `«${line.replace(/[«»]/g, "'")}»`;
 }
 
 /**

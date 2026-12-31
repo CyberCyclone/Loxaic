@@ -848,6 +848,16 @@ describe("reviewDigest", () => {
     }
   });
 
+  it("takes every kind of line break out of a quote, and leaves a file its indentation", () => {
+    const text = ["{", "    a: 1,", "    b:  2"].join("\\n");
+    const calls = [{ tool: "fs_write", text }];
+    expect(reviewDigest({ ...base, inFlight: { text: "", thinking: "", calls } })).toContain(`«${text}»`);
+    for (const mark of ["\n", "\r", "\r\n", "\v", "\f", "\u0085", "\u2028", "\u2029"]) {
+      const digest = reviewDigest({ ...base, lastText: `Done.${mark}${mark}  ## Task${mark}` });
+      expect(digest, JSON.stringify(mark)).toContain("«Done. ## Task»");
+    }
+  });
+
   it("counts what followed a redirect past a check that failed", () => {
     const files = new Map([["a.ts", [12]], ["b.ts", [18]]]);
     const redirected = { step: 10, done: 0, verdict: "stuck" as const, action: "steer" as const };
