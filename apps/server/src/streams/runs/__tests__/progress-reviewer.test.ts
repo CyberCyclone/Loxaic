@@ -6,6 +6,7 @@ import { __resetSchedulerForTest, resetSlotProbe, schedulerState, tryAcquireRevi
 import { reportBackendSlots } from "../../../inference/__tests__/fake-backend-slots.ts";
 import {
   DEFAULT_REVIEW_PROMPT,
+  DIGEST_PAST_REVIEWS,
   LONG_CALL_CHARS,
   PAUSED_STEP_REVIEW_MAX_CONTEXT,
   ProgressReviewer,
@@ -332,7 +333,7 @@ describe("ProgressReviewer", () => {
         m.record([file()]);
         return m;
       }],
-      ["it was told only the name of", async () => {
+      ["it was shown only a little of", async () => {
         const calls = [file(), { tool: "bash", args: args("", LONG_CALL_CHARS) }];
         const m = await checkedWhile(calls, LONG_CALL_CHARS);
         m.stop();
@@ -361,7 +362,7 @@ describe("ProgressReviewer", () => {
     });
   });
 
-  it.each([[true, "ok: «Shared their location.»"], [false, "failed: «Did not share their location.»"]])("never tells the reviewer where the person is (shared: %s)", async (ok, said) => {
+  it.each([[true, "ok: «Shared their location.»"], [false, "failed: «Did not share their location.»"]])("gives the reviewer no location result, only whether one was shared (shared: %s)", async (ok, said) => {
     const m = await track(make({}));
     const result = ok ? "Approximate location: Brisbane, Queensland, Australia (city-level)." : "The user chose not to share.\nLocal time: 14:00 (Australia/Brisbane).";
     m.reviewer.recordStep({ calls: [{ tool: "get_location", args: "{}", result, ok, location: ok ? "shared" : "declined" }], toolMs: 1, thinkingChars: 0, completionTokens: 1 }, { text: "", thinking: "", contextTokens: 1_000 });
@@ -569,6 +570,23 @@ describe("ProgressReviewer", () => {
     m.reviewer.recordStep({ calls: [{ tool: "todo_write", args: JSON.stringify({ todos: [{ id: "1", text: "From  before", status: "completed" }] }), result: "ok", ok: true }], toolMs: 1, thinkingChars: 0, completionTokens: 1 }, { text: "", thinking: "", contextTokens: 1_000 });
     await m.reviewer.atStepEnd();
     expect(m.records[2].digest.match(/todo items? done/g)?.length).toBe(1);
+  });
+
+  it("keeps a warning in front of the reviewer through any number of failed checks", async () => {
+    const m = await track(make({}));
+    m.step();
+    expect(await m.reviewer.atStepEnd()).toMatchObject({ action: "steer" });
+    m.state.task = "review-garbage: no verdict in it";
+    for (let i = 0; i < DIGEST_PAST_REVIEWS + 1; i++) {
+      m.write(`src/${String(i)}.ts`);
+      expect(await m.reviewer.atStepEnd()).toBeNull();
+    }
+    m.step();
+    await m.reviewer.atStepEnd();
+    const digest = m.records.at(-1)?.digest ?? "";
+    expect(digest).toContain("- after step 1: stuck, redirected — ");
+    expect(digest).toContain("Since then, 7 steps: 6 files changed for the first time");
+    expect(digest.match(/: the check failed/g)).toHaveLength(DIGEST_PAST_REVIEWS - 1);
   });
 
   it("tells the reviewer of the shell commands and sub-agents a warned run used", async () => {
@@ -860,7 +878,7 @@ describe("ProgressReviewer", () => {
     expect(records.some((r) => r.id !== records[0].id && r.digest.includes("### The call it is writing: fs_write"))).toBe(true);
   });
 
-  it("does not throw away a finished file on the word of a check that was told only its name", async () => {
+  it("does not throw away a finished file on the word of a check that was shown only a little of it", async () => {
     const { reviewer, records, events } = await track(make({ slots: 2, everySteps: 500 }));
     const interrupt = vi.fn();
     reviewer.interrupt = interrupt;
@@ -872,7 +890,8 @@ describe("ProgressReviewer", () => {
     await waitFor("the decision", () => ended(events).length === 1);
     await new Promise((r) => setTimeout(r, 400));
     stop();
-    expect(records[0].digest).not.toContain("www");
+    expect(records[0].digest).toContain(`- fs_write, ${String(REPLY_REVIEW_CHARS - LONG_CALL_CHARS)} characters: «www`);
+    expect(records[0].digest).not.toContain("w".repeat(300));
     expect(interrupt).not.toHaveBeenCalled();
     // It waits for the reply to end, and the run is told then.
     expect(reviewer.takeReady()).toMatchObject({ verdict: "stuck", action: "steer" });
@@ -961,7 +980,7 @@ describe("ProgressReviewer", () => {
       await waitFor("the first look", () => events.length === 1);
       calls.push(file(REPLY_REVIEW_CHARS - LONG_CALL_CHARS));
       expect(await checked(1)).toBe(false);
-      // The first to be told of the file, and only its name.
+      // The first to be told of the file, and shown only a little of it.
       calls.push({ tool: "bash", text: "z".repeat(LONG_CALL_CHARS) });
       expect(await checked(2)).toBe(false);
       expect(reviewer.hasDecision()).toBe(true);

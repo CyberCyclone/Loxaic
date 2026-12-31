@@ -578,6 +578,7 @@ const REPLY_MIDDLE_CHARS = 1_200;
 const REPLY_END_CHARS = 3_000;
 const CALL_START_CHARS = 1_000;
 const CALL_END_CHARS = 2_000;
+const EARLIER_CALLS_SHOWN = 8;
 
 /** Head and tail of a long string, so both the ask and its end survive. */
 export function clip(text: string, max: number): string {
@@ -813,17 +814,20 @@ function resultForReview(call: DigestStep["calls"][number]): string {
   return call.location === "shared" ? LOCATION_SHARED_ELSEWHERE : LOCATION_NOT_SHARED_ELSEWHERE;
 }
 
-/** Tool output inside the digest, marked off as someone else's words. The
- * marks themselves are taken out of the text, so it cannot close its own. */
+/** Words inside the digest that are not Loxaic's own, marked off. The marks
+ * themselves are taken out of the text, so it cannot close its own quote, and
+ * it is put on one line, so nothing in it can stand as a heading or an entry
+ * of the digest: an agent that repeats a page it read writes the page's words. */
 function quoted(text: string): string {
-  return `«${text.replace(/[«»]/g, "'")}»`;
+  return `«${text.replace(/[«»]/g, "'").replace(/\s+/g, " ").trim()}»`;
 }
 
 /**
  * What the reviewer reads. Bounded whatever the run did: every part has its
  * own budget, so a run at 180K tokens still yields a digest of a few thousand.
- * What a tool was given and gave back is quoted, never bare: a web page, a file
- * or whatever serves the model can have written it (see REVIEW_OUTPUT_CONTRACT).
+ * What the run wrote and what its tools gave back is quoted, never bare: a web
+ * page, a file or whatever serves the model can have worded it (see
+ * REVIEW_OUTPUT_CONTRACT).
  */
 export function reviewDigest(input: {
   task: string;
@@ -858,7 +862,7 @@ export function reviewDigest(input: {
   if (input.contextTokens != null) out.push(`- context: about ${String(input.contextTokens)} tokens`);
   if (work.todos && work.todos.length > 0) {
     out.push(`- ${work.todosInherited ? "a todo list left from an earlier message, which may have nothing to do with this task" : "its todo list"}, ${String(todosDone(work.todos))} of ${String(work.todos.length)} done:`);
-    for (const t of work.todos.slice(0, TODOS_SHOWN)) out.push(`  - [${t.status}] ${clip(t.text.replace(/\s+/g, " ").trim(), NAME_CHARS)}`);
+    for (const t of work.todos.slice(0, TODOS_SHOWN)) out.push(`  - [${t.status}] ${quoted(clip(t.text.replace(/\s+/g, " ").trim(), NAME_CHARS))}`);
     if (work.todos.length > TODOS_SHOWN) out.push(`  - and ${String(work.todos.length - TODOS_SHOWN)} more`);
   }
   if (work.files.size > 0) {
@@ -878,8 +882,11 @@ export function reviewDigest(input: {
         `- after step ${String(past.step)}: ${past.verdict ?? "the check failed"}${told}` + (past.reason ? ` — ${clip(past.reason, PAST_REASON_CHARS)}` : ""),
       );
       if (past.action !== "steer") return;
-      const next = earlier.at(i + 1);
-      out.push(`  ${next ? "Before the next check" : "Since then"}, ${whatFollowed(work, past, next ?? { step: work.step, done: work.finished })}.`);
+      // One that failed looked at nothing, so what followed runs on past it.
+      const after = earlier.slice(i + 1);
+      const next = after.find((p) => p.verdict !== null);
+      const until = !next ? "Since then" : next === after[0] ? "Before the next check" : "Before the next check that gave a verdict";
+      out.push(`  ${until}, ${whatFollowed(work, past, next ?? { step: work.step, done: work.finished })}.`);
     });
     out.push("");
   }
@@ -900,7 +907,7 @@ export function reviewDigest(input: {
   if (said.trim()) {
     out.push("");
     out.push("## Its latest words to the user");
-    out.push(clip(said.trim(), TEXT_CHARS));
+    out.push(quoted(clip(said.trim(), TEXT_CHARS)));
   }
   if (live) {
     // A reply can go round in its own thinking for an hour without calling a
@@ -913,7 +920,7 @@ export function reviewDigest(input: {
     out.push(
       `## The reply it is writing now: step ${String(work.step + 1)}, ` +
         `${String(t.length)} characters of thinking, ${call ? `now writing a call to ${call.tool}` : "no tool call yet"}` +
-        (before.length > 0 ? `, after ${plural(before.length, "call")} in the same reply (${callNames(before)}), none of them run yet` : ""),
+        (before.length > 0 ? `, after ${plural(before.length, "call")} in the same reply, none of them run yet` : ""),
     );
     // Three excerpts can each land on different words of a reply that is
     // going round between two paragraphs; this cannot.
@@ -922,15 +929,20 @@ export function reviewDigest(input: {
       out.push(`${String(Math.round(repeated * 100))}% of this reply repeats, word for word, something it wrote earlier in the same reply.`);
     }
     if (t.length <= REPLY_START_CHARS + REPLY_MIDDLE_CHARS + REPLY_END_CHARS) {
-      out.push(t || "(nothing yet)");
+      out.push(t ? quoted(t) : "(nothing yet)");
     } else {
       const mid = Math.floor((t.length - REPLY_MIDDLE_CHARS) / 2);
       out.push("### How its thinking began");
-      out.push(`${t.slice(0, REPLY_START_CHARS)} […]`);
+      out.push(`${quoted(t.slice(0, REPLY_START_CHARS))} […]`);
       out.push("### Its thinking half way through");
-      out.push(`[…] ${t.slice(mid, mid + REPLY_MIDDLE_CHARS)} […]`);
+      out.push(`[…] ${quoted(t.slice(mid, mid + REPLY_MIDDLE_CHARS))} […]`);
       out.push("### Its thinking now");
-      out.push(`[…] ${t.slice(t.length - REPLY_END_CHARS)}`);
+      out.push(`[…] ${quoted(t.slice(t.length - REPLY_END_CHARS))}`);
+    }
+    if (before.length > 0) {
+      out.push("### The calls it wrote earlier in the same reply, none of them run yet");
+      if (before.length > EARLIER_CALLS_SHOWN) out.push(`- ${String(before.length - EARLIER_CALLS_SHOWN)} earlier ones`);
+      for (const c of before.slice(-EARLIER_CALLS_SHOWN)) out.push(`- ${c.tool}, ${String(c.text.length)} characters: ${quoted(clip(c.text, ARGS_CHARS))}`);
     }
     if (call) {
       // A long file is long; a call that never ends goes on saying the same.
@@ -951,7 +963,7 @@ export function reviewDigest(input: {
     out.push("");
     out.push("## The end of its latest thinking");
     const t = input.thinkingTail.trim();
-    out.push(t.length > THINKING_CHARS ? `[…] ${t.slice(t.length - THINKING_CHARS)}` : t);
+    out.push(t.length > THINKING_CHARS ? `[…] ${quoted(t.slice(t.length - THINKING_CHARS))}` : quoted(t));
   }
   return out.join("\n");
 }
@@ -1554,7 +1566,7 @@ export class ProgressReviewer {
    * What the check watched being written is not new: its verdict is on that very
    * call, which only happened to end first. The newest call of the reply it was
    * shown, that is, and enough of it (`sawEnough`); of the ones before it was
-   * given only the names, and one that came after it knows nothing of. One it
+   * given only a few hundred characters of each, and one that came after it knows nothing of. One it
    * saw enough of but not the end is "partly" new: it may redirect the run for
    * that, and not stop it.
    */
@@ -1634,7 +1646,7 @@ export class ProgressReviewer {
   /**
    * Whether the check behind the waiting decision saw what a cut would lose.
    *
-   * Of the calls before the newest it was told only the names, so a long one
+   * Of each call before the newest it was shown a few hundred characters, so a long one
    * keeps the whole reply: that can be the very file the run was told to write.
    * The newest counts once the check had enough of it to judge: its first line
    * says nothing of the file that follows. A fixed size and not its growth
@@ -1746,7 +1758,10 @@ export class ProgressReviewer {
     const at = this.earlier.indexOf(past);
     if (at !== -1) this.earlier.splice(at, 1);
     this.earlier.push(past);
-    if (this.earlier.length > DIGEST_PAST_REVIEWS) this.earlier.shift();
+    if (this.earlier.length <= DIGEST_PAST_REVIEWS) return;
+    // One that failed goes first: it says nothing, and a row of them would push
+    // out the warning that the next reviewer has to weigh.
+    this.earlier.splice(Math.max(0, this.earlier.findIndex((p) => p.verdict === null)), 1);
   }
 
   private askFor(live: LiveRequest | null, request: (() => LiveRequest) | null = null): Ask {
