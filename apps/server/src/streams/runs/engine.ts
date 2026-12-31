@@ -28,6 +28,7 @@ import {
   type ToolNotice,
   type ToolPermission,
   LOCATION_TOOL_NAME,
+  type LocationOutcome,
   type ToolDeviceInfo,
 } from "@loxaic/types";
 import {
@@ -2074,9 +2075,9 @@ export async function runToolLoop(ctx: {
       // and after the abort check, so a stop pressed during the last tool is
       // not answered with a review.
       {
-        const results = new Map<string, { output: string; ok: boolean }>();
+        const results = new Map<string, { output: string; ok: boolean; location?: LocationOutcome }>();
         for (const block of resultBlocks) {
-          if (block.kind === "tool_result") results.set(block.call_id, { output: block.output, ok: block.ok ?? false });
+          if (block.kind === "tool_result") results.set(block.call_id, { output: block.output, ok: block.ok ?? false, location: block.device?.outcome });
         }
         const step: DigestStep = {
           calls: toolCalls.map((c, i) => ({
@@ -2084,6 +2085,7 @@ export async function runToolLoop(ctx: {
             args: c.function.arguments,
             result: results.get(c.id)?.output ?? "",
             ok: results.get(c.id)?.ok ?? false,
+            location: results.get(c.id)?.location,
             ...(startedCalls.has(c.id) || subagentOutcomes?.get(i)?.ran || results.get(c.id)?.ok ? {} : { notStarted: true }),
           })),
           toolMs: Math.max(0, Date.now() - toolsStartedAt - (heldSlot.parkedMs() - parkedBefore)),

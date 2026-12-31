@@ -10,20 +10,25 @@
  */
 import { uniqueCreds } from '../helpers/auth.ts';
 import { shot } from '../helpers/screenshot.ts';
-import { byTestId, isVisible, platform, tap, waitForAbsent, waitForFreshText, waitForGone, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
+import { byTestId, isVisible, platform, scrollTo, tap, waitForAbsent, waitForFreshText, waitForGone, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
 import {
+  closeThreadKeyboard,
   createRoutine,
   goToSurface,
+  listConversations,
   MOCK_TOOL_DONE,
   openSettings,
   patchPrefs,
   relaunchApp,
   revealInSettings,
   runRoutine,
+  scrollThreadBackTo,
   sendMessage,
   signUp,
+  startNewThread,
   waitForComposerReady,
   waitForRunDone,
+  waitForRunReviews,
 } from '../helpers/app.ts';
 import { pauseServer, resumeServer } from '../helpers/server.ts';
 import { askForTheWeather, BRISBANE, locationResultOf, locationSharing, placeDeviceAt, WEATHER } from '../helpers/location.ts';
@@ -73,6 +78,32 @@ describe('the location tool', () => {
     await waitForFreshText('chat.location.title', 'Share your location?', 30_000);
     await tap('chat.location.deny');
     await waitForAbsent('chat.location.bar', 30_000);
+  });
+
+  it("leaves the place out of a progress check's details, which anyone in the chat can open", async function () {
+    this.timeout(3 * 60_000);
+    await patchPrefs(creds, { progressReview: true, progressCheckSteps: 3 });
+    await goToSurface('chat');
+    await startNewThread('chat');
+    const before = new Set((await listConversations(creds)).map((c) => c.id));
+    await sendMessage('Find where I am, then do the review drill.');
+    await waitForVisible('chat.location.bar', 30_000);
+    await closeThreadKeyboard();
+    await tap('chat.location.allowOnce');
+    const convId = (await listConversations(creds)).find((c) => !before.has(c.id))?.id ?? '';
+    // The model was told, or there would be nothing to leave out.
+    expect(await resultOf(convId)).toMatch(/^Approximate location: Brisbane, Queensland, Australia/);
+    await waitForRunDone(creds, convId);
+    const [review] = await waitForRunReviews(creds, convId, 1);
+    await scrollThreadBackTo(`review.card.${review.id}.open`);
+    await tap(`review.card.${review.id}.open`);
+    const p = platform();
+    if (p === 'ios' || p === 'android') await scrollTo('review.panel.digest');
+    await waitForFreshText('review.panel.digest', 'Shared their location.', 20_000);
+    expect(await byTestId('review.panel.digest').getText()).not.toContain('Brisbane');
+    await shot('location-review-details');
+    await tap('review.close');
+    await waitForAbsent('review.panel.verdict');
   });
 
   it('turns to Always with "Always allow", and then answers without asking', async () => {

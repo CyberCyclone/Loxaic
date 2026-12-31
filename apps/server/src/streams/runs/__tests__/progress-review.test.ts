@@ -36,7 +36,6 @@ import {
   clampProgressCheckMs,
   clampProgressCheckSteps,
   clip,
-  movedOnSince,
   typedText,
   keepsThinkingLevel,
   onlyToolCallMarkup,
@@ -947,20 +946,6 @@ describe("parseVerdict", () => {
     const parsed = parseVerdict(JSON.stringify({ verdict: "stuck", reason: `a\n\nb ${"c".repeat(1000)}` }));
     expect(parsed?.reason.startsWith("a b ")).toBe(true);
     expect(parsed?.reason.length).toBe(500);
-  });
-});
-
-describe("movedOnSince", () => {
-  const since = { step: 10, done: 1 };
-  const none = { finished: 1, files: new Map<string, number[]>() };
-
-  it("is a file never changed before, or a todo item finished", () => {
-    expect(movedOnSince({ ...none, files: new Map([["new.ts", [11]]]) }, since)).toBe(true);
-    expect(movedOnSince({ ...none, finished: 2 }, since)).toBe(true);
-  });
-  it("is not the same file changed again, which a run going round in one bug does at every turn", () => {
-    expect(movedOnSince({ ...none, files: new Map([["same.ts", [4, 9, 11, 12]]]) }, since)).toBe(false);
-    expect(movedOnSince(none, since)).toBe(false);
   });
 });
 

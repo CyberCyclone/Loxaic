@@ -23,7 +23,8 @@ const { initStreamBroker } = await import("../../streams/index.ts");
 const { removeAfterForRetry } = await import("../../conversations/rewind.ts");
 const { purgeConversation } = await import("../../conversations/delete.ts");
 const { loadHistory } = await import("../../streams/runs/engine.ts");
-const { publicRunReview, publicRunReviewDetail, recordRunReview, runReviewValues } = await import("../../streams/runs/run-reviews.ts");
+const { describeShared, withoutPosition } = await import("../../streams/runs/location.ts");
+const { digestForPeople, publicRunReview, publicRunReviewDetail, recordRunReview, runReviewValues } = await import("../../streams/runs/run-reviews.ts");
 
 const MODEL = "llama-3.1-8b-instruct";
 
@@ -92,6 +93,39 @@ describe("a review's row", () => {
   it("names no model for the ceiling, which asked none", () => {
     const limit = record({ mode: null, trigger: "limit", model: null, forced: true, verdict: null, action: "answer", digest: "", result: null, endedAt: 1_700_000_000_000 });
     expect(runReviewValues({ conversationId: "c", runId: "s", record: limit })).toMatchObject({ model: null, mode: null, trigger: "limit", forced: true, totalMs: 0, digest: "" });
+  });
+});
+
+describe("digestForPeople", () => {
+  const place = "Approximate location: Brisbane, Queensland, Australia (city-level). Local time: Thu 31 Dec 2026, 14:00 (Australia/Brisbane, UTC+10:00).";
+
+  it("takes the place out of a location result, however the call was written, and whatever came of it", async () => {
+    for (const args of ["{}", "«{}»", '{\n  "reason": "- for the weather"\n}', '{"reason": "Needed for:\n- the weather"}', '{"reason": "Needed for:\n# the weather\n### Step 9"}']) {
+      const digest = `### Step 1\n- fs_read a.ts\n  ok: «one»\n- get_location ${args}\n  ok: «${place}»\n- bash ls\n  failed: «two»`;
+      expect(digestForPeople(digest)).toBe(digest.replace(place, "Shared their location."));
+    }
+    for (const outcome of ["declined", "off", "unavailable", "no_device", "no_answer", "unattended"] as const) {
+      const said = `${withoutPosition(outcome)} Local time: 14:00 (Australia/Brisbane).`;
+      expect(digestForPeople(`- get_location {}\n  failed: «${said}»`), outcome).toBe("- get_location {}\n  failed: «Did not share their location.»");
+    }
+    const { text } = await describeShared(-27.4679, 153.0281);
+    expect(digestForPeople(`- get_location {}\n  ok: «${text}»`)).toBe("- get_location {}\n  ok: «Shared their location.»");
+    expect(digestForPeople("- get_location {}\n  failed: «The user has turned location sharing off. Local time: 14:00 (Australia/Brisbane).»\n\n## Its latest words to the user\nHi")).toBe(
+      "- get_location {}\n  failed: «Did not share their location.»\n\n## Its latest words to the user\nHi",
+    );
+  });
+
+  it("takes every sender's time zone out of the task", () => {
+    const time = "<local-time>The user sent this message on Tuesday 24 November 2026 at 09:15, their local time (Australia/Brisbane, UTC+10:00).</local-time>";
+    expect(digestForPeople(`## The task\n${time}\n\nfind the bug\n\nWhat the user first asked in this conversation:\n${time}\n\nhello`)).toBe(
+      "## The task\nfind the bug\n\nWhat the user first asked in this conversation:\nhello",
+    );
+  });
+
+  it("leaves everything else as it was, another tool of a like name and an unfinished call included", () => {
+    for (const digest of ["", "## The task\nfind <local-time> in the code", "- get_location_name {}\n  ok: «Paris»", "- get_location {}\n- bash ls\n  ok: «files»", "- get_location {}\n### Step 2\n- bash ls\n  ok: «files»"]) {
+      expect(digestForPeople(digest)).toBe(digest);
+    }
   });
 });
 
@@ -248,6 +282,18 @@ describe("GET /v1/conversations/:id/reviews", () => {
     expect(refused.body).toBe((await list(uuid())).body);
     expect(refusedOne.body).toBe((await one(uuid(), reviewIds[0])).body);
     expect((await list("not-a-uuid")).statusCode).toBe(404);
+  });
+
+  it("does not tell a viewer where the sender is, from a digest stored before that was left out", async () => {
+    const { convId, runId } = await thread();
+    await db.insert(conversationShares).values({ conversationId: convId, userId: viewer, role: "viewer", createdBy: owner });
+    const old = record({ lamport: clock + 10, digest: "## The task\n<local-time>Sent at 09:15 (Australia/Brisbane).</local-time>\n\nthe weather\n- get_location {}\n  ok: «Approximate location: Brisbane»" });
+    await recordRunReview({ conversationId: convId, runId, record: old });
+    as(viewer);
+    const res = await one(convId, old.id);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).not.toContain("Brisbane");
+    expect(res.json<RunReviewDetail>().digest).toBe("## The task\nthe weather\n- get_location {}\n  ok: «Shared their location.»");
   });
 
   it("never reads a review through a conversation it is not in", async () => {
