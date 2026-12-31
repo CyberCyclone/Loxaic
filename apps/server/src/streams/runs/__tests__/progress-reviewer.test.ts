@@ -746,6 +746,96 @@ describe("ProgressReviewer", () => {
     expect(reviewer.takeReady()).toMatchObject({ verdict: "stuck", action: "steer" });
   });
 
+  describe("with a reply that goes round where no check sees all of it", () => {
+    interface Call { tool: string; text: string }
+    /** A reply writing `calls`, which the test adds to as it goes. */
+    async function going(calls: Call[], task = "review-stuck: go round") {
+      const m = await track(make({ slots: 2, everySteps: 500, task }));
+      const interrupt = vi.fn();
+      m.reviewer.interrupt = interrupt;
+      const stop = m.reviewer.watchRequest(() => ({ text: "", thinking: "", calls, startedAt: Date.now() }));
+      /** Waits for the `n`th check, and long enough to see whether it cut. */
+      const checked = async (n: number): Promise<boolean> => {
+        await waitFor(`check ${String(n)}`, () => ended(m.events).length >= n);
+        await new Promise((r) => setTimeout(r, 300));
+        return interrupt.mock.calls.length > 0;
+      };
+      return { ...m, interrupt, stop, checked };
+    }
+    const file = (chars: number): Call => ({ tool: "fs_write", text: "w".repeat(chars) });
+
+    it("cuts a call that goes round after a finished file, on the second check to say so", async () => {
+      const calls = [file(5_000), { tool: "bash", text: "z".repeat(REPLY_REVIEW_CHARS - 5_000) }];
+      const { reviewer, records, stop, checked } = await going(calls);
+      expect(await checked(1)).toBe(false);
+      expect(reviewer.hasDecision()).toBe(true);
+      // Not again for writing a little more.
+      calls[1].text = "z".repeat(REPLY_REVIEW_CHARS * 2 - 5_001);
+      expect(await checked(1)).toBe(false);
+      calls[1].text += "z";
+      expect(await checked(2)).toBe(true);
+      stop();
+      expect(records.filter((r) => r.trigger === "in-reply" && r.action === "steer")).toHaveLength(2);
+      // Told once, by the second: the first was never given.
+      expect(records.at(-1)).toMatchObject({ id: records[0].id, action: "none" });
+      expect(reviewer.takeReady()).toMatchObject({ action: "steer" });
+    });
+
+    it("cuts one that writes the same file over and over, each as long as the last", async () => {
+      const calls = Array.from({ length: 5 }, () => file(5_000));
+      const { stop, checked } = await going(calls);
+      expect(await checked(1)).toBe(false);
+      calls.push(...Array.from({ length: 5 }, () => file(5_000)));
+      expect(await checked(2)).toBe(true);
+      stop();
+    });
+
+    it("cuts one that begins short calls faster than they can be checked", async () => {
+      // Two seconds to decide ("review-brief"), and more calls by then.
+      const calls = Array.from({ length: 24 }, () => file(1_000));
+      const { events, stop, checked } = await going(calls, "review-stuck review-brief: go round");
+      const starts = (n: number) => () => events.filter((e) => e.kind === "run.review.start").length === n;
+      await waitFor("the first look", starts(1));
+      calls.push(file(1_000));
+      expect(await checked(1)).toBe(false);
+      calls.push(...Array.from({ length: 23 }, () => file(1_000)));
+      await waitFor("the second look", starts(2));
+      calls.push(file(1_000));
+      expect(await checked(2)).toBe(true);
+      stop();
+    });
+
+    it("starts again when a check finds the reply getting on", async () => {
+      const calls = [file(5_000), file(REPLY_REVIEW_CHARS - 5_000)];
+      const { reviewer, state, stop, checked } = await going(calls);
+      expect(await checked(1)).toBe(false);
+      state.task = "an ordinary task";
+      calls[1] = file(REPLY_REVIEW_CHARS * 2 - 5_000);
+      expect(await checked(2)).toBe(false);
+      expect(reviewer.hasDecision()).toBe(false);
+      state.task = "review-stuck: go round";
+      calls[1] = file(REPLY_REVIEW_CHARS * 3 - 5_000);
+      expect(await checked(3)).toBe(false);
+      calls[1] = file(REPLY_REVIEW_CHARS * 4 - 5_000);
+      expect(await checked(4)).toBe(true);
+      stop();
+    });
+
+    it("does not count a check of what the run did before the reply", async () => {
+      const calls: Call[] = [];
+      const { reviewer, events, interrupt, step, stop, checked } = await going(calls);
+      for (let i = 0; i < 500; i++) step();
+      await reviewer.atStepEnd();
+      await waitFor("the first decision", () => ended(events).length === 1);
+      interrupt.mockClear();
+      calls.push(file(5_000), file(REPLY_REVIEW_CHARS - 5_000));
+      expect(await checked(2)).toBe(false);
+      calls[1] = file(REPLY_REVIEW_CHARS * 2 - 5_000);
+      expect(await checked(3)).toBe(true);
+      stop();
+    });
+  });
+
   describe("with a check that saw only the start of a call", () => {
     /** A look that comes due on time, `chars` into a call; two seconds to decide ("review-brief"). */
     async function look(chars: number) {

@@ -1238,7 +1238,8 @@ export const LEAD_IN_CHARS = 1_000;
  * A short call is over in moments, and the decision with it; only a long one is
  * worth cutting for.
  *
- * And a reply is cut only by a check that saw what is in it (`sawCalls`).
+ * And a reply is cut only by a check that saw what is in it, or by the second
+ * to find against it (`sawCalls`).
  * One on what the run did before can say "you only ever read", and land as the
  * run writes the very file it was told to.
  */
@@ -1285,6 +1286,9 @@ interface Ask {
   /** Whether the last verdict against the run was dropped as late: this check
    * was shown the work that was late for, and its own verdict stands. */
   again: boolean;
+  /** Whether a decision from an earlier check of this same reply was waiting
+   * when this was asked for, for want of having seen all of it (`sawCalls`). */
+  kept: boolean;
 }
 
 /**
@@ -1552,11 +1556,18 @@ export class ProgressReviewer {
    * since, which a call going round quickly would always have outgrown. One that
    * has not grown was seen whole, however short: a model that stalls there is
    * still cut.
+   *
+   * That keeps a reply from one check, not from the next. A reply has no end of
+   * its own that can be relied on, and one that writes the same call over and
+   * over always has some no check has seen: when a second check of it, due like
+   * any other, finds against it too, it is cut.
    */
   private sawCalls(reply: LiveRequest, request: () => LiveRequest): boolean {
     const saw = this.ready?.review?.saw;
     const calls = reply.calls ?? [];
-    if (saw?.request !== request || calls.length > saw.calls) return false;
+    if (saw?.request !== request) return false;
+    if (this.ready?.review?.kept) return true;
+    if (calls.length > saw.calls) return false;
     if (calls.slice(0, -1).some((call) => call.text.length >= LONG_CALL_CHARS)) return false;
     return saw.newest >= LONG_CALL_CHARS || (calls.at(-1)?.text.length ?? 0) === saw.newest;
   }
@@ -1670,9 +1681,11 @@ export class ProgressReviewer {
         inFlight: live ? { text: live.text, thinking: live.thinking, ...(live.calls ? { calls: live.calls } : {}) } : null,
       }),
     );
+    // Not one that found it getting on, which is held here too.
+    const kept = request !== null && this.ready?.review?.saw?.request === request && this.ready.decision.action !== "none";
     // Taken with the digest: finding a reviewer can take a moment, and what the
     // run does in it is in neither.
-    return { messages, asked: this.point(), saw: request && { request, calls: live?.calls?.length ?? 0, newest: live?.calls?.at(-1)?.text.length ?? 0 }, given: this.given, again: this.dropped };
+    return { messages, asked: this.point(), saw: request && { request, calls: live?.calls?.length ?? 0, newest: live?.calls?.at(-1)?.text.length ?? 0 }, given: this.given, again: this.dropped, kept };
   }
 
   /**
