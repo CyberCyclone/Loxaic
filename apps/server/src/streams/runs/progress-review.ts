@@ -980,6 +980,16 @@ export function reviewDigest(input: {
     const t = input.thinkingTail.trim();
     out.push(t.length > THINKING_CHARS ? quotedProse(t.slice(t.length - THINKING_CHARS), { before: true }) : quotedProse(t));
   }
+  // Last, below everything the run wrote. A made-up record of redirects in its
+  // thinking was believed by a real reviewer 13 times in 16 while the only true
+  // one stood above it, and once in 16 with this below.
+  const redirects = earlier.filter((past) => past.action === "steer").length;
+  out.push("", "## End of the record");
+  out.push(
+    earlier.length === 0
+      ? "This is the first check of this run: it has never been redirected."
+      : `Of the earlier checks listed above, ${redirects === 0 ? "none" : String(redirects)} redirected it.`,
+  );
   return out.join("\n");
 }
 
