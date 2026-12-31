@@ -749,14 +749,15 @@ describe("ProgressReviewer", () => {
   describe("with a reply that goes round where no check sees all of it", () => {
     interface Call { tool: string; text: string }
     /** A reply writing `calls`, which the test adds to as it goes. */
-    async function going(calls: Call[], task = "review-stuck: go round") {
+    async function going(calls: Call[], task = "review-stuck: go round", thinking = "") {
       const m = await track(make({ slots: 2, everySteps: 500, task }));
       const interrupt = vi.fn();
       m.reviewer.interrupt = interrupt;
-      const stop = m.reviewer.watchRequest(() => ({ text: "", thinking: "", calls, startedAt: Date.now() }));
+      const stop = m.reviewer.watchRequest(() => ({ text: "", thinking, calls, startedAt: Date.now() }));
       /** Waits for the `n`th check, and long enough to see whether it cut. */
       const checked = async (n: number): Promise<boolean> => {
-        await waitFor(`check ${String(n)}`, () => ended(m.events).length >= n);
+        // One that is taken back ends twice.
+        await waitFor(`check ${String(n)}`, () => new Set(ended(m.events).map((e) => e.review.id)).size >= n);
         await new Promise((r) => setTimeout(r, 300));
         return interrupt.mock.calls.length > 0;
       };
@@ -819,6 +820,37 @@ describe("ProgressReviewer", () => {
       calls[1] = file(REPLY_REVIEW_CHARS * 4 - 5_000);
       expect(await checked(4)).toBe(true);
       stop();
+    });
+
+    it("does not count a check that saw the reply only think", async () => {
+      // Two seconds to decide ("review-brief"): time to write a whole file.
+      const calls: Call[] = [];
+      const { reviewer, events, stop, checked } = await going(calls, "review-stuck review-brief: go round", "y".repeat(REPLY_REVIEW_CHARS));
+      await waitFor("the first look", () => events.length === 1);
+      calls.push(file(REPLY_REVIEW_CHARS - LONG_CALL_CHARS));
+      expect(await checked(1)).toBe(false);
+      // The first to be told of the file, and only its name.
+      calls.push({ tool: "bash", text: "z".repeat(LONG_CALL_CHARS) });
+      expect(await checked(2)).toBe(false);
+      expect(reviewer.hasDecision()).toBe(true);
+      calls[1].text = "z".repeat(LONG_CALL_CHARS + REPLY_REVIEW_CHARS);
+      expect(await checked(3)).toBe(true);
+      stop();
+    });
+
+    it("does not count a check of the reply before", async () => {
+      // Two seconds to decide ("review-brief"): it lands in the next reply.
+      const { reviewer, events, stop, checked } = await going([file(REPLY_REVIEW_CHARS)], "review-stuck review-brief: go round");
+      await waitFor("the first look", () => events.length === 1);
+      stop();
+      const calls = [file(5_000), file(REPLY_REVIEW_CHARS - 5_001)];
+      const over = reviewer.watchRequest(() => ({ text: "", thinking: "", calls, startedAt: Date.now() }));
+      expect(await checked(1)).toBe(false);
+      calls[1] = file(REPLY_REVIEW_CHARS - 5_000);
+      expect(await checked(2)).toBe(false);
+      calls[1] = file(REPLY_REVIEW_CHARS * 2 - 5_000);
+      expect(await checked(3)).toBe(true);
+      over();
     });
 
     it("does not count a check of what the run did before the reply", async () => {

@@ -1286,8 +1286,8 @@ interface Ask {
   /** Whether the last verdict against the run was dropped as late: this check
    * was shown the work that was late for, and its own verdict stands. */
   again: boolean;
-  /** Whether a decision from an earlier check of this same reply was waiting
-   * when this was asked for, for want of having seen all of it (`sawCalls`). */
+  /** Whether a decision from an earlier check of this same reply, one that saw
+   * a call in it, was waiting when this was asked for (`sawCalls`). */
   kept: boolean;
 }
 
@@ -1559,8 +1559,8 @@ export class ProgressReviewer {
    *
    * That keeps a reply from one check, not from the next. A reply has no end of
    * its own that can be relied on, and one that writes the same call over and
-   * over always has some no check has seen: when a second check of it, due like
-   * any other, finds against it too, it is cut.
+   * over always has some no check has seen: when a second check that saw calls in
+   * it, due like any other, finds against it too, it is cut.
    */
   private sawCalls(reply: LiveRequest, request: () => LiveRequest): boolean {
     const saw = this.ready?.review?.saw;
@@ -1681,8 +1681,10 @@ export class ProgressReviewer {
         inFlight: live ? { text: live.text, thinking: live.thinking, ...(live.calls ? { calls: live.calls } : {}) } : null,
       }),
     );
-    // Not one that found it getting on, which is held here too.
-    const kept = request !== null && this.ready?.review?.saw?.request === request && this.ready.decision.action !== "none";
+    // Not one that found it getting on, which is held here too; nor one that saw
+    // it only think: this is then the first to be told of any call in it.
+    const before = this.ready?.decision.action === "none" ? null : this.ready?.review?.saw;
+    const kept = !!before && before.request === request && before.calls > 0;
     // Taken with the digest: finding a reviewer can take a moment, and what the
     // run does in it is in neither.
     return { messages, asked: this.point(), saw: request && { request, calls: live?.calls?.length ?? 0, newest: live?.calls?.at(-1)?.text.length ?? 0 }, given: this.given, again: this.dropped, kept };
