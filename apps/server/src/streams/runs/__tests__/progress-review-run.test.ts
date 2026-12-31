@@ -14,7 +14,9 @@ import {
   type StreamEventKind,
 } from "@loxaic/types";
 import { getStreamBroker, initStreamBroker } from "../../index.ts";
-import { getRunByConversation, setRunLimits } from "../../registry.ts";
+import { getRun, getRunByConversation, setRunLimits } from "../../registry.ts";
+import { followStream } from "../../device-presence.ts";
+import { answerDeviceRequest } from "../../../ws/run-actions.ts";
 import { startAgentRun } from "../agentRun.ts";
 import { startChatRun } from "../chatRun.ts";
 import { __resetMockScenariosForTest } from "../../../inference/mock-scenarios.ts";
@@ -337,6 +339,27 @@ describe("progress review", () => {
     expect(record.digest).toContain(`${PLAN_ACCEPTED_MESSAGE}\n\nThe plan that message accepts:\n1. Tokens\n2. The toggle`);
     expect(record.digest).toContain("What the user first asked in this conversation:\nAdd a dark mode");
     expect(record.digest).not.toContain("local-time");
+  });
+
+  it("keeps the place a chat's sender shared out of the check", async () => {
+    useScenarios([{ match: "where am i", steps: [{ tool: "get_location", args: {} }, ...steps(3)], finalText: "[Mock] there.\n" }]);
+    const { streamId, conversationId } = await startChatRun({ userId, content: "where am i", model: MODEL, localTime: { tz: "Australia/Brisbane" } });
+    convIds.push(conversationId);
+    const release = followStream(userId, streamId);
+    try {
+      await waitFor("the location request", () => (getRun(streamId)?.deviceRequests?.size ?? 0) > 0);
+      const [callId] = [...(getRun(streamId)?.deviceRequests?.keys() ?? [])];
+      await answerDeviceRequest(userId, { stream_id: streamId, call_id: callId, outcome: "shared", location: { lat: -27.4679, lon: 153.0281 }, tz: "Australia/Brisbane" });
+      await waitFor("the run to end", () => getRunByConversation(conversationId) === undefined);
+    } finally {
+      release();
+    }
+
+    // The model was told it: that is what the check must not repeat.
+    expect(JSON.stringify((await rowsOf(conversationId)).map((r) => r.content))).toContain("Approximate location: Brisbane");
+    const [record] = await recordsOf(conversationId);
+    expect(record.digest).toContain("ok: «Shared their location.»");
+    expect(record.digest).not.toContain("Brisbane");
   });
 
   it("redirects a run as often as it takes, and lets it finish", async () => {

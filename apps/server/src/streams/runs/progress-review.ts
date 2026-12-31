@@ -36,12 +36,12 @@ import {
   MIN_PROGRESS_CHECK_STEPS,
   LOCATION_NOT_SHARED_ELSEWHERE,
   LOCATION_SHARED_ELSEWHERE,
-  LOCATION_TOOL_NAME,
   PLAN_ACCEPTED_MESSAGE,
   deviceIdOfProvider,
   hasUnfinishedTodos,
   isNudgeText,
   parseTodoList,
+  type LocationOutcome,
   type ReviewAction,
   type ReviewMode,
   type ReviewTrigger,
@@ -528,8 +528,9 @@ export function worthPausingFor(trigger: "time" | "steps", contextTokens: number
 
 /** One finished step, as the digest describes it. */
 export interface DigestStep {
-  /** `notStarted`: refused, denied or skipped, so it did nothing at all. */
-  calls: { tool: string; args: string; result: string; ok: boolean; notStarted?: boolean }[];
+  /** `notStarted`: refused, denied or skipped, so it did nothing at all.
+   * `location`: how a location call ended, from its result's `device`. */
+  calls: { tool: string; args: string; result: string; ok: boolean; notStarted?: boolean; location?: LocationOutcome }[];
   /** How long its tools ran, less every wait for a person or a slot. Never the
    * model's own time, which says how fast the machine is. */
   toolMs: number;
@@ -786,10 +787,11 @@ function whatFollowed(work: RunWork, from: PastReview, to: { step: number; done:
 /** A call's result as the digest has it. Everyone who can read the conversation
  * can open a review's digest, and the thread hides a location result from all
  * but its sender. What the run goes on to say of the place is left: they read
- * that in the thread too. */
+ * that in the thread too. A call that failed before it was a location call
+ * (the run has no such tool) keeps its own words, as it does there. */
 function resultForReview(call: DigestStep["calls"][number]): string {
-  if (call.tool !== LOCATION_TOOL_NAME) return call.result;
-  return call.ok ? LOCATION_SHARED_ELSEWHERE : LOCATION_NOT_SHARED_ELSEWHERE;
+  if (!call.location) return call.result;
+  return call.location === "shared" ? LOCATION_SHARED_ELSEWHERE : LOCATION_NOT_SHARED_ELSEWHERE;
 }
 
 /** Tool output inside the digest, marked off as someone else's words. The

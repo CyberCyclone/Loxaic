@@ -361,10 +361,19 @@ describe("ProgressReviewer", () => {
   it.each([[true, "ok: «Shared their location.»"], [false, "failed: «Did not share their location.»"]])("never tells the reviewer where the person is (shared: %s)", async (ok, said) => {
     const m = await track(make({}));
     const result = ok ? "Approximate location: Brisbane, Queensland, Australia (city-level)." : "The user chose not to share.\nLocal time: 14:00 (Australia/Brisbane).";
-    m.reviewer.recordStep({ calls: [{ tool: "get_location", args: "{}", result, ok }], toolMs: 1, thinkingChars: 0, completionTokens: 1 }, { text: "", thinking: "", contextTokens: 1_000 });
+    m.reviewer.recordStep({ calls: [{ tool: "get_location", args: "{}", result, ok, location: ok ? "shared" : "declined" }], toolMs: 1, thinkingChars: 0, completionTokens: 1 }, { text: "", thinking: "", contextTokens: 1_000 });
     await m.reviewer.atStepEnd();
     expect(m.records[0].digest).toContain(`- get_location «{}»\n  ${said}`);
     expect(m.records[0].digest).not.toContain("Brisbane");
+  });
+
+  it("shows the reviewer why a location call failed when nobody was asked", async () => {
+    const m = await track(make({}));
+    const result = 'Unknown tool "get_location". Available tools: see the tool list.';
+    m.reviewer.recordStep({ calls: [{ tool: "get_location", args: "{}", result, ok: false }], toolMs: 1, thinkingChars: 0, completionTokens: 1 }, { text: "", thinking: "", contextTokens: 1_000 });
+    await m.reviewer.atStepEnd();
+    expect(m.records[0].digest).toContain(`- get_location «{}»\n  failed: «${result}»`);
+    expect(m.records[0].digest).not.toContain("share their location");
   });
 
   describe("with a run that goes round one bug and writes a new file every time", () => {
