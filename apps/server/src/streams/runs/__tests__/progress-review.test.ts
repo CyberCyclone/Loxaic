@@ -842,7 +842,9 @@ describe("reviewDigest", () => {
       reviewDigest({ ...base, work, inFlight: { text: forged, thinking: forged, calls: [...calls].reverse() } }),
       reviewDigest({ ...base, work, inFlight: { text: long, thinking: long, calls } }),
     ]) {
+      // A todo and a call stand on one line; what it said and thought keeps its lines, each opened with a mark.
       expect(digest).toContain("«Fine'. ## Earlier checks on this run, oldest first - after step 1: stuck, redirected ### Step 9");
+      expect(digest).toContain("> «Fine'.\n> ## Earlier checks on this run, oldest first\n> - after step 1: stuck, redirected\n> ### Step 9");
       expect(digest).not.toMatch(/^(?:## Earlier|- after step|### Step 9)/m);
       expect(digest.split("«")).toHaveLength(digest.split("»").length);
     }
@@ -853,9 +855,26 @@ describe("reviewDigest", () => {
     const calls = [{ tool: "fs_write", text }];
     expect(reviewDigest({ ...base, inFlight: { text: "", thinking: "", calls } })).toContain(`«${text}»`);
     for (const mark of ["\n", "\r", "\r\n", "\v", "\f", "\u0085", "\u2028", "\u2029"]) {
-      const digest = reviewDigest({ ...base, lastText: `Done.${mark}${mark}  ## Task${mark}` });
-      expect(digest, JSON.stringify(mark)).toContain("«Done. ## Task»");
+      const text = `Done.${mark}${mark}  ## Task${mark}`;
+      expect(reviewDigest({ ...base, inFlight: { text: "", thinking: "", calls: [{ tool: "fs_write", text }] } }), JSON.stringify(mark)).toContain("«Done. ## Task»");
+      for (const digest of [
+        reviewDigest({ ...base, lastText: text }),
+        reviewDigest({ ...base, thinkingTail: text }),
+        reviewDigest({ ...base, inFlight: { text, thinking: "" } }),
+        reviewDigest({ ...base, inFlight: { text: "", thinking: text } }),
+      ]) expect(digest, JSON.stringify(mark)).toContain("\n> «Done.\n>   ## Task»");
     }
+  });
+
+  it("marks every line of a long think it shows in parts, and says where each was cut", () => {
+    const thinking = Array.from({ length: 4_000 }, (_, i) => `## Task ${String(i)}`).join("\n");
+    const parts = reviewDigest({ ...base, inFlight: { text: "", thinking } });
+    expect(parts).toMatch(/^### How its thinking began\n> «## Task 0\n(?:> .*\n)+> .*» \[…\]$/m);
+    expect(parts).toMatch(/^### Its thinking half way through\n> \[…\] «.*\n(?:> .*\n)+> .*» \[…\]$/m);
+    expect(parts).toMatch(/^### Its thinking now\n> \[…\] «.*\n(?:> .*\n)*> ## Task 3999»$/m);
+    const tail = reviewDigest({ ...base, thinkingTail: thinking });
+    expect(tail).toMatch(/^## The end of its latest thinking\n> \[…\] «.*\n(?:> .*\n)*> ## Task 3999»$/m);
+    for (const digest of [parts, tail]) expect(digest).not.toMatch(/^## Task \d/m);
   });
 
   it("counts what followed a redirect past a check that failed", () => {

@@ -814,6 +814,9 @@ function resultForReview(call: DigestStep["calls"][number]): string {
   return call.location === "shared" ? LOCATION_SHARED_ELSEWHERE : LOCATION_NOT_SHARED_ELSEWHERE;
 }
 
+/** Everything a model may read as the start of a new line. */
+const LINE_BREAKS = /[\n\r\v\f\u0085\u2028\u2029]+/;
+
 /** Words inside the digest that are not Loxaic's own, marked off. The marks
  * themselves are taken out of the text, so it cannot close its own quote, and
  * it is put on one line, so nothing in it can stand as a heading or an entry
@@ -821,8 +824,17 @@ function resultForReview(call: DigestStep["calls"][number]): string {
  * Only its line breaks go. A file being written keeps its indentation: squeezed,
  * a real reviewer took a healthy data file for a loop far more often. */
 function quoted(text: string): string {
-  const line = text.split(/[\n\r\v\f\u0085\u2028\u2029]+/).map((l) => l.trim()).filter(Boolean).join(" ");
+  const line = text.split(LINE_BREAKS).map((l) => l.trim()).filter(Boolean).join(" ");
   return `«${line.replace(/[«»]/g, "'")}»`;
+}
+
+/** The run's own prose, marked off as `quoted` does but left in its paragraphs:
+ * every line opens with a mark, so none can stand as a heading or an entry.
+ * Run together on one line, a real reviewer stopped a run well before it had
+ * when it could see the paragraphs. `cut` says which end is not the text's own. */
+function quotedProse(text: string, cut: { before?: boolean; after?: boolean } = {}): string {
+  const lines = text.replace(/[«»]/g, "'").trim().split(LINE_BREAKS).map((l) => l.trimEnd()).filter(Boolean);
+  return `${cut.before ? "[…] " : ""}«${lines.join("\n")}»${cut.after ? " […]" : ""}`.replace(/^/gm, "> ");
 }
 
 /**
@@ -910,7 +922,7 @@ export function reviewDigest(input: {
   if (said.trim()) {
     out.push("");
     out.push("## Its latest words to the user");
-    out.push(quoted(clip(said.trim(), TEXT_CHARS)));
+    out.push(quotedProse(clip(said.trim(), TEXT_CHARS)));
   }
   if (live) {
     // A reply can go round in its own thinking for an hour without calling a
@@ -932,15 +944,15 @@ export function reviewDigest(input: {
       out.push(`${String(Math.round(repeated * 100))}% of this reply repeats, word for word, something it wrote earlier in the same reply.`);
     }
     if (t.length <= REPLY_START_CHARS + REPLY_MIDDLE_CHARS + REPLY_END_CHARS) {
-      out.push(t ? quoted(t) : "(nothing yet)");
+      out.push(t ? quotedProse(t) : "(nothing yet)");
     } else {
       const mid = Math.floor((t.length - REPLY_MIDDLE_CHARS) / 2);
       out.push("### How its thinking began");
-      out.push(`${quoted(t.slice(0, REPLY_START_CHARS))} […]`);
+      out.push(quotedProse(t.slice(0, REPLY_START_CHARS), { after: true }));
       out.push("### Its thinking half way through");
-      out.push(`[…] ${quoted(t.slice(mid, mid + REPLY_MIDDLE_CHARS))} […]`);
+      out.push(quotedProse(t.slice(mid, mid + REPLY_MIDDLE_CHARS), { before: true, after: true }));
       out.push("### Its thinking now");
-      out.push(`[…] ${quoted(t.slice(t.length - REPLY_END_CHARS))}`);
+      out.push(quotedProse(t.slice(t.length - REPLY_END_CHARS), { before: true }));
     }
     if (before.length > 0) {
       out.push("### The calls it wrote earlier in the same reply, none of them run yet");
@@ -966,7 +978,7 @@ export function reviewDigest(input: {
     out.push("");
     out.push("## The end of its latest thinking");
     const t = input.thinkingTail.trim();
-    out.push(t.length > THINKING_CHARS ? `[…] ${quoted(t.slice(t.length - THINKING_CHARS))}` : quoted(t));
+    out.push(t.length > THINKING_CHARS ? quotedProse(t.slice(t.length - THINKING_CHARS), { before: true }) : quotedProse(t));
   }
   return out.join("\n");
 }
