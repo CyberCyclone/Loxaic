@@ -247,7 +247,8 @@ describe("ProgressReviewer", () => {
     expect(m.reviewer.takeReady()).toMatchObject({ verdict: "stuck", action: "steer" });
     const digest = m.records.at(-1)?.digest;
     expect(digest).toContain("- after step 1: stuck — ");
-    expect(digest).not.toContain("redirected");
+    expect(digest).not.toContain(", redirected");
+    expect(digest).toContain("none redirected it.");
     expect(digest).not.toContain("Since then");
   });
 
@@ -483,7 +484,8 @@ describe("ProgressReviewer", () => {
     await waitFor("the next check", () => m.reviewer.hasDecision());
     expect(m.reviewer.takeReady()).toMatchObject({ action: "steer" });
     expect(m.records.at(-1)?.digest).toContain("- after step 1: stuck — ");
-    expect(m.records.at(-1)?.digest).not.toContain("redirected");
+    expect(m.records.at(-1)?.digest).not.toContain(", redirected");
+    expect(m.records.at(-1)?.digest).toContain("none redirected it.");
   });
 
   it("does not count steps from before a warning was given as done after it", async () => {
@@ -833,7 +835,8 @@ describe("ProgressReviewer", () => {
     const second = records.find((r) => r.trigger === "in-reply");
     expect(second?.digest).toContain("### The call it is writing: fs_write");
     expect(second?.digest).toContain("- after step 1: stuck — ");
-    expect(second?.digest).not.toContain("redirected");
+    expect(second?.digest).not.toContain(", redirected");
+    expect(second?.digest).toContain("none redirected it.");
     // The first was never given, and says so; the second is what the run hears.
     await waitFor("the first to be withdrawn", () => records.some((r) => r.id === records[0].id && r.action === "none"));
     expect(reviewer.takeReady()).toMatchObject({ action: "steer" });
