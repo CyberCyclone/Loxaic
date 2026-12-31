@@ -88,6 +88,7 @@ The stream log, run registry and conversation authorization shared by every run 
 - Tell a progress note from a typed message with `isServerNote(text, authorUserId)` wherever the row is at hand; its text alone is anyone's to type.
 - Every review that ends is a `run_reviews` row (`run-reviews.ts`, through `onReview`), written before its `run.review.end` so the card's id can be read at once, corrected if the run is told otherwise; the ceiling's too (`trigger: "limit"`, no model). One abandoned by a stop or the run's end leaves no row or event.
 - A `run_reviews` row is for people: never a `messages` row, never read by `loadHistory` or anything else that builds a prompt.
+- A digest never holds where a person is: everyone who can read the conversation can open it. Neutral words replace a `get_location` result before it is recorded (`resultForReview`), and `digestForPeople` cleans older ones as they are read.
 - A review's place in the thread is the lamport of the newest row the run had written (`position`), never a value taken from `nextLamport()`.
 - Record a review's completion as `usage_records` with `purpose: "progress_review"` and a null `message_id`.
 - Ask for a verdict under `VERDICT_SCHEMA` (`jsonSchema`), falling back to words alone only when the backend refuses it; keep `parseVerdict` able to read a reply in prose or cut short.

@@ -34,6 +34,9 @@ import {
   MAX_PROGRESS_REVIEW_PROMPT_CHARS,
   MIN_PROGRESS_CHECK_MS,
   MIN_PROGRESS_CHECK_STEPS,
+  LOCATION_NOT_SHARED_ELSEWHERE,
+  LOCATION_SHARED_ELSEWHERE,
+  LOCATION_TOOL_NAME,
   PLAN_ACCEPTED_MESSAGE,
   deviceIdOfProvider,
   hasUnfinishedTodos,
@@ -623,13 +626,6 @@ function newFiles(files: RunWork["files"], from: number, to = Infinity): string[
   return [...files].filter(([, steps]) => steps[0] > from && steps[0] <= to).map(([path]) => path);
 }
 
-/** Whether a run has something new to show since a point in it: a file it had
- * never changed, or a todo item done. Changing the same file again is not
- * that: a run going round in one bug does it at every turn. */
-export function movedOnSince(work: Pick<RunWork, "finished" | "files">, since: { step: number; done: number }): boolean {
-  return newFiles(work.files, since.step).length > 0 || work.finished > since.done;
-}
-
 /** A review this run has already had, as the next one is told about it. */
 export interface PastReview {
   /** The steps the run had finished when it ended, and the todo items; or when
@@ -785,6 +781,14 @@ function whatFollowed(work: RunWork, from: PastReview, to: { step: number; done:
     ...(ran.length > 0 ? [`it also ran ${ran.join(" and ")}, and what those changed is not known here`] : []),
   ];
   return `${plural(to.step - from.step, "step")}: ${parts.join("; ")}`;
+}
+
+/** A call's result as the digest has it. Everyone who can read the conversation
+ * can open a review's digest, and its reviewer can be another provider's model:
+ * neither is told where the person is, nor is it needed to judge progress. */
+function resultForReview(call: DigestStep["calls"][number]): string {
+  if (call.tool !== LOCATION_TOOL_NAME) return call.result;
+  return call.ok ? LOCATION_SHARED_ELSEWHERE : LOCATION_NOT_SHARED_ELSEWHERE;
 }
 
 /** Tool output inside the digest, marked off as someone else's words. The
@@ -1253,6 +1257,12 @@ export function mayCut(reply: { text: string; calls?: readonly WritingCall[] }, 
  * much of one a check must have seen to judge it. */
 export const LONG_CALL_CHARS = 4_000;
 
+/** Whether a check shown the first `seen` characters of a call can judge it: a
+ * fixed size, or all there was of it. */
+function sawEnough(seen: number, size: number): boolean {
+  return seen >= LONG_CALL_CHARS || seen === size;
+}
+
 /** How soon a look that could do nothing is tried again. */
 const RECHECK_MS = 30_000;
 /** How often a streaming reply's size is looked at. */
@@ -1271,10 +1281,20 @@ interface Point {
   done: number;
 }
 
+/** A finished call that brought something new: its step, the request it was
+ * written in, which of that reply's calls it was, and its size. */
+interface News {
+  step: number;
+  request: (() => LiveRequest) | null;
+  call: number;
+  size: number;
+}
+
 /** A review's request, and how far the run had got in what it shows. */
 interface Ask {
   messages: ChatMessage[];
-  asked: Point;
+  /** The steps it had finished. */
+  asked: number;
   /** The request whose reply it shows, as `watchRequest` was given it, how many
    * calls that had and the size of the newest; null for none. By the time the
    * verdict lands another reply may be under way, another call in the same one,
@@ -1315,6 +1335,12 @@ export class ProgressReviewer {
   private tokens: number | null = null;
   private todos: readonly Todo[] | null;
   private todosInherited: boolean;
+  /** The calls that brought something new: a file it had never changed, or a
+   * todo item done. Changing the same file again is not that: a run going round
+   * in one bug does it at every turn. */
+  private readonly news: News[] = [];
+  /** The request whose reply the next step is recorded from. */
+  private replied: (() => LiveRequest) | null = null;
   /** Every todo item it has been seen to finish, by its text: ids start again
    * from 1 in a new list. */
   private readonly finished = new Set<string>();
@@ -1411,10 +1437,16 @@ export class ProgressReviewer {
   recordStep(step: DigestStep, latest: { text: string; thinking: string; contextTokens: number | null }): void {
     this.stepsDone += 1;
     if (step.completionTokens !== null) this.tokens = (this.tokens ?? 0) + step.completionTokens;
-    for (const call of step.calls) this.noteWork(call);
+    const request = this.replied;
+    this.replied = null;
+    step.calls.forEach((call, i) => {
+      const before = this.files.size + this.finished.size;
+      this.noteWork(call);
+      if (this.files.size + this.finished.size > before) this.news.push({ step: this.stepsDone, request, call: i, size: call.args.length });
+    });
     this.steps.push({
       ...step,
-      calls: step.calls.map((c) => ({ ...c, args: clip(c.args, ARGS_CHARS), result: clip(c.result.replace(/\s+/g, " ").trim(), RESULT_CHARS) })),
+      calls: step.calls.map((c) => ({ ...c, args: clip(c.args, ARGS_CHARS), result: clip(resultForReview(c).replace(/\s+/g, " ").trim(), RESULT_CHARS) })),
     });
     if (this.steps.length > DIGEST_STEPS) this.steps.shift();
     if (latest.text.trim()) this.lastText = latest.text.slice(-2 * TEXT_CHARS);
@@ -1479,9 +1511,16 @@ export class ProgressReviewer {
    * step, and would never be told a thing. If the next check, which was shown
    * that work, still finds against it (`Ask.again`), the run is redirected, late
    * or not. Never stopped: that is for a check with all of its work in sight.
+   *
+   * What the check watched being written is not new: its verdict is on that very
+   * call, which only happened to end first. The newest call of the reply it was
+   * shown, that is, and enough of it (`sawEnough`); of the ones before it was
+   * given only the names, and one that came after it knows nothing of.
    */
-  private late({ asked }: Pick<Ask, "asked">): boolean {
-    return movedOnSince(this.work(), asked);
+  private late({ asked, saw }: Pick<Ask, "asked" | "saw">): boolean {
+    return this.news.some(
+      (n) => n.step > asked && !(saw !== null && n.request === saw.request && n.call === saw.calls - 1 && sawEnough(saw.newest, n.size)),
+    );
   }
 
   /** The waiting decision, if it still stands: one that calls for something,
@@ -1569,7 +1608,7 @@ export class ProgressReviewer {
     if (this.ready?.review?.kept) return true;
     if (calls.length > saw.calls) return false;
     if (calls.slice(0, -1).some((call) => call.text.length >= LONG_CALL_CHARS)) return false;
-    return saw.newest >= LONG_CALL_CHARS || (calls.at(-1)?.text.length ?? 0) === saw.newest;
+    return sawEnough(saw.newest, calls.at(-1)?.text.length ?? 0);
   }
 
   /** Whether the run has been given another check's decision since this one was
@@ -1687,7 +1726,7 @@ export class ProgressReviewer {
     const kept = !!before && before.request === request && before.calls > 0;
     // Taken with the digest: finding a reviewer can take a moment, and what the
     // run does in it is in neither.
-    return { messages, asked: this.point(), saw: request && { request, calls: live?.calls?.length ?? 0, newest: live?.calls?.at(-1)?.text.length ?? 0 }, given: this.given, again: this.dropped, kept };
+    return { messages, asked: this.stepsDone, saw: request && { request, calls: live?.calls?.length ?? 0, newest: live?.calls?.at(-1)?.text.length ?? 0 }, given: this.given, again: this.dropped, kept };
   }
 
   /**
@@ -1801,6 +1840,7 @@ export class ProgressReviewer {
    */
   watchRequest(live: () => LiveRequest): () => void {
     this.watched = live;
+    this.replied = live;
     const unwatch = (): void => {
       if (this.watched === live) this.watched = null;
     };

@@ -11,7 +11,8 @@
  */
 import { db, and, asc, desc, eq, getTableColumns, gt, gte, inArray, isNull, type sql } from "@loxaic/db";
 import { runReviews } from "@loxaic/db/schema";
-import type { RunReview, RunReviewDetail } from "@loxaic/types";
+import { LOCATION_NOT_SHARED_ELSEWHERE, LOCATION_SHARED_ELSEWHERE, LOCATION_TOOL_NAME, type RunReview, type RunReviewDetail } from "@loxaic/types";
+import { LOCAL_TIME_CLOSE, LOCAL_TIME_OPEN } from "./local-time.ts";
 import type { ReviewRecord } from "./progress-review.ts";
 
 type Row = typeof runReviews.$inferSelect;
@@ -75,6 +76,24 @@ export function publicRunReview(row: Omit<Row, "digest">): RunReview {
   };
 }
 
+const LOCAL_TIME = new RegExp(`${LOCAL_TIME_OPEN}[^\\n]*?${LOCAL_TIME_CLOSE}\\s*`, "g");
+/** A `get_location` call and its result. The arguments of older ones were
+ * written as the model wrote them, line breaks included. */
+const LOCATION_RESULT = new RegExp(`^(- ${LOCATION_TOOL_NAME}\\b[^\\n]*(?:\\n(?!- |#| {2}(?:ok|failed): )[^\\n]*)*\\n {2})(ok|failed): [^\\n]*`, "gm");
+
+/**
+ * A stored digest without where its sender is, for whoever may read the
+ * conversation. A new one holds neither of these (`resultForReview`, and
+ * `reviewTask` reads only what was typed): this is for the ones written before
+ * that, which hold the location tool's result, and the sender's time zone ahead
+ * of what they asked.
+ */
+export function digestForPeople(digest: string): string {
+  return digest
+    .replace(LOCAL_TIME, "")
+    .replace(LOCATION_RESULT, (_, call: string, how: string) => `${call}${how}: «${how === "ok" ? LOCATION_SHARED_ELSEWHERE : LOCATION_NOT_SHARED_ELSEWHERE}»`);
+}
+
 /** A stored review in full, for its panel. */
 export function publicRunReviewDetail(row: Row): RunReviewDetail {
   return {
@@ -85,7 +104,7 @@ export function publicRunReviewDetail(row: Row): RunReviewDetail {
     prompt_ms: row.promptMs,
     generation_ms: row.generationMs,
     total_ms: row.totalMs,
-    digest: row.digest,
+    digest: digestForPeople(row.digest),
   };
 }
 
