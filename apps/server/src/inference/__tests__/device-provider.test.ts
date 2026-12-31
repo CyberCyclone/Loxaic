@@ -297,6 +297,36 @@ describe("a device's model through the host", () => {
     expect(calls.at(-1)?.params).not.toHaveProperty("thinkingBudget");
   });
 
+  it("ends a reply whose call is longer than a finished one may be", async () => {
+    const half = "z".repeat(600 * 1024);
+    let sent = [0, 1];
+    answer = (call, socket) => {
+      for (const index of sent) socket.send(JSON.stringify({ type: "chunk", id: call.id, event: { type: "tool_args", index, tool: "fs_write", content: half } }));
+      answerHi(call, socket);
+    };
+    // Two calls of that size are each short enough.
+    await expect(collect(streamCompletion(ref, msgs, { userId: OWNER, reportToolArgs: true }))).resolves.toBeDefined();
+    sent = [0, 0];
+    await expect(collect(streamCompletion(ref, msgs, { userId: OWNER, reportToolArgs: true }))).rejects.toThrow(/too long/);
+  });
+
+  it("asks a device for a call as it is written, and reads it; anything malformed ends the reply", async () => {
+    const args = { type: "tool_args", index: 0, tool: "fs_write", content: '{"path"' };
+    let sendArgs: unknown = args;
+    answer = (call, socket) => {
+      socket.send(JSON.stringify({ type: "chunk", id: call.id, event: sendArgs }));
+      answerHi(call, socket);
+    };
+    const events: unknown[] = [];
+    for await (const e of streamCompletion(ref, msgs, { userId: OWNER, reportToolArgs: true })) events.push(e);
+    expect(calls.at(-1)?.params).toMatchObject({ reportToolArgs: true });
+    expect(events[0]).toEqual(args);
+    for (const bad of [{ ...args, tool: 1 }, { ...args, tool: "x".repeat(257) }, { ...args, index: "0" }, { ...args, index: 0.5 }, { ...args, index: 128 }, { ...args, content: null }]) {
+      sendArgs = bad;
+      await expect(collect(streamCompletion(ref, msgs, { userId: OWNER, reportToolArgs: true }))).rejects.toThrow(/not part of a reply/);
+    }
+  });
+
   it("says a device out of memory is the device's, not the host's pinned models", async () => {
     answer = (call, socket) => {
       socket.send(JSON.stringify({ type: "result", id: call.id, ok: false, error: "Pinned models leave no room.", code: "no_room" }));

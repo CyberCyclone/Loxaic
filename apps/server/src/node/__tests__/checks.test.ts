@@ -81,6 +81,13 @@ describe("checkCompleteParams", () => {
     refusal(() => checkCompleteParams({ ...base, thinking: { thinking_budget_tokens: 256 } }));
   });
 
+  it("sends a call as it is written only to a host that asked for that", () => {
+    expect(checkCompleteParams({ ...base, reportToolArgs: true }).options.reportToolArgs).toBe(true);
+    expect(checkCompleteParams({ ...base, reportToolArgs: "yes" }).options.reportToolArgs).toBe(false);
+    // A host from before it says nothing, and would refuse the event.
+    expect(checkCompleteParams(base).options).not.toHaveProperty("reportToolArgs");
+  });
+
   it("drops fields it does not know rather than passing them on", () => {
     const checked = checkCompleteParams({ ...base, conversationId: "c", slotId: 3, extra: true });
     expect(checked.options).toEqual({});

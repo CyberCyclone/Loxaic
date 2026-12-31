@@ -194,6 +194,9 @@ export interface Message {
   errorCode?: StreamErrorCode
   /** User-initiated stop (stream.stop), not a failure — rendered distinctly from `error`. */
   stopped?: boolean
+  /** The tool call this reply is writing right now, before there is a card for
+   * it: live only, and gone once the call is whole or the reply ends. */
+  writing?: { tool: string; chars: number }
   /** Present only on role: 'summary' — what a /compact did. Absent while the
    * summary is still streaming (its own `compaction` event hasn't landed yet). */
   compaction?: CompactionStats

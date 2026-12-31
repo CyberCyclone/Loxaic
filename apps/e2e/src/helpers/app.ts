@@ -109,6 +109,10 @@ export const REVIEW_LINGER_DONE = 'The slow review drill finished';
  * request), so a run reviewed beside it is still working while the review
  * lingers — at full speed it would finish, and drop the review, in a second. */
 export const REVIEW_LINGER_SLOW_PROMPT = 'review-linger: take the slow review drill, and take your time over each step.';
+/** One `todo_write` the mock takes eight seconds to write, a character at a
+ * time as a slow model writes a long file. */
+export const LONG_CALL_PROMPT = 'Write the long call out slowly.';
+export const LONG_CALL_DONE = 'The long call is written';
 /** An agent run whose one sub-agent gets stuck; the parent's own wrap-up. */
 export const REVIEW_SUBAGENT_PROMPT = 'Delegate a stuck investigation.';
 export const REVIEW_SUBAGENT_DONE = 'Parent finished after the report';
@@ -641,9 +645,11 @@ export async function getToolCalls(
 
 // ── Sub-agents ────────────────────────────────────────────
 
-/** One sub-agent call in one assistant message: a child whose two requests
- * each take the mock's eight seconds, seven of them with a tool call between (a scenario of its own, matched on the child's task) — so it is
- * still running, with a measured context and speed, long enough to look at. */
+/** One sub-agent call in one assistant message: a child of seven requests, each
+ * taking fourteen seconds, with a tool call between them (a scenario of its own,
+ * matched on the child's task) — so it is still running, with a measured context
+ * and speed, long enough to look at. At the mock's usual eight, a slow Android
+ * emulator, which takes seconds over each lookup, got there as it ended. */
 export const SLOW_SUBAGENT_PROMPT = 'Please delegate the slow investigation.';
 export const SLOW_SUBAGENT_NAME = 'Investigate slowly';
 /** Two sub-agent calls in one message: one that answers at once, and the slow
@@ -661,9 +667,9 @@ export const MOCK_SUBAGENT_NAME = 'Mock sub-task';
  * the SSRF guard, so it needs no sandbox and no network. */
 export const TODO_STALE_PROMPT = 'Please write the list once, then work.';
 /** Two sub-agent calls, slow one first: with one slot the quick one waits in
- * the queue for the whole of the slow one's run (seven of the mock's eight-
- * second requests), which is what a queued card's counter needs to be seen.
- * The quick one then takes one eight-second request itself: answered at once,
+ * the queue for the whole of the slow one's run (seven requests of fourteen
+ * seconds), which is what a queued card's counter needs to be seen. The quick
+ * one then takes one such request itself: answered at once,
  * its "Running" lasted a fraction of a second, too short to look at. */
 export const QUEUED_SUBAGENT_PROMPT = 'Please delegate a slow task, then a quick one.';
 export const QUEUED_SUBAGENT_NAME = 'Quick answer';

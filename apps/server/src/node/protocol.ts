@@ -210,6 +210,8 @@ export interface CompleteParams {
   tools?: unknown[];
   toolChoice?: "auto" | "none" | "required" | { name: string };
   reportProgress?: boolean;
+  /** Send `tool_args` events: only a host that asks for them can read them. */
+  reportToolArgs?: boolean;
   maxTokens?: number;
   jsonSchema?: { name: string; schema: Record<string, unknown> };
   /** A field of its own, never inside `thinking`: a node from before it

@@ -145,7 +145,7 @@
         "tool": "subagent",
         "args": {
           "description": "Investigate slowly",
-          "prompt": "take your time and survey in passes"
+          "prompt": "take your time 14000 and survey in passes"
         }
       }
     ],
@@ -167,7 +167,7 @@
             "tool": "subagent",
             "args": {
               "description": "Long survey",
-              "prompt": "take your time and survey in passes"
+              "prompt": "take your time 14000 and survey in passes"
             }
           }
         ]
@@ -278,14 +278,14 @@
             "tool": "subagent",
             "args": {
               "description": "Slow survey",
-              "prompt": "take your time and survey in passes"
+              "prompt": "take your time 14000 and survey in passes"
             }
           },
           {
             "tool": "subagent",
             "args": {
               "description": "Quick answer",
-              "prompt": "take your time and say the quick answer is done"
+              "prompt": "take your time 14000 and say the quick answer is done"
             }
           }
         ]
@@ -1693,6 +1693,24 @@
       }
     ],
     "finalText": "[Mock] It got there in the end.\n"
+  },
+  {
+    "match": "write the long call out slowly",
+    "steps": [
+      {
+        "tool": "todo_write",
+        "args": {
+          "todos": [
+            {
+              "id": "1",
+              "text": "The long call",
+              "status": "completed"
+            }
+          ]
+        }
+      }
+    ],
+    "finalText": "[Mock] The long call is written.\n"
   },
   {
     "match": "review-finished: recheck the review drill",

@@ -176,8 +176,8 @@ describe("omitted attachments are reported alongside the prompt that dropped the
     const history = await loadHistory(convId);
     expect(history.messages.map((m) => history.typed.get(m))).toEqual([
       { text: "/audit", skill: "Read every route." },
-      { text: "(No words, only 1 attachment: spec.png)" },
-      { text: "(No words, only 1 attachment: bare.png)" },
+      { text: "(No words, only 1 attachment: «spec.png»)" },
+      { text: "(No words, only 1 attachment: «bare.png»)" },
       undefined,
     ]);
   });

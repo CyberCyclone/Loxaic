@@ -212,7 +212,7 @@ export function MessageList({ conversation, responseStartedAt, loadingModel, que
   // Reasoning is "live" only for the last message, while it's still streaming
   // and hasn't moved on to the answer yet — once `text` starts, the model has
   // finished thinking even if this message object lingers.
-  const liveThinkingIndex = pending && lastMsg?.role === 'assistant' && lastMsg.thinking && !lastMsg.text ? lastIndex : -1;
+  const liveThinkingIndex = pending && lastMsg?.role === 'assistant' && lastMsg.thinking && !lastMsg.text && !lastMsg.writing ? lastIndex : -1;
   // The elapsed-time readout carries all the way through the response —
   // prompt processing through generation — until real usage stats land.
   const liveElapsedIndex = pending && lastMsg?.role === 'assistant' && !lastMsg.usage ? lastIndex : -1;

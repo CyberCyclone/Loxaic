@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { StreamSnapshot } from '@loxaic/api-client';
-import { isEmptyGenerating, liveCounterStart, typingIndicatorFor } from './liveTimer';
+import { isEmptyGenerating, liveCounterStart, typingIndicatorFor, writingLabel } from './liveTimer';
 import { applyEventToMsgs, applySnapshotToMsgs } from './streamMessages';
 import type { Message } from './types';
 
@@ -164,5 +164,37 @@ describe('a message learns when it began', () => {
   it('not from an older server\'s snapshot', () => {
     const [m] = applySnapshotToMsgs([], snapshot(), { serverNow: 50_000, now: RUN });
     expect('startedAt' in m).toBe(false);
+  });
+});
+
+describe('a reply writing a tool call', () => {
+  const live = (...events: Parameters<typeof applyEventToMsgs>[1][]) =>
+    events.reduce<Message[]>((msgs, e) => applyEventToMsgs(msgs, e, RUN), []);
+  const started = { kind: 'message.start', message_id: 'a1', author_type: 'assistant', parent_id: null } as const;
+  const writing = { kind: 'tool.writing', message_id: 'a1', tool: 'fs_write', chars: 12_345 } as const;
+
+  it('says which, and how much so far', () => {
+    expect(writingLabel({ tool: 'bash', chars: 640 })).toBe('Writing bash · 640 characters');
+    expect(writingLabel({ tool: 'fs_write', chars: 1_960 })).toBe('Writing fs_write · 1.9K characters');
+    expect(writingLabel({ tool: 'fs_write', chars: 12_345 })).toBe('Writing fs_write · 12K characters');
+  });
+
+  it('has something to show, so the thread does not claim to be processing the prompt', () => {
+    const [m] = live(started, writing);
+    expect(m.writing).toEqual({ tool: 'fs_write', chars: 12_345 });
+    expect(isEmptyGenerating(m)).toBe(false);
+    expect(typingIndicatorFor(m, {})).toBe(false);
+  });
+
+  it('gives way to the call itself, and to the end of the reply', () => {
+    expect(live(started, writing, { kind: 'tool.call', message_id: 'a1', call_id: 'c1', tool: 'fs_write', args: { path: 'a.ts' } })[0].writing).toBeUndefined();
+    expect(live(started, writing, { kind: 'message.end', message_id: 'a1', status: 'cancelled' })[0].writing).toBeUndefined();
+  });
+
+  it('is there for a device that joins half way, and never on a reply that has ended', () => {
+    const snap = (status: string) =>
+      ({ messages: [{ message_id: 'a1', author_type: 'assistant', parent_id: null, text: '', thinking: '', tool_calls: [], writing: { tool: 'fs_write', chars: 9 }, status }] }) as unknown as StreamSnapshot;
+    expect(applySnapshotToMsgs([], snap('streaming'))[0].writing).toEqual({ tool: 'fs_write', chars: 9 });
+    expect(applySnapshotToMsgs([], snap('cancelled'))[0].writing).toBeUndefined();
   });
 });

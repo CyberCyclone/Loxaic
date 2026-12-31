@@ -17,7 +17,7 @@ export function foldPromptStats(prev: PromptStats | null, event: StreamEventKind
   }
   if (
     prev &&
-    (event.kind === 'text.delta' || event.kind === 'thinking.delta' || event.kind === 'tool.call' || event.kind === 'message.end') &&
+    (event.kind === 'text.delta' || event.kind === 'thinking.delta' || event.kind === 'tool.writing' || event.kind === 'tool.call' || event.kind === 'message.end') &&
     event.message_id === prev.message_id
   ) {
     return null;

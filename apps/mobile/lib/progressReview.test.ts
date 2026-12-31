@@ -220,10 +220,11 @@ describe('reviewCardView', () => {
   });
 
   it('leaves a verdict nothing was done about as just the verdict', () => {
-    // Reviews were turned off while this one ran.
+    // Withdrawn, or the reviewer left the run alone: which is not said, so
+    // neither is guessed.
     const withdrawn = done(card('a', 1), { verdict: 'stuck', action: 'none' });
     expect(reviewCardView(withdrawn).title).toBe('Progress check · stuck');
-    expect(reviewActionText(withdrawn)).toBe('Nothing: reviews were turned off');
+    expect(reviewActionText(withdrawn)).toBe('Nothing: the run carried on');
     expect(reviewActionText(done(card('a', 1)))).toBe('Nothing: the run carried on');
   });
 

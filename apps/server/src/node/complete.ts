@@ -131,6 +131,7 @@ export function checkCompleteParams(raw: unknown): CheckedCompletion {
     else throw new NodeRefusal("Malformed request.");
   }
   if (raw.reportProgress !== undefined) options.reportProgress = raw.reportProgress === true;
+  if (raw.reportToolArgs !== undefined) options.reportToolArgs = raw.reportToolArgs === true;
   if (raw.maxTokens !== undefined) {
     if (typeof raw.maxTokens !== "number" || !Number.isInteger(raw.maxTokens) || raw.maxTokens < 1) throw new NodeRefusal("Malformed request.");
     options.maxTokens = raw.maxTokens;

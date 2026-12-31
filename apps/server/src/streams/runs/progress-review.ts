@@ -47,6 +47,7 @@ import {
   type Todo,
 } from "@loxaic/types";
 import { randomUUID } from "node:crypto";
+import { jsonbSafe } from "./jsonb-safe.ts";
 import { PLAN_TOOL_NAME, SUBAGENT_TOOL_NAME } from "@loxaic/agent";
 import { MAX_THINKING_BUDGET_TOKENS, streamCompletion, textOfContent, type ChatMessage, type CompletionResult, type ThinkingBudget } from "../../inference/provider.ts";
 import { tryAcquireReviewLane, tryAcquireRunSlot } from "../../inference/scheduler.ts";
@@ -66,7 +67,8 @@ export const DEFAULT_REVIEW_PROMPT = [
   "Judge what it has done, not how long it took: it may be on a slow machine, or one it shares. A slow step is not a fault, and few steps in a long time are not either.",
   "Reading is work when it leads somewhere: a large task needs many files read before the first is changed. Reading the same thing again, or reading on when the last check already said to start, does not.",
   "After a warning, look at what it did next. New files changed and todo items done mean it got on with the work, even if it now pauses to read or think about the next part. The same files changed over and over for the same failure do not.",
-  "Sometimes you are shown a reply it is still writing, with how its thinking began, where it was half way, and where it is now. Thinking that keeps moving to new ground is progressing, however long. Thinking that has come back to the question it started from, or keeps weighing the same possibilities without settling one, is stuck; thinking that has already reached its conclusion and goes on checking it is finished. When you are told that much of the reply repeats itself word for word, it is going round: stuck.",
+  "Sometimes you are shown a reply it is still writing, with how its thinking began, where it was half way, and where it is now. Thinking that keeps moving to new ground is progressing, however long. Thinking that has come back to the question it started from, or keeps weighing the same possibilities without settling one, is stuck; thinking that has already reached its conclusion and goes on checking it is finished. When you are told that much of its thinking repeats itself word for word, it is going round: stuck.",
+  "A tool call it is still writing is judged by what it adds. A long file is long, and data, tests, markup and generated code repeat by nature: a call that goes on to new entries is progressing. One that adds only what it has already written is stuck.",
   "Waiting on something that is still running is progressing too: an agent that runs the same command to poll a build, a test run or a download is not stuck while that job is still going or its output is still changing. It is stuck only when the thing it waits for has ended or stopped moving and it keeps polling anyway.",
   "Write the reason as one sentence to the agent itself, naming what it keeps repeating, or what it already has.",
 ].join("\n");
@@ -214,13 +216,24 @@ export const CARRIED_REPLY_CHARS = 6_000;
  * token, which adds nothing. Goes into a persisted row, so everything here is
  * a function of the reply alone.
  */
-export function carriedReply(reply: { text: string; thinking: string }): string {
+export function carriedReply(reply: { text: string; thinking: string; calls?: readonly WritingCall[] }): string {
   const end = (said: string): string => (said.length > CARRIED_REPLY_CHARS ? `[…] ${said.slice(said.length - CARRIED_REPLY_CHARS).trimStart()}` : said);
   const thinking = reply.thinking.trim();
   const text = reply.text.trim();
   const parts: string[] = [];
   if (thinking) parts.push(`Your reply was interrupted. Its thinking ended with:\n${end(thinking)}`);
   if (text) parts.push(`${thinking ? "It" : "Your reply was interrupted. It"} had written:\n${end(text)}`);
+  const calls = reply.calls ?? [];
+  const last = calls.at(-1);
+  if (last) {
+    const n = String(last.text.length);
+    // Every one of them: the row that held them is never replayed, and thinking
+    // that speaks of a file it was writing reads as if the file were there.
+    parts.push(
+      `${parts.length > 0 ? "It" : "Your reply was interrupted. It"} was writing a call to ${last.tool}, cut off after ${n} characters` +
+        (calls.length === 1 ? ". That call never ran." : `, and had written ${plural(calls.length - 1, "call")} before it (${callNames(calls.slice(0, -1))}). None of them ran.`),
+    );
+  }
   return parts.join("\n\n");
 }
 
@@ -512,7 +525,8 @@ export function worthPausingFor(trigger: "time" | "steps", contextTokens: number
 
 /** One finished step, as the digest describes it. */
 export interface DigestStep {
-  calls: { tool: string; args: string; result: string; ok: boolean }[];
+  /** `notStarted`: refused, denied or skipped, so it did nothing at all. */
+  calls: { tool: string; args: string; result: string; ok: boolean; notStarted?: boolean }[];
   /** How long its tools ran, less every wait for a person or a slot. Never the
    * model's own time, which says how fast the machine is. */
   toolMs: number;
@@ -539,6 +553,8 @@ const PAST_REASON_CHARS = 300;
 const REPLY_START_CHARS = 1_200;
 const REPLY_MIDDLE_CHARS = 1_200;
 const REPLY_END_CHARS = 3_000;
+const CALL_START_CHARS = 1_000;
+const CALL_END_CHARS = 2_000;
 
 /** Head and tail of a long string, so both the ask and its end survive. */
 export function clip(text: string, max: number): string {
@@ -551,6 +567,29 @@ function minutes(ms: number): string {
   const m = ms / 60_000;
   if (m >= 90) return `${(m / 60).toFixed(1)} h`;
   return m < 1 ? `${String(Math.round(ms / 1000))} s` : `${m.toFixed(m < 10 ? 1 : 0)} min`;
+}
+
+/** A tool call a reply is still writing: the tool, and its arguments so far. */
+export interface WritingCall {
+  /** As `toolLabel` gives it. */
+  tool: string;
+  text: string;
+}
+
+/**
+ * A tool's name as a model wrote it, fit to be said: in the thread, to the
+ * reviewer and in a note that every later turn replays. It has not been looked
+ * up yet, and comes from whatever serves the model, someone else's device
+ * included, so it is held to one short word.
+ */
+export function toolLabel(name: string): string {
+  return name.replace(/[^\w.:/-]+/g, "_").slice(0, 100) || "a tool";
+}
+
+/** Calls by name, the first few. */
+function callNames(calls: readonly WritingCall[]): string {
+  const SHOWN = 8;
+  return calls.slice(0, SHOWN).map((c) => c.tool).join(", ") + (calls.length > SHOWN ? ` and ${String(calls.length - SHOWN)} more` : "");
 }
 
 /** What a run has to show for itself so far, beyond its last few steps. */
@@ -593,12 +632,13 @@ export function movedOnSince(work: Pick<RunWork, "finished" | "files">, since: {
 
 /** A review this run has already had, as the next one is told about it. */
 export interface PastReview {
-  /** The steps the run had finished when it ended, and the todo items. */
+  /** The steps the run had finished when it ended, and the todo items; or when
+   * the run was given its decision, if that came later. */
   step: number;
   done: number;
   verdict: ReviewVerdict | null;
-  /** What the run was told, once it was: a decision can be withdrawn, or
-   * softened, while it waits. */
+  /** What the run was told, once it was: a decision can be withdrawn while it
+   * waits. */
   action: ReviewAction;
   reason?: string;
 }
@@ -626,7 +666,7 @@ export interface TypedMessage {
  * like any other, and the newest one. */
 export function typedText(text: string, attachments: readonly { name?: string }[]): string {
   if (text.trim() !== "" || attachments.length === 0) return text;
-  const names = attachments.slice(0, 10).map((a) => clip((a.name ?? "").replace(/\s+/g, " ").trim(), NAME_CHARS) || "an unnamed file");
+  const names = attachments.slice(0, 10).map((a) => (a.name?.trim() ? pathName(a.name) : "an unnamed file"));
   return `(No words, only ${plural(attachments.length, "attachment")}: ${names.join(", ")}${attachments.length > names.length ? ", and more" : ""})`;
 }
 
@@ -715,8 +755,8 @@ const UNLISTED = "what its shell commands and sub-agents changed is not listed";
 
 const plural = (n: number, one: string): string => `${String(n)} ${one}${n === 1 ? "" : "s"}`;
 
-/** A path in the digest: quoted, on one line. Whoever made the repository chose
- * it, and a name can hold line breaks and words of its own. */
+/** A file's name in the digest: quoted, on one line. Whoever made the file chose
+ * it, and it can hold line breaks and words of its own. */
 function pathName(path: string): string {
   return quoted(clip(path.replace(/\s+/g, " ").trim(), NAME_CHARS));
 }
@@ -756,8 +796,8 @@ function quoted(text: string): string {
 /**
  * What the reviewer reads. Bounded whatever the run did: every part has its
  * own budget, so a run at 180K tokens still yields a digest of a few thousand.
- * Tool output is quoted, never bare: it is the one part of this that a web
- * page or a file can have written (see REVIEW_OUTPUT_CONTRACT).
+ * What a tool was given and gave back is quoted, never bare: a web page, a file
+ * or whatever serves the model can have written it (see REVIEW_OUTPUT_CONTRACT).
  */
 export function reviewDigest(input: {
   task: string;
@@ -774,7 +814,7 @@ export function reviewDigest(input: {
   earlier: readonly PastReview[];
   /** The reply being written right now, for a review taken mid-reply: how
    * long it has been going, and everything it has thought and said so far. */
-  inFlight?: { text: string; thinking: string } | null;
+  inFlight?: { text: string; thinking: string; calls?: readonly WritingCall[] } | null;
 }): string {
   const { work } = input;
   const out: string[] = [];
@@ -819,13 +859,13 @@ export function reviewDigest(input: {
   }
   const recent = input.steps.slice(-DIGEST_STEPS);
   const first = work.step - recent.length + 1;
-  out.push(`## Its last ${String(recent.length)} steps, oldest first (tool output is quoted in «»)`);
+  out.push(`## Its last ${String(recent.length)} steps, oldest first (what its tools were given and gave back is quoted in «»)`);
   recent.forEach((step, i) => {
     const tokens = step.completionTokens != null ? `, wrote ${String(step.completionTokens)} tokens` : "";
     out.push(`### Step ${String(first + i)} (${String(step.thinkingChars)} characters of thinking${tokens}, its tools took ${minutes(step.toolMs)})`);
     if (step.calls.length === 0) out.push("(no tool calls)");
     for (const call of step.calls) {
-      out.push(`- ${call.tool} ${clip(call.args, ARGS_CHARS)}`);
+      out.push(`- ${toolLabel(call.tool)} ${quoted(clip(call.args.replace(/\s+/g, " ").trim(), ARGS_CHARS))}`);
       out.push(`  ${call.ok ? "ok" : "failed"}: ${quoted(clip(call.result.replace(/\s+/g, " ").trim(), RESULT_CHARS))}`);
     }
   });
@@ -841,10 +881,13 @@ export function reviewDigest(input: {
     // tool, and without a sentence of it repeated. Its end alone looks like
     // work; its start, middle and end side by side show whether it has moved.
     const t = live.thinking.trim();
+    const call = live.calls?.at(-1);
+    const before = live.calls?.slice(0, -1) ?? [];
     out.push("");
     out.push(
       `## The reply it is writing now: step ${String(work.step + 1)}, ` +
-        `${String(t.length)} characters of thinking, no tool call yet`,
+        `${String(t.length)} characters of thinking, ${call ? `now writing a call to ${call.tool}` : "no tool call yet"}` +
+        (before.length > 0 ? `, after ${plural(before.length, "call")} in the same reply (${callNames(before)}), none of them run yet` : ""),
     );
     // Three excerpts can each land on different words of a reply that is
     // going round between two paragraphs; this cannot.
@@ -863,6 +906,21 @@ export function reviewDigest(input: {
       out.push("### Its thinking now");
       out.push(`[…] ${t.slice(t.length - REPLY_END_CHARS)}`);
     }
+    if (call) {
+      // A long file is long; a call that never ends goes on saying the same.
+      const c = call.text;
+      const again = repeatedShare(c);
+      out.push(`### The call it is writing: ${call.tool}, ${String(c.length)} characters of arguments so far, not run`);
+      if (again >= REPEATED_SHARE_SHOWN) {
+        // Said with what it can mean: given the figure alone, a real reviewer
+        // cut a fixtures file that was 60% repeats every time it was asked.
+        out.push(
+          `${String(Math.round(again * 100))}% of it repeats, word for word, something earlier in the same call. ` +
+            "Data, tests and markup do that too, with each entry a new one: that is progress. It is going round only if what it adds is nothing new.",
+        );
+      }
+      out.push(c.length <= CALL_START_CHARS + CALL_END_CHARS ? quoted(c) : `${quoted(c.slice(0, CALL_START_CHARS))} […] ${quoted(c.slice(c.length - CALL_END_CHARS))}`);
+    }
   } else if (input.thinkingTail.trim()) {
     out.push("");
     out.push("## The end of its latest thinking");
@@ -872,11 +930,13 @@ export function reviewDigest(input: {
   return out.join("\n");
 }
 
-/** The request a review sends: the instructions, then the fixed contract. */
+/** The request a review sends: the instructions, then the fixed contract. Made
+ * safe here because the digest is cut to size in many places, and a cut through
+ * an emoji leaves half of one, which a backend's JSON parser refuses. */
 export function reviewMessages(instructions: string, digest: string): ChatMessage[] {
   return [
     { role: "system", content: `${instructions.trim()}\n\n${REVIEW_OUTPUT_CONTRACT}` },
-    { role: "user", content: digest },
+    { role: "user", content: jsonbSafe(digest) },
   ];
 }
 
@@ -953,29 +1013,29 @@ export function parseVerdict(text: string): ReadVerdict | null {
 }
 
 /**
- * What a review does to its run: what the reviewer chose, within two bounds.
+ * What a review does to its run: what the reviewer chose, within one bound.
  *
  * The reviewer decides, and no count of earlier reviews does. A run used to be
  * stopped by the second bad verdict in a row, whatever it had done since the
  * first: one was, with four new files written after its warning.
  *
- * `stop` is the one choice that cannot be taken back, so it is held to two
- * things. The run has been redirected, and no check since found it getting on
- * (`warned`): on a real model the same reply was called finished in one sample
- * and progressing in another, and one wrong verdict must cost a note, never the
- * work. And the run has nothing
- * new to show since the review was asked for (`movedOn`): it goes on working
- * while a slow reviewer writes, and a verdict on what it was doing minutes ago
- * is not one on what it has done since. Either way it is redirected instead.
+ * `stop` is the one choice that cannot be taken back, so the run must have been
+ * redirected, with no check since that found it getting on (`warned`): on a
+ * real model the same reply was called finished in one sample and progressing
+ * in another, and one wrong verdict must cost a note, never the work. Otherwise
+ * it is redirected instead.
+ *
+ * And neither is done, the first time, to a run with something new to show since
+ * the review was asked for: see `ProgressReviewer.late`.
  *
  * A review that failed says nothing about the run and does nothing to it. The
  * same for a sub-agent, whose parent waits: a report cut short because a
  * backend was busy is not worth more than the work it cut.
  */
-export function reviewOutcome(input: { read: ReadVerdict | null; warned: boolean; movedOn: boolean }): ReviewAction {
+export function reviewOutcome(input: { read: ReadVerdict | null; warned: boolean }): ReviewAction {
   const { read } = input;
   if (!read || read.verdict === "progressing" || read.next === "continue") return "none";
-  return read.next === "stop" && input.warned && !input.movedOn ? "answer" : "steer";
+  return read.next === "stop" && input.warned ? "answer" : "steer";
 }
 
 /** The verdict as a schema, for a backend that will hold the reply to one. */
@@ -1143,6 +1203,9 @@ export interface ReviewModel {
 export interface LiveRequest {
   text: string;
   thinking: string;
+  /** The tool calls it has written, the last one still being written: none of
+   * them has run. */
+  calls?: readonly WritingCall[];
   startedAt: number;
 }
 
@@ -1154,11 +1217,41 @@ export interface LiveRequest {
  * design document was called `finished` ("only re-checking") and steered, the
  * cut left a cancelled row and a note with its last 6,000 characters, and the
  * model began the whole document again. A reply that is still only thinking
- * has delivered nothing, and is reviewed and cut as ever.
+ * has delivered nothing, and is reviewed and cut as ever. So is one that wrote
+ * a line and went on to a tool call: that line was no answer, and one run sat
+ * for four hours behind one while nothing looked at it. Longer words before a
+ * call are an answer all the same.
  */
-export function answerStarted(reply: { text: string }): boolean {
-  return reply.text.trim() !== "";
+export function answerStarted(reply: { text: string; calls?: readonly WritingCall[] }): boolean {
+  const said = reply.text.trim().length;
+  return reply.calls?.length ? said > LEAD_IN_CHARS : said > 0;
 }
+
+/** The most a reply says ahead of a tool call without it being an answer. */
+export const LEAD_IN_CHARS = 1_000;
+
+/**
+ * Whether a decision may end this reply now, or waits for the step to end.
+ *
+ * A few words ahead of a call are nearly always a lead-in, but can be a short
+ * answer whose last act is to tick off a todo list, and cutting that loses it.
+ * A short call is over in moments, and the decision with it; only a long one is
+ * worth cutting for.
+ *
+ * And a reply is cut only by a check that saw what is in it, or by the second
+ * to find against it (`sawCalls`).
+ * One on what the run did before can say "you only ever read", and land as the
+ * run writes the very file it was told to.
+ */
+export function mayCut(reply: { text: string; calls?: readonly WritingCall[] }, sawCalls: boolean): boolean {
+  if (answerStarted(reply)) return false;
+  if (reply.calls?.length && !sawCalls) return false;
+  return reply.text.trim() === "" || (reply.calls ?? []).reduce((sum, call) => sum + call.text.length, 0) >= LONG_CALL_CHARS;
+}
+
+/** The size a call is worth cutting at once there are words before it, and how
+ * much of one a check must have seen to judge it. */
+export const LONG_CALL_CHARS = 4_000;
 
 /** How soon a look that could do nothing is tried again. */
 const RECHECK_MS = 30_000;
@@ -1169,7 +1262,33 @@ const REPLY_POLL_MS = 10_000;
  * for the ceiling's): `asked` is where the run stood when that was asked for. */
 interface Pending {
   decision: ReviewDecision;
-  review?: { past: PastReview; record: ReviewRecord; asked: { step: number; done: number } };
+  review?: { past: PastReview; record: ReviewRecord } & Omit<Ask, "messages">;
+}
+
+/** How far a run had got: its steps, and the todo items it had finished. */
+interface Point {
+  step: number;
+  done: number;
+}
+
+/** A review's request, and how far the run had got in what it shows. */
+interface Ask {
+  messages: ChatMessage[];
+  asked: Point;
+  /** The request whose reply it shows, as `watchRequest` was given it, how many
+   * calls that had and the size of the newest; null for none. By the time the
+   * verdict lands another reply may be under way, another call in the same one,
+   * or far more of the same call. */
+  saw: { request: () => LiveRequest; calls: number; newest: number } | null;
+  /** How many decisions the run had been given. One more by the time the
+   * verdict lands, and it is about a run that had not heard that one. */
+  given: number;
+  /** Whether the last verdict against the run was dropped as late: this check
+   * was shown the work that was late for, and its own verdict stands. */
+  again: boolean;
+  /** Whether a decision from an earlier check of this same reply, one that saw
+   * a call in it, was waiting when this was asked for (`sawCalls`). */
+  kept: boolean;
 }
 
 /**
@@ -1188,6 +1307,11 @@ export class ProgressReviewer {
   /** Whether this run has been told to change approach, and no check since has
    * found it getting on. Set when it is told, not when that is decided. */
   private warned = false;
+  /** How many decisions it has been given. */
+  private given = 0;
+  /** Whether a verdict against it was dropped as `late`, with none given to it
+   * and no check finding it getting on since. */
+  private dropped = false;
   private tokens: number | null = null;
   private todos: readonly Todo[] | null;
   private todosInherited: boolean;
@@ -1302,6 +1426,11 @@ export class ProgressReviewer {
    * its todo list. Kept here and not read from the prompt, which a compaction
    * empties. */
   private noteWork(call: DigestStep["calls"][number]): void {
+    if (call.notStarted) return;
+    // Counted however it ended: a command that rewrote three files and then ran
+    // a failing test is a failed call.
+    if (call.tool === "bash") this.shell.push(this.stepsDone);
+    if (call.tool === SUBAGENT_TOOL_NAME) this.subagents.push(this.stepsDone);
     if (!call.ok) return;
     let args: unknown;
     try {
@@ -1309,8 +1438,6 @@ export class ProgressReviewer {
     } catch {
       return;
     }
-    if (call.tool === "bash") this.shell.push(this.stepsDone);
-    if (call.tool === SUBAGENT_TOOL_NAME) this.subagents.push(this.stepsDone);
     if (call.tool === "todo_write") {
       const todos = parseTodoList(args);
       if (todos) {
@@ -1340,15 +1467,39 @@ export class ProgressReviewer {
     };
   }
 
+  /**
+   * Whether a run has something new to show since a check was asked for. It
+   * goes on working while a slow reviewer writes, and while a decision waits
+   * for a step's tools: a verdict on what it was doing before is not one on
+   * what it has done since. Told all the same, it would be told off for work it
+   * had moved on from, and the next reviewer that nothing came of it. So
+   * nothing is done, and the next check judges the run as it is by then.
+   *
+   * Once, and not for ever: a run going round one bug can write a new file every
+   * step, and would never be told a thing. If the next check, which was shown
+   * that work, still finds against it (`Ask.again`), the run is redirected, late
+   * or not. Never stopped: that is for a check with all of its work in sight.
+   */
+  private late({ asked }: Pick<Ask, "asked">): boolean {
+    return movedOnSince(this.work(), asked);
+  }
+
   /** The waiting decision, if it still stands: one that calls for something,
-   * and that the conversation's switch has not been turned off under since. */
+   * that did not come late, and that the conversation's switch has not been
+   * turned off under since. Asked before a reply is cut for it: one withdrawn
+   * after that leaves the engine a cut reply and nothing to say. */
   private standing(): Pending | null {
     const { ready } = this;
     if (!ready || ready.decision.action === "none") return null;
-    if (!ready.decision.forced && this.opts.switchedOff()) {
+    if (ready.decision.forced) return ready;
+    const off = this.opts.switchedOff();
+    const late = ready.review !== undefined && this.late(ready.review);
+    if (off || (late && !ready.review?.again)) {
+      if (!off) this.dropped = true;
       this.hold(null);
       return null;
     }
+    if (late && ready.decision.action === "answer") this.revise(ready, "steer");
     return ready;
   }
 
@@ -1363,8 +1514,8 @@ export class ProgressReviewer {
   }
 
   /**
-   * What came of a check is not what it decided: says so to the next check, on
-   * its card and in its record. The ceiling's own decision has none of these
+   * Something else came of a check than it decided: says so to the next check,
+   * on its card and in its record. The ceiling's own decision has none of these
    * and always stands.
    */
   private revise(pending: Pending, action: ReviewAction): void {
@@ -1386,6 +1537,47 @@ export class ProgressReviewer {
     this.opts.emit({ kind: "run.review.end", verdict, ...(reason ? { reason } : {}), action, review: reviewCard(this.opts.streamId, record) });
   }
 
+  /** Whether the waiting decision may end the reply being written, if one is. */
+  private mayCutNow(): boolean {
+    const { watched } = this;
+    // The ceiling ends whatever is being written.
+    if (watched === null || this.ready?.decision.forced) return true;
+    const reply = watched();
+    return mayCut(reply, this.sawCalls(reply, watched));
+  }
+
+  /**
+   * Whether the check behind the waiting decision saw what a cut would lose.
+   *
+   * Of the calls before the newest it was told only the names, so a long one
+   * keeps the whole reply: that can be the very file the run was told to write.
+   * The newest counts once the check had enough of it to judge: its first line
+   * says nothing of the file that follows. A fixed size and not its growth
+   * since, which a call going round quickly would always have outgrown. One that
+   * has not grown was seen whole, however short: a model that stalls there is
+   * still cut.
+   *
+   * That keeps a reply from one check, not from the next. A reply has no end of
+   * its own that can be relied on, and one that writes the same call over and
+   * over always has some no check has seen: when a second check that saw calls in
+   * it, due like any other, finds against it too, it is cut.
+   */
+  private sawCalls(reply: LiveRequest, request: () => LiveRequest): boolean {
+    const saw = this.ready?.review?.saw;
+    const calls = reply.calls ?? [];
+    if (saw?.request !== request) return false;
+    if (this.ready?.review?.kept) return true;
+    if (calls.length > saw.calls) return false;
+    if (calls.slice(0, -1).some((call) => call.text.length >= LONG_CALL_CHARS)) return false;
+    return saw.newest >= LONG_CALL_CHARS || (calls.at(-1)?.text.length ?? 0) === saw.newest;
+  }
+
+  /** Whether the run has been given another check's decision since this one was
+   * asked for: what it says is then about a run that had not heard it. */
+  private overtaken({ given }: Pick<Ask, "given">): boolean {
+    return given !== this.given;
+  }
+
   /** Whether a decision reached beside the run is waiting to be acted on. */
   hasDecision(): boolean {
     return this.standing() !== null;
@@ -1394,9 +1586,6 @@ export class ProgressReviewer {
   /**
    * That decision, as it stands now. Taken once, and given to the run by
    * whoever takes it: from here the run has been warned.
-   *
-   * A stop is held to `movedOn` again: it can wait for a step's tools, and that
-   * step's work is counted only once they are done.
    */
   takeReady(): ReviewDecision | null {
     const ready = this.standing();
@@ -1404,9 +1593,12 @@ export class ProgressReviewer {
       this.ready = null;
       return null;
     }
-    if (ready.decision.action === "answer" && ready.review && movedOnSince(this.work(), ready.review.asked)) this.revise(ready, "steer");
     this.ready = null;
+    this.given++;
+    this.dropped = false;
     if (ready.decision.action === "steer") this.warned = true;
+    // What the run did while this waited came before it was told anything.
+    if (ready.review) this.remember(Object.assign(ready.review.past, this.point()));
     return ready.decision;
   }
 
@@ -1458,8 +1650,24 @@ export class ProgressReviewer {
     return start;
   }
 
-  private messagesFor(live: LiveRequest | null): ChatMessage[] {
-    return reviewMessages(
+  private point(): Point {
+    return { step: this.stepsDone, done: this.work().finished };
+  }
+
+  /** Puts a check last among the earlier ones. One given to the run after a
+   * later check failed moves behind it: the digest reads what followed each
+   * from where the next one stood, so they are kept in step order. */
+  private remember(past: PastReview): void {
+    const at = this.earlier.indexOf(past);
+    if (at !== -1) this.earlier.splice(at, 1);
+    this.earlier.push(past);
+    if (this.earlier.length > DIGEST_PAST_REVIEWS) this.earlier.shift();
+  }
+
+  private askFor(live: LiveRequest | null, request: (() => LiveRequest) | null = null): Ask {
+    // A decision still waiting has not been given: the run was told nothing.
+    const waiting = this.ready?.review?.past;
+    const messages = reviewMessages(
       this.opts.prefs.instructions,
       reviewDigest({
         task: this.opts.task,
@@ -1469,10 +1677,17 @@ export class ProgressReviewer {
         lastText: this.lastText,
         thinkingTail: this.thinkingTail,
         contextTokens: this.contextTokens,
-        earlier: this.earlier,
-        inFlight: live ? { text: live.text, thinking: live.thinking } : null,
+        earlier: this.earlier.map((past) => (past === waiting ? { ...past, action: "none" as const } : past)),
+        inFlight: live ? { text: live.text, thinking: live.thinking, ...(live.calls ? { calls: live.calls } : {}) } : null,
       }),
     );
+    // Not one that found it getting on, which is held here too; nor one that saw
+    // it only think: this is then the first to be told of any call in it.
+    const before = this.ready?.decision.action === "none" ? null : this.ready?.review?.saw;
+    const kept = !!before && before.request === request && before.calls > 0;
+    // Taken with the digest: finding a reviewer can take a moment, and what the
+    // run does in it is in neither.
+    return { messages, asked: this.point(), saw: request && { request, calls: live?.calls?.length ?? 0, newest: live?.calls?.at(-1)?.text.length ?? 0 }, given: this.given, again: this.dropped, kept };
   }
 
   /**
@@ -1504,19 +1719,22 @@ export class ProgressReviewer {
 
   /** A review on a slot the backend had spare: the run carries on, and the
    * decision interrupts whatever it is writing by then. */
-  private startBeside(to: ReviewModel, spare: { release(): void }, messages: ChatMessage[], trigger: ReviewTrigger, workedMs: number): void {
+  private startBeside(to: ReviewModel, spare: { release(): void }, ask: Ask, trigger: ReviewTrigger, workedMs: number): void {
     const start = this.announce("alongside", trigger, workedMs, to.model);
-    this.inFlight = this.review(to, messages, start)
+    this.inFlight = this.review(to, ask, start)
       .then((decision) => {
         if (this.isDisposed()) return;
+        // No verdict is no reason to take back a decision still waiting.
+        if (decision.decision.verdict === null && this.hasDecision()) return;
+        // The run can be given one while this one's record is written.
+        if (decision.review && decision.decision.action !== "none" && this.overtaken(decision.review)) this.revise(decision, "none");
         this.hold(decision);
         // Read here, in the same step as the interrupt, so no word can
         // arrive between the two. A reply that began its answer while the
         // review ran is left to finish: the decision waits in `ready` for
         // the step's end, as one that lands between two requests does, and
         // goes with the run if the reply was its last.
-        const watched = this.watched?.();
-        if (this.hasDecision() && !(watched && answerStarted(watched))) this.interrupt?.();
+        if (this.hasDecision() && this.mayCutNow()) this.interrupt?.();
       })
       // `review` never throws by design; a fault there must still not
       // become an unhandled rejection, which would take the server down.
@@ -1549,7 +1767,7 @@ export class ProgressReviewer {
       everySteps: this.opts.prefs.everySteps,
     });
     if (!trigger) return null;
-    const messages = this.messagesFor(null);
+    const ask = this.askFor(null);
     const { to, spare } = await this.reviewerFor(true);
     // Through calls: the checks above narrowed the fields, and the await is
     // exactly when the run can end or a look mid-reply can start a review.
@@ -1558,11 +1776,11 @@ export class ProgressReviewer {
       return null;
     }
     if (spare) {
-      this.startBeside(to, spare, messages, trigger, workedMs);
+      this.startBeside(to, spare, ask, trigger, workedMs);
       return null;
     }
     if (!worthPausingFor(trigger, this.contextTokens)) return null;
-    this.hold(await this.review(to, messages, this.announce("paused", trigger, workedMs, to.model)));
+    this.hold(await this.review(to, ask, this.announce("paused", trigger, workedMs, to.model)));
     return this.takeReady();
   }
 
@@ -1577,9 +1795,9 @@ export class ProgressReviewer {
    * half-written), reading the reply so far; and the ceiling of an unattended
    * run cuts the reply short.
    *
-   * Only while the reply is thinking. Once it has written a word of its
-   * answer (`answerStarted`) no review starts on it, and a verdict already on
-   * its way does not cut it: the ceiling alone still does.
+   * Only while the reply is thinking or writing a call. Once it has written a
+   * word of its answer (`answerStarted`) no review starts on it, and a verdict
+   * already on its way does not cut it: the ceiling alone still does.
    */
   watchRequest(live: () => LiveRequest): () => void {
     this.watched = live;
@@ -1639,7 +1857,19 @@ export class ProgressReviewer {
     const now = live();
     // The answer is arriving: nothing reviews it, on either cadence.
     if (answerStarted(now)) return;
-    const written = now.thinking.length + now.text.length;
+    // Decided while the reply was a line of words, which it is not any more.
+    if (this.hasDecision()) {
+      if (this.mayCutNow()) {
+        this.interrupt?.();
+        return;
+      }
+      // One that saw this call waits for it. One that did not leaves the call
+      // unlooked at, however long it grows: it is due a check of its own, whose
+      // verdict takes this one's place.
+      if (!now.calls?.length || this.sawCalls(now, live)) return;
+    }
+    // Every call: the size of the one being written starts again with each.
+    const written = now.thinking.length + (now.calls ?? []).reduce((sum, call) => sum + call.text.length, 0);
     const timeDue = workedMs - this.workedAtLast >= this.opts.prefs.everyMs;
     const due = timeDue || replyReviewDue(written, seen.chars);
     if (!due) return;
@@ -1648,7 +1878,7 @@ export class ProgressReviewer {
       this.retryAt = Date.now() + RECHECK_MS;
       return;
     }
-    const messages = this.messagesFor(now);
+    const ask = this.askFor(now, live);
     const { to, spare } = await this.reviewerFor(false);
     if (!spare) {
       this.retryAt = Date.now() + RECHECK_MS;
@@ -1659,12 +1889,11 @@ export class ProgressReviewer {
       return;
     }
     seen.chars = written;
-    this.startBeside(to, spare, messages, timeDue ? "time" : "in-reply", workedMs);
+    this.startBeside(to, spare, ask, timeDue ? "time" : "in-reply", workedMs);
   }
 
-  private async review(to: ReviewModel, messages: ChatMessage[], start: ReviewStart): Promise<Pending> {
+  private async review(to: ReviewModel, { messages, ...about }: Ask, start: ReviewStart): Promise<Pending> {
     const nothing: Pending = { decision: { verdict: null, reason: "", action: "none" } };
-    const asked = { step: this.stepsDone, done: this.work().finished };
     const signal = AbortSignal.any([this.opts.runSignal, this.cancel.signal]);
     const { read, result } = await reviewRun({ userId: this.opts.userId, model: to.model, messages, thinking: to.thinking, capsThinking: to.capsThinking, signal });
     // Real tokens whatever became of the run meanwhile.
@@ -1678,20 +1907,31 @@ export class ProgressReviewer {
     // A stop or the run ending says nothing about the run's progress: no
     // verdict is recorded and no event follows the stream's end.
     if (this.isDisposed() || (signal.aborted && !read)) return nothing;
-    // Read now, after the reply: the run may have gone on working beside it.
-    const outcome = reviewOutcome({ read, warned: this.warned, movedOn: movedOnSince(this.work(), asked) });
+    const outcome = reviewOutcome({ read, warned: this.warned });
     // Switched off while the review ran: its verdict is still said, but it
-    // neither steers nor ends a run its owner just asked to be left alone.
-    const action = this.opts.switchedOff() ? "none" : outcome;
-    // Found getting on: whatever it was warned about is behind it.
-    if (read && outcome === "none") this.warned = false;
+    // neither steers nor ends a run its owner just asked to be left alone. Nor
+    // one told something meanwhile, which it has had no chance to act on, nor,
+    // the first time, one that has moved on.
+    const overtaken = this.overtaken(about);
+    let action = overtaken || this.opts.switchedOff() ? "none" : outcome;
+    if (action !== "none" && this.late(about)) {
+      action = about.again ? "steer" : "none";
+      this.dropped = true;
+    }
+    // Found getting on: whatever it was warned about is behind it, unless that
+    // came after what this check looked at.
+    if (read && outcome === "none" && !overtaken) {
+      this.warned = false;
+      this.dropped = false;
+    }
     this.stepsAtLast = this.stepsDone;
     this.workedAtLast = this.opts.workedMs();
     // The cadence starts again from here, so the next look is its to time.
     this.retryAt = 0;
-    const past: PastReview = { step: this.stepsDone, done: this.work().finished, verdict, action, ...(reason ? { reason } : {}) };
-    this.earlier.push(past);
-    if (this.earlier.length > DIGEST_PAST_REVIEWS) this.earlier.shift();
+    const past: PastReview = { ...this.point(), verdict, action, ...(reason ? { reason } : {}) };
+    // One overtaken is about the run before it was told: after that in the list,
+    // it would end the account of what the telling led to.
+    if (!overtaken) this.remember(past);
     const record: ReviewRecord = {
       ...start,
       endedAt: Date.now(),
@@ -1710,7 +1950,7 @@ export class ProgressReviewer {
       if (this.isDisposed()) return nothing;
     }
     this.emitEnd(record);
-    return { decision: { verdict, reason, action }, review: { past, record, asked } };
+    return { decision: { verdict, reason, action }, review: { past, record, ...about } };
   }
 
   private sitsOut(model: string): boolean {

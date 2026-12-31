@@ -208,6 +208,11 @@ export class StreamBroker {
           if (promptStats?.message_id === event.message_id) promptStats = undefined;
           if (promptCache?.message_id === event.message_id) promptCache = undefined;
           break;
+        case "tool.writing":
+          ensure(event.message_id).writing = { tool: event.tool, chars: event.chars };
+          if (promptStats?.message_id === event.message_id) promptStats = undefined;
+          if (promptCache?.message_id === event.message_id) promptCache = undefined;
+          break;
         case "prompt.cache": {
           // Like prompt.stats: the pill lasts until its reply's first output.
           const { kind: _kind, ...status } = event;
@@ -241,6 +246,7 @@ export class StreamBroker {
           }
           const m = ensure(event.message_id);
           m.status = event.status;
+          delete m.writing;
           if (event.usage) m.usage = event.usage;
           if (event.error) m.error = event.error;
           if (event.error_code) m.error_code = event.error_code;
@@ -283,6 +289,7 @@ export class StreamBroker {
         case "tool.call":
           if (promptStats?.message_id === event.message_id) promptStats = undefined;
           if (promptCache?.message_id === event.message_id) promptCache = undefined;
+          delete ensure(event.message_id).writing;
           ensure(event.message_id).tool_calls.push({
             call_id: event.call_id,
             tool: event.tool,

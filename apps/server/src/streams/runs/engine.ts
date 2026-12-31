@@ -141,12 +141,14 @@ import {
   answerThinkingChars,
   answerWritten,
   carriedReply,
+  toolLabel,
   gotAsFar,
   keepsThinkingLevel,
   type DigestStep,
   type ReviewDecision,
   type ReviewPrefs,
   type TypedMessage,
+  type WritingCall,
   typedText,
 } from "./progress-review.ts";
 import { recordRunReview } from "./run-reviews.ts";
@@ -1357,6 +1359,11 @@ export async function runToolLoop(ctx: {
 
       let text = "";
       let thinking = "";
+      // The calls being written, by index, for the review and the thread: a
+      // call is run and announced only once it is whole.
+      const callsSoFar = new Map<number, WritingCall>();
+      let writingSaidAt = 0;
+      const writingCalls = (): WritingCall[] => [...callsSoFar.values()];
       let toolCalls: ToolCall[] = [];
       const streamedBlocks = (): ContentBlock[] => {
         const out: ContentBlock[] = [];
@@ -1417,7 +1424,7 @@ export async function runToolLoop(ctx: {
       let answerCut = false;
       // The review's time cadence, and an unattended run's ceiling, do not
       // wait for this reply to end: it may take an hour, or never end.
-      const stopWatching = reviewer.watchRequest(() => ({ text, thinking, startedAt: requestStartedAt }));
+      const stopWatching = reviewer.watchRequest(() => ({ text, thinking, calls: writingCalls(), startedAt: requestStartedAt }));
       try {
         // markBackendErrors is what separates the backend's words from ours:
         // only what the stream itself throws is stored as the reason, since
@@ -1436,6 +1443,7 @@ export async function runToolLoop(ctx: {
           thinking: lastAnswer.asked && !lastAnswer.keepLevel ? leastThinkingBody : thinkingBody,
           ...(answerNow && backend.capsThinking ? { thinkingBudget: answerThinkingBudget(lastAnswer.asked) } : {}),
           reportProgress,
+          reportToolArgs: true,
           conversationId: convId,
           // Whose run this is: a device's model is re-checked per request.
           userId,
@@ -1469,6 +1477,18 @@ export async function runToolLoop(ctx: {
             if (answerNow && !answerCut && answerOverdue({ text, thinking }, answerBudget)) {
               answerCut = true;
               interrupt.abort();
+            }
+          } else if (event.type === "tool_args") {
+            const call = callsSoFar.get(event.index) ?? { tool: "", text: "" };
+            call.tool = toolLabel(event.tool);
+            call.text += event.content;
+            callsSoFar.set(event.index, call);
+            // Once a second, from a second in: most calls are whole by then.
+            const now = Date.now();
+            if (writingSaidAt === 0) writingSaidAt = now;
+            else if (now - writingSaidAt >= 1_000) {
+              writingSaidAt = now;
+              producer.emit({ kind: "tool.writing", message_id: assistantMsgId, tool: call.tool, chars: call.text.length });
             }
           } else if (event.type === "progress") {
             emitProgress(event.progress);
@@ -1522,7 +1542,7 @@ export async function runToolLoop(ctx: {
             if (await answerUnwritten({ text, thinking, cut: true }, assistantMsgId)) continue;
             break;
           }
-          await writeProgressNote(decision, assistantMsgId, carriedReply({ text, thinking }));
+          await writeProgressNote(decision, assistantMsgId, carriedReply({ text, thinking, calls: writingCalls() }));
           answerNow = decision.action === "answer";
           continue;
         }
@@ -1781,6 +1801,9 @@ export async function runToolLoop(ctx: {
       // The outcomes of this message's sub-agent calls, by call index. Filled
       // in one go at the first of them — see `runSubagentGroup`.
       let subagentOutcomes: Map<number, SubagentOutcome> | null = null;
+      // The calls whose tool began, for the review: a denied command, or a
+      // sub-agent over the limit, has done nothing.
+      const startedCalls = new Set<string>();
       // Handed to the first built-in tool that runs, once (runOneToolCall).
       let todoReminderDue = todoStaleness.due(toolCalls.map((c) => c.function.name));
       const takeTodoReminder = (): string | null => {
@@ -1935,6 +1958,7 @@ export async function runToolLoop(ctx: {
               location: { scheduled: ctx.scheduled === true, memo: locationMemo },
               isolation: runIsolation,
               check: { model, refusals: checkRefusals },
+              onStart: () => startedCalls.add(call.id),
             },
             call,
           );
@@ -2055,11 +2079,12 @@ export async function runToolLoop(ctx: {
           if (block.kind === "tool_result") results.set(block.call_id, { output: block.output, ok: block.ok ?? false });
         }
         const step: DigestStep = {
-          calls: toolCalls.map((c) => ({
+          calls: toolCalls.map((c, i) => ({
             tool: c.function.name,
             args: c.function.arguments,
             result: results.get(c.id)?.output ?? "",
             ok: results.get(c.id)?.ok ?? false,
+            ...(startedCalls.has(c.id) || subagentOutcomes?.get(i)?.ran || results.get(c.id)?.ok ? {} : { notStarted: true }),
           })),
           toolMs: Math.max(0, Date.now() - toolsStartedAt - (heldSlot.parkedMs() - parkedBefore)),
           thinkingChars: thinking.length,
@@ -2333,6 +2358,8 @@ async function runOneToolCall(
     /** What the permission check sends: this run's model, tools and thinking
      * fields, and the calls of this message still without a result. */
     check: PermissionCheckContext;
+    /** Called as a built-in tool begins, past every refusal and question. */
+    onStart: () => void;
   },
   call: ToolCall,
 ): Promise<{
@@ -2620,6 +2647,7 @@ async function runOneToolCall(
   }
 
   const writeHandle = handle;
+  ctx.onStart();
   const result: ToolResult = await executeTool(
     handle,
     builtinName,
