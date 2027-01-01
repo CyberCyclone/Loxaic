@@ -769,6 +769,42 @@ describe("progress review", () => {
     90_000,
   );
 
+  it(
+    "ends the card of a check still under way when a run is told to answer",
+    async () => {
+      // A slot for a check beside the child, which takes longer than the run.
+      process.env.INFERENCE_MAX_CONCURRENT_RUNS = "3";
+      resetSlotProbe();
+      process.env.UNATTENDED_REPLY_CHARS = "20000";
+      useScenarios([
+        {
+          match: "parent hands off",
+          steps: [{ tool: SUBAGENT_TOOL_NAME, args: { description: "Dig", prompt: "child review-slow: go round in your answer." } }],
+          finalText: "[Mock] parent finished.\n",
+        },
+        { match: "child review-slow", steps: steps(3), finalText: "[Mock] never written.\n" },
+      ]);
+      const convId = await newConversation();
+      await run("parent hands off", convId, 60_000, ROOMY_MODEL);
+
+      const [child] = await db.query.conversations.findMany({ where: eq(conversations.parentConversationId, convId) });
+      expect((await notesOf(child.id)).map((n) => n.note?.action)).toEqual(["steer", "answer"]);
+      const records = await recordsOf(child.id);
+      expect(records.map((r) => [r.trigger, r.verdict, r.action]).sort()).toEqual([
+        ["in-reply", "stuck", "answer"],
+        ["in-reply", "stuck", "steer"],
+        ["steps", null, "none"],
+      ]);
+      const events = await eventsOf(records[0].runId);
+      const at = (kind: string, id: string) => events.findIndex((e) => e.kind === kind && "review" in e && e.review?.id === id);
+      const slow = records.find((r) => r.trigger === "steps")?.id ?? "";
+      expect(at("run.review.end", slow)).toBeGreaterThan(at("run.review.start", slow));
+      // Before the answer, and not when the run is over.
+      expect(at("run.review.end", slow)).toBeLessThan(events.map((e) => e.kind).lastIndexOf("message.start"));
+    },
+    90_000,
+  );
+
   it("lets a sub-agent finish when its reviews fail", async () => {
     useScenarios([
       {

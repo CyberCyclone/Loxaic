@@ -18,7 +18,7 @@ import { describeLoadFailure, isLoadFailure } from "../llama/load-failure.ts";
 import { describeDeviceLoss, isDeviceLost } from "../llama/device-lost.ts";
 import { restoreConversation, type CacheProgress } from "../llama/slot-store.ts";
 import { gpuJobLimit } from "../llama/gpu-job-limit.ts";
-import { inferenceFetch, inferenceNetworkError } from "./transport.ts";
+import { inferenceFetch, inferenceNetworkError, inferenceSilenceMs } from "./transport.ts";
 import { backendErrorFields, ContextOverflowError, isContextOverflow, type BackendErrorFields } from "./context-overflow.ts";
 
 // Read at call time, not module load — a supervisor sets these in the child's
@@ -1375,6 +1375,11 @@ async function* liveStream(
   let lastTimings: LlamaTimings | null = null;
   let finishReason: string | null = null;
   const fragments = new Map<number, ToolCallFragment>();
+  // When something of the reply last came. Comments and empty chunks keep the
+  // connection, and the transport's own timeout with it, alive for good. Not
+  // every backend tells of a tool call before all of it is written.
+  const silenceMs = inferenceSilenceMs(!!options.tools?.length);
+  let heardAt = Date.now();
 
   try {
     for (;;) {
@@ -1392,6 +1397,7 @@ async function* liveStream(
       const lines = buffer.split("\n");
       buffer = lines.pop() ?? "";
 
+      let heard = false;
       for (const line of lines) {
         const trimmed = line.trim();
         if (!trimmed.startsWith("data: ")) continue;
@@ -1433,6 +1439,7 @@ async function* liveStream(
         if (parsed.prompt_progress !== undefined && !promptEvaluated) {
           const progress = parsePromptProgress(parsed.prompt_progress);
           if (progress) {
+            heard = true;
             yield { type: "progress", progress };
             if (progress.processed_tokens >= progress.total_tokens) promptEvaluated = true;
           }
@@ -1440,6 +1447,7 @@ async function* liveStream(
 
         const choice = parsed.choices?.[0];
         if (choice?.finish_reason) finishReason = choice.finish_reason;
+        if (choice?.finish_reason || parsed.usage) heard = true;
 
         // Reasoning models (and llama.cpp with a reasoning template) stream
         // chain-of-thought separately from the answer.
@@ -1450,12 +1458,14 @@ async function* liveStream(
         const reasoning = delta?.reasoning_content ?? delta?.reasoning;
         if (typeof reasoning === "string" && reasoning.length > 0) {
           ttftMs ??= Date.now() - startTime;
+          heard = true;
           yield { type: "thinking", content: reasoning };
         }
 
         if (delta?.content) {
           ttftMs ??= Date.now() - startTime;
           fullText += delta.content;
+          heard = true;
           yield { type: "delta", content: delta.content };
         }
 
@@ -1470,6 +1480,7 @@ async function* liveStream(
             if (tc.function?.name) cur.name += tc.function.name;
             const more = typeof tc.function?.arguments === "string" ? tc.function.arguments : "";
             cur.args += more;
+            if (more || tc.id || tc.function?.name) heard = true;
             fragments.set(idx, cur);
             if (options.reportToolArgs && cur.name) yield { type: "tool_args", index: idx, tool: cur.name, content: more };
           }
@@ -1478,6 +1489,7 @@ async function* liveStream(
         // Some builds send a complete, non-streamed message instead.
         const message = choice?.message;
         if (Array.isArray(message?.tool_calls)) {
+          heard = true;
           message.tool_calls.forEach((tc, i) => {
             fragments.set(i, {
               id: tc.id ?? "",
@@ -1490,11 +1502,18 @@ async function* liveStream(
         }
         if (typeof message?.content === "string" && message.content && !fullText) {
           fullText = message.content;
+          heard = true;
           yield { type: "delta", content: message.content };
         }
 
         if (parsed.usage) lastUsage = parsed.usage;
         if (parsed.timings) lastTimings = parsed.timings;
+      }
+      // Read after the events were handed on: what their reader took is not
+      // the backend's silence.
+      if (heard) heardAt = Date.now();
+      else if (Date.now() - heardAt >= silenceMs) {
+        throw new Error("The model server kept the connection open but sent nothing of its reply, so the request was given up on.");
       }
     }
   } finally {

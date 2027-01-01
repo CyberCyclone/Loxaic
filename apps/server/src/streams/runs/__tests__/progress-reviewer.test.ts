@@ -744,6 +744,61 @@ describe("ProgressReviewer", () => {
       expect(usage).toEqual([]);
     });
 
+    it("gives the run a whole cadence to act on that before it is checked", async () => {
+      const m = await track(make({ slots: 2, unattended: true, everyMs: 30 * 60_000, everySteps: 20 }));
+      // The last check was over half an hour of work ago.
+      m.state.worked = 33 * 60_000;
+      expect((await cut(m.reviewer, { text: LONG }))?.action).toBe("steer");
+      const stop = m.reviewer.watchRequest(() => ({ text: "", thinking: "another way", startedAt: Date.now() }));
+      await new Promise((r) => setTimeout(r, 500));
+      stop();
+      m.step();
+      expect(await m.reviewer.atStepEnd()).toBeNull();
+      expect(m.records.map((r) => r.model)).toEqual([null]);
+      // And then it is, as ever.
+      m.state.worked = 70 * 60_000;
+      for (let i = 0; i < 9; i++) m.step();
+      await m.reviewer.atStepEnd();
+      await waitFor("the next check", () => m.records.length === 2);
+    });
+
+    describe("while a check is under way beside it", () => {
+      const underWay = async (over: Parameters<typeof make>[0] = {}) => {
+        const m = await track(make({ slots: 2, unattended: true, task: "review-slow: go round", ...over }));
+        m.step();
+        await m.reviewer.atStepEnd();
+        await waitFor("the check to start", () => m.events.length === 1);
+        return m;
+      };
+      it("ends that check's card when the run is told to answer, and keeps a record of it", async () => {
+        const m = await underWay();
+        m.reviewer.toldToAnswer();
+        expect(ended(m.events)).toMatchObject([{ verdict: null, action: "none", review: { id: m.events[0].review.id } }]);
+        expect(m.records).toMatchObject([{ id: m.events[0].review.id, verdict: null, action: "none", model: MODEL, reason: "The run was told to answer before this check had a verdict." }]);
+        expect(m.records[0].digest).toContain("review-slow");
+        // And nothing more when the request it left behind ends.
+        await new Promise((r) => setTimeout(r, 200));
+        expect(m.events).toHaveLength(2);
+      });
+      it("ends it with its own verdict when that was only being written down", async () => {
+        let written = (): void => undefined;
+        const m = await underWay({ task: "review-stuck: go round", save: () => new Promise<void>((r) => { written = r; }) });
+        await waitFor("its record", () => m.records.length === 1);
+        m.reviewer.toldToAnswer();
+        written();
+        await new Promise((r) => setTimeout(r, 100));
+        expect(m.records).toHaveLength(1);
+        expect(ended(m.events)).toMatchObject([{ verdict: "stuck" }]);
+      });
+      it("leaves it to the limit's card when that is what ended the run", async () => {
+        const m = await underWay({ limitMs: HOURS });
+        m.state.worked = 2 * HOURS;
+        expect(await m.reviewer.atStepEnd()).toMatchObject({ action: "answer", verdict: null });
+        m.reviewer.toldToAnswer();
+        expect(ended(m.events)).toMatchObject([{ review: { trigger: "limit" } }]);
+      });
+    });
+
     it("still says why it cut one when checks were switched off meanwhile", async () => {
       const { reviewer, state } = await track(make({ unattended: true, enabled: false, everySteps: 500 }));
       state.off = true;
@@ -762,6 +817,10 @@ describe("ProgressReviewer", () => {
       expect((await cut(m.reviewer, { text: LONG }))?.action).toBe("steer");
       m.step();
       expect((await cut(m.reviewer, { text: LONG }))?.action).toBe("steer");
+      m.step();
+      // Due a whole cadence after the cut, and not for the step before it.
+      await m.reviewer.atStepEnd();
+      expect(m.records).toHaveLength(2);
       m.step();
       await m.reviewer.atStepEnd();
       const { digest } = m.records.at(-1) ?? { digest: "" };

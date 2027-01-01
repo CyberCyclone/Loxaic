@@ -202,9 +202,9 @@ export async function* deviceStream(
   try {
     // A call being written is silence from a device that does not report it
     // (an older build, or a request that did not ask): a long file at a few
-    // tokens a second can be over an hour of it.
+    // tokens a second can be over an hour of it, so that is given longer.
     const heard = !options.tools?.length || (options.reportToolArgs === true && nodeReportsToolArgs(provider.deviceId));
-    const stream = streamNodeCall(provider.deviceId, "complete", completeParams(upstreamModel, messages, options), options.signal, heard ? inferenceSilenceMs() : undefined);
+    const stream = streamNodeCall(provider.deviceId, "complete", completeParams(upstreamModel, messages, options), options.signal, inferenceSilenceMs(!heard));
     for await (const raw of stream) {
       const event = checkStreamEvent(raw);
       // Nothing follows a reply's `done`: more text, or a second result,

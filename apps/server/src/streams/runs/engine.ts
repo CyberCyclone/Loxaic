@@ -1050,7 +1050,7 @@ export async function runToolLoop(ctx: {
       await persistServerNote(progressNoteText(decision.action === "answer" ? "answer" : "steer", decision.reason, carried), after);
       // Nothing left to review once it is told to answer: the run ends after it.
       if (decision.action === "answer") {
-        reviewer?.dispose();
+        reviewer?.toldToAnswer();
         answerReason = decision.reason;
       }
     };

@@ -745,7 +745,7 @@ export function reviewTask(entries: readonly TaskEntry[]): string {
   if (!latest) return "";
   // Set off line by line: a skill can come with a repository, and a heading in
   // it must not read as a section of the digest.
-  const skill = (text: string, max: number): string => `The skill that message invokes says:\n${clip(text.trim(), max).replace(/^/gm, "> ")}`;
+  const skill = (text: string, max: number): string => `The skill that message invokes says:\n${quotedProse(clip(text.trim(), max))}`;
   const parts = [clip(latest.text.trim(), LATEST_ASK_CHARS)];
   if (latest.skill?.trim()) parts.push(skill(latest.skill, SKILL_CHARS));
   if (latest.text.trim() === PLAN_ACCEPTED_MESSAGE) {
@@ -1076,7 +1076,7 @@ export function parseVerdict(text: string): ReadVerdict | null {
       const parsed = JSON.parse(raw) as { verdict?: unknown; reason?: unknown; next?: unknown };
       const verdict = typeof parsed.verdict === "string" ? parsed.verdict.trim().toLowerCase() : "";
       if (!(VERDICTS as readonly string[]).includes(verdict)) continue;
-      const reason = typeof parsed.reason === "string" ? parsed.reason.trim().replace(/\s+/g, " ").slice(0, 500) : "";
+      const reason = typeof parsed.reason === "string" ? onOneLine(parsed.reason).slice(0, 500) : "";
       return { verdict: verdict as ReviewVerdict, reason, ...readNext(parsed.next) };
     } catch {
       // Try the next candidate.
@@ -1095,7 +1095,13 @@ export function parseVerdict(text: string): ReadVerdict | null {
     // Escapes that do not parse stay as they were written.
   }
   const next = [...body.matchAll(/"next"\s*:\s*"(\w+)"/gi)].at(-1)?.[1];
-  return { verdict: verdict as ReviewVerdict, reason: reason.trim().replace(/\s+/g, " ").slice(0, 500), ...readNext(next) };
+  return { verdict: verdict as ReviewVerdict, reason: onOneLine(reason).slice(0, 500), ...readNext(next) };
+}
+
+/** A reviewer's reason, as later digests list it: no line of it may stand as an
+ * entry there. \s has every break but U+0085. */
+function onOneLine(reason: string): string {
+  return reason.replace(/[\s\u0085]+/g, " ").trim();
 }
 
 /**
@@ -1466,6 +1472,9 @@ export class ProgressReviewer {
   private readonly subagents: number[] = [];
   private readonly earlier: PastReview[] = [];
   private inFlight: Promise<void> | null = null;
+  /** The review beside the run, for its card if the run is told to answer first:
+   * its record so far, and then the one being written (`saved`). */
+  private underWay: { record: ReviewRecord; saved: boolean } | null = null;
   private ready: Pending | null = null;
   private readonly cancel = new AbortController();
   private disposed = false;
@@ -1792,6 +1801,9 @@ export class ProgressReviewer {
     if (liveChars(reply) < max) return null;
     const action = this.cutAtStep === this.stepsDone ? "answer" : "steer";
     this.cutAtStep = this.stepsDone;
+    // Told something, like a run a check redirected: what it does with that is
+    // what the next check is for, and not the reply that was cut.
+    this.restartCadence();
     const reason = `One reply ran to ${max.toLocaleString("en-US")} characters without coming to an end, the most one gets in a run nobody is watching.`;
     const record = this.recordUnasked("in-reply", workedMs, { verdict: "stuck", reason, action, forced: false });
     const past: PastReview = { ...this.point(), verdict: "stuck", action, reason };
@@ -1906,6 +1918,10 @@ export class ProgressReviewer {
    * decision interrupts whatever it is writing by then. */
   private startBeside(to: ReviewModel, spare: { release(): void }, ask: Ask, trigger: ReviewTrigger, workedMs: number): void {
     const start = this.announce("alongside", trigger, workedMs, to.model);
+    this.underWay = {
+      record: { ...start, endedAt: 0, verdict: null, reason: "The run was told to answer before this check had a verdict.", action: "none", forced: false, digest: textOfContent(ask.messages[1]?.content ?? ""), result: null },
+      saved: false,
+    };
     this.inFlight = this.review(to, ask, start)
       .then((decision) => {
         if (this.isDisposed()) return;
@@ -1929,6 +1945,7 @@ export class ProgressReviewer {
       .finally(() => {
         spare.release();
         this.inFlight = null;
+        this.underWay = null;
       });
   }
 
@@ -2159,11 +2176,7 @@ export class ProgressReviewer {
       this.warned = false;
       this.dropped = false;
     }
-    this.stepsAtLast = this.stepsDone;
-    this.workedAtLast = this.opts.workedMs();
-    this.writtenAtLast = this.written + (this.watched ? liveChars(this.watched()) : 0);
-    // The cadence starts again from here, so the next look is its to time.
-    this.retryAt = 0;
+    this.restartCadence();
     const past: PastReview = { ...this.point(), verdict, action, ...(reason ? { reason } : {}) };
     // One overtaken is about the run before it was told: after that in the list,
     // it would end the account of what the telling led to.
@@ -2179,6 +2192,7 @@ export class ProgressReviewer {
       digest: textOfContent(messages[1]?.content ?? ""),
       result,
     };
+    if (this.underWay) this.underWay = { record, saved: true };
     const saved = this.opts.onReview?.(record);
     if (saved) {
       await saved;
@@ -2187,6 +2201,15 @@ export class ProgressReviewer {
     }
     this.emitEnd(record);
     return { decision: { verdict, reason, action }, review: { past, record, ...about } };
+  }
+
+  /** The next check is due a whole cadence from here: no step, time or word of
+   * before counts towards it. */
+  private restartCadence(): void {
+    this.stepsAtLast = this.stepsDone;
+    this.workedAtLast = this.opts.workedMs();
+    this.writtenAtLast = this.written + (this.watched ? liveChars(this.watched()) : 0);
+    this.retryAt = 0;
   }
 
   private sitsOut(model: string): boolean {
@@ -2208,6 +2231,21 @@ export class ProgressReviewer {
 
   private reviewing(): boolean {
     return this.inFlight !== null;
+  }
+
+  /**
+   * The run was told to answer: nothing reviews it from here. A review still
+   * beside it ends without a verdict, and says so: its card would otherwise say
+   * "checking" for as long as the answer takes. The ceiling's own card already
+   * takes that one's place (`withRunReview`).
+   */
+  toldToAnswer(): void {
+    const { underWay } = this;
+    this.dispose();
+    if (!underWay || this.limitSaid) return;
+    const record = underWay.saved ? underWay.record : { ...underWay.record, endedAt: Date.now() };
+    if (!underWay.saved) void this.opts.onReview?.(record);
+    this.emitEnd(record);
   }
 
   /** The run is ending: a review beside it is abandoned, and says nothing. */

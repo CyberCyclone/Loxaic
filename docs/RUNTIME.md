@@ -309,8 +309,9 @@ on a single-GPU llama.cpp host can unload the model the run is using.
 ### Runs nobody is watching
 
 A sub-agent or a routine has no time limit. Progress checks decide whether it
-carries on, and a model that sends nothing for an hour is given up on. Two
-variables bound it further:
+carries on, and a model that sends nothing for an hour is given up on. That is
+up to four hours where it may be writing a tool call that the server is not told
+of, such as on a device with an older build. Two variables bound it further:
 
 | Variable | Default | Effect |
 |---|---|---|

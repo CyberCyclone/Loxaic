@@ -349,6 +349,11 @@ describe("a device's model through the host", () => {
       await reconnect({});
       expect((await ask({ tools, reportToolArgs: true })).at(-1)?.type).toBe("done");
     });
+    it("gives up on that one too, in the end: nothing else would", async () => {
+      process.env.INFERENCE_SILENCE_MS = "50";
+      await reconnect({});
+      await expect(ask({ tools, reportToolArgs: true })).rejects.toThrow(/sent nothing for/);
+    });
     it("waits where the request did not ask to hear of the call", async () => {
       expect((await ask({ tools })).at(-1)?.type).toBe("done");
     });

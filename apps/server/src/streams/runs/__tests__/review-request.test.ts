@@ -5,6 +5,7 @@ import { inferenceProviders, user } from "@loxaic/db/schema";
 import { __resetModelCachesForTest } from "../../../inference/models.ts";
 import { __resetProviderCacheForTest, createProvider } from "../../../inference/providers.ts";
 import { startMockOpenAi, type MockOpenAi } from "../../../inference/__tests__/mock-openai-server.ts";
+import { streamCompletion } from "../../../inference/provider.ts";
 import { REVIEW_THINKING, VERDICT_SCHEMA, reviewRun } from "../progress-review.ts";
 
 /**
@@ -40,6 +41,7 @@ describe("the review request", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    delete process.env.INFERENCE_SILENCE_MS;
     for (const server of backends.splice(0)) await server.stop();
     __resetProviderCacheForTest();
     __resetModelCachesForTest();
@@ -123,6 +125,50 @@ describe("the review request", () => {
     // Not asked again without the schema: it was no refusal.
     expect(server.completions).toHaveLength(1);
     await vi.waitFor(() => { expect(server.hungUp).toBe(1); });
+  });
+
+  describe("with a backend that keeps the connection alive and sends nothing of a reply", () => {
+    const ALIVE = [
+      ["comments", ": OPENROUTER PROCESSING"],
+      ["data that is not JSON", "data: ping"],
+      ["empty chunks", `data: ${JSON.stringify({ choices: [{ delta: { role: "assistant", content: "" } }] })}`],
+    ];
+    it.each(ALIVE)("gives up on %s, and hangs up", async (_, line) => {
+      process.env.INFERENCE_SILENCE_MS = "150";
+      const { server, model } = await backend({ nCtx: 8192, reply: VERDICT, keepAlive: { line, forMs: 60_000 } });
+      // Asked twice, since this looks like a refusal when it comes this soon.
+      expect(await review(model)).toEqual({ read: null, result: null });
+      await vi.waitFor(() => { expect(server.hungUp).toBe(server.completions.length); });
+    });
+
+    it("waits for one that does reply in time", async () => {
+      process.env.INFERENCE_SILENCE_MS = "1000";
+      const { model } = await backend({ nCtx: 8192, reply: VERDICT, keepAlive: { line: ALIVE[0][1], forMs: 300 } });
+      expect((await review(model)).read?.verdict).toBe("stuck");
+    });
+
+    it("gives a run's own request longer, where it may be writing a tool call nothing is told of, but not for ever", async () => {
+      process.env.INFERENCE_SILENCE_MS = "150";
+      const tools = [{ type: "function" as const, function: { name: "fs_write", description: "Write", parameters: {} } }];
+      const ask = async (forMs: number, options: object) => {
+        const { model } = await backend({ nCtx: 8192, reply: "Written.", keepAlive: { line: ALIVE[0][1], forMs } });
+        let text = "";
+        for await (const event of streamCompletion(model, [{ role: "user", content: "go" }], options)) if (event.type === "delta") text += event.content;
+        return text;
+      };
+      expect(await ask(400, { tools })).toBe("Written.");
+      await expect(ask(400, {})).rejects.toThrow(/sent nothing of its reply/);
+      await expect(ask(60_000, { tools })).rejects.toThrow(/sent nothing of its reply/);
+    });
+
+    it("never takes a slow reply for a silent one", async () => {
+      process.env.INFERENCE_SILENCE_MS = "60";
+      const { model } = await backend({ nCtx: 8192, endless: { content: "w" } });
+      // Nothing it says is further apart than that, and all of it far longer.
+      let words = 0;
+      for await (const event of streamCompletion(model, [{ role: "user", content: "go" }])) if (event.type === "delta" && ++words === 100) break;
+      expect(words).toBe(100);
+    });
   });
 
   it("leaves room for the longest reply a reviewer may write", async () => {

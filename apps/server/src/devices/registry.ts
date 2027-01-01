@@ -344,8 +344,7 @@ export async function* streamNodeCall(
   signal?: AbortSignal,
   /** Give the call up once nothing has arrived for this long. A connected
    * device answers pings whatever its model is doing, so a call could wait
-   * for good on one that had stopped. Any chunk starts it again. None for a
-   * call that may have nothing to send for a long while and be well. */
+   * for good on one that had stopped. Any chunk starts it again. */
   silenceMs?: number,
 ): AsyncGenerator<unknown, unknown, unknown> {
   const queue: unknown[] = [];
