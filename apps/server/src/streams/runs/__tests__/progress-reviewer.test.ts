@@ -746,9 +746,10 @@ describe("ProgressReviewer", () => {
 
     it("gives the run a whole cadence to act on that before it is checked", async () => {
       const m = await track(make({ slots: 2, unattended: true, everyMs: 30 * 60_000, everySteps: 20 }));
-      // The last check was over half an hour of work ago.
+      // The last check was over half an hour of work ago, and the reply that is
+      // cut alone is more than enough work to make one due.
       m.state.worked = 33 * 60_000;
-      expect((await cut(m.reviewer, { text: LONG }))?.action).toBe("steer");
+      expect((await cut(m.reviewer, { text: LONG.repeat(20) }))?.action).toBe("steer");
       const stop = m.reviewer.watchRequest(() => ({ text: "", thinking: "another way", startedAt: Date.now() }));
       await new Promise((r) => setTimeout(r, 500));
       stop();
