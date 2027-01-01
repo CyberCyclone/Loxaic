@@ -179,6 +179,9 @@ describe("a tool call written out as text", () => {
       `${REAL}\n`,
       '<tool_call>{"name": "bash", "arguments": {"command": "ls"}}</tool_call>\n',
       "<function=bash>\n<parameter=command>\nls\n</parameter>\n</function>\n",
+      "<function=bash>\n<parameter=command>\nls\n</parameter>\n<parameter=timeout>\n5\n</parameter>\n</function>\n",
+      '<function=bash>{"command": "ls"}</function>\n',
+      "<tool_call>bash\n<arg_key>command</arg_key>\n<arg_value>ls</arg_value>\n</tool_call>\n",
       '[TOOL_CALLS]bash[ARGS]{"command": "ls"}\n',
       '[TOOL_CALLS] bash {"command": "ls"}\n',
       '[TOOL_CALLS]bash[CALL_ID]a1b2c3[ARGS]{"command": "ls"}\n',
@@ -195,6 +198,26 @@ describe("a tool call written out as text", () => {
       // A single one, left open.
       expect(onlyToolCallMarkup(call.slice(0, -4)), call).toBe(true);
     }
+  });
+  it("is not a call left open with the answer written after it", () => {
+    for (const open of [
+      "<function=bash>\n<parameter=command>ls</parameter>",
+      "<function=bash>\n<parameter=command>ls</parameter>\n<parameter=timeout>5</parameter>",
+      '<function=bash>{"command": "ls"}',
+      "<function=bash>",
+      "<tool_call>\n<function=bash>\n<parameter=command>ls</parameter>",
+      "<tool_call>\n<function=bash>\n<parameter=command>ls</parameter>\n</function>",
+      '<tool_call>{"name": "bash", "arguments": {"command": "ls"}}',
+    ]) {
+      for (const before of ["", `${REAL}\n`]) {
+        for (const answer of ["I can't run tools now. The cause is the stale lock file.", "42", "< 42 files", "<b>42</b>", "- 42 files"]) {
+          const reply = `${before}${open}\n\n${answer}`;
+          expect(onlyToolCallMarkup(reply), reply).toBe(false);
+        }
+        expect(onlyToolCallMarkup(before + open), before + open).toBe(true);
+      }
+    }
+    expect(onlyToolCallMarkup("<function= is how Qwen opens a call.")).toBe(false);
   });
   it("is not what a reply with any prose beside it is", () => {
     expect(onlyToolCallMarkup(`The answer is 42.\n${REAL}`)).toBe(false);
@@ -303,6 +326,8 @@ describe("a tool call written out as text", () => {
       ["spaced strings", `${call}" ${'"a": '.repeat(200_000)}`],
       ["unclosed blocks", "<tool_call>".repeat(60_000)],
       ["unclosed functions", "<function=a>".repeat(60_000)],
+      ["an unclosed function's arguments", `<function=a>${"</parameter>".repeat(60_000)}`],
+      ["an unclosed function's JSON", `<function=a>{"a": "${"\n\n{".repeat(100_000)}`],
     ] as const) {
       const started = performance.now();
       onlyToolCallMarkup(reply);

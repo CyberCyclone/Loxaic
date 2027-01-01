@@ -366,7 +366,8 @@ export function answerOverdue(reply: { text: string; thinking: string }, budget:
  * - `<tool_call>…</tool_call>` blocks, whatever is inside (Qwen and Hermes
  *   templates: JSON or `<function=…>`), any number of them;
  * - bare `<function=name>…</function>` blocks;
- * - one of either left open at the end, as a reply cut at its limit leaves it;
+ * - one of either left open at the end, as a reply cut at its limit leaves it
+ *   (`cutInside`);
  * - `[TOOL_CALLS]name[ARGS]{…}` and `[TOOL_CALLS][{…}]` (Mistral templates),
  *   any number of them, one cut short included.
  *
@@ -403,8 +404,7 @@ export function onlyToolCallMarkup(text: string): boolean {
     }
     const close = at === next[1] ? "</tool_call>" : "</function>";
     const end = text.indexOf(close, at);
-    // Left open by a reply cut at its limit.
-    if (end < 0) return true;
+    if (end < 0) return cutInside(text, at);
     pos = end + close.length;
   }
 }
@@ -418,6 +418,35 @@ const CALL_MARK = "[TOOL_CALLS]";
 const CALL_MARKS = [CALL_MARK, "<tool_call>", "<function="];
 
 const CUT_NAME = /\s*[\w.-]+\s*$/y;
+
+/**
+ * Whether the `<tool_call>` or `<function=` call at `at`, which never closes,
+ * was cut short. The other way to get one is a model that forgot the closing
+ * tag and went on to its answer, which must not be lost: so what follows the
+ * last part that did close (an argument, a function, its JSON) has to be more
+ * of a call.
+ *
+ * With no such part, a `<tool_call>` is taken for cut, as other templates write
+ * other things in one, and a `<function=name>` only before its arguments.
+ */
+function cutInside(text: string, at: number): boolean {
+  let from = -1;
+  for (const tag of ["</parameter>", "</function>"]) {
+    const closed = text.lastIndexOf(tag);
+    if (closed > at) from = Math.max(from, closed + tag.length);
+  }
+  if (from < 0) {
+    CALL_OPEN.lastIndex = at;
+    from = at + (CALL_OPEN.exec(text)?.[0].length ?? 0);
+    if (text[from] === "{" || text[from] === "[") from = jsonEnd(text, from);
+    else if (text.startsWith("<tool_call>", at)) return true;
+  }
+  const rest = text.slice(from).trim();
+  return CALL_TAGS.some((tag) => tag.startsWith(rest)) || NEXT_PART.test(rest);
+}
+const CALL_OPEN = /(?:<tool_call>\s*)?(?:<function=[\w.-]+>\s*)?/y;
+const CALL_TAGS = ["<tool_call>", "<function=", "<parameter=", "</function>", "</tool_call>"];
+const NEXT_PART = /^<(?:tool_call>|(?:function|parameter)=[\w.-]*(?:>|$))/;
 
 /** Where the `[TOOL_CALLS]` call at `at` ends. Its arguments are JSON, which
  * can hold brackets in its strings, so their end is found by reading them: a
