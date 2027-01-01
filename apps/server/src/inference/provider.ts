@@ -522,10 +522,11 @@ const MOCK_ANSWER_NOW = "[Mock] Answering now without tools.";
  * call it would have made as text: what a real model did with its last
  * request. "once" makes it do so only while it may still think at length, so the
  * request after it (thinking off, or the last one's budget of 256 tokens at
- * most) is answered in words. "again and again" writes it without end.
+ * most) is answered in words. "again and again" writes it without end. "spell"
+ * is for a prompt no scenario answers, where "write" calls `fs_write` first.
  */
-const MOCK_SPELLED_CALL_MATCH = /\bwrite the call out as text\b/i;
-const MOCK_SPELLED_CALL_AGAIN_MATCH = /\bwrite the call out as text again and again\b/i;
+const MOCK_SPELLED_CALL_MATCH = /\b(?:write|spell) the call out as text\b/i;
+const MOCK_SPELLED_CALL_AGAIN_MATCH = /\bspell the call out as text again and again\b/i;
 const MOCK_SPELLED_CALL_ONCE_MATCH = /\bwrite the call out as text once\b/i;
 const MOCK_SPELLED_CALL = "<tool_call>\n<function=bash>\n<parameter=command>\npython3 /tmp/solve.py\n</parameter>\n</function>\n</tool_call>";
 

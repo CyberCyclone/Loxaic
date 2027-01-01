@@ -781,7 +781,7 @@ describe("progress review", () => {
     useScenarios([
       {
         match: "parent hands off",
-        steps: [{ tool: SUBAGENT_TOOL_NAME, args: { description: "Dig", prompt: "Go round in your answer, then write the call out as text again and again." } }],
+        steps: [{ tool: SUBAGENT_TOOL_NAME, args: { description: "Dig", prompt: "Go round in your answer, then spell the call out as text again and again." } }],
         finalText: "[Mock] parent finished.\n",
       },
     ]);
@@ -789,7 +789,11 @@ describe("progress review", () => {
     await run("parent hands off", convId, 60_000, ROOMY_MODEL);
 
     const [child] = await db.query.conversations.findMany({ where: eq(conversations.parentConversationId, convId) });
-    const spelled = (await rowsOf(child.id)).filter((r) => r.authorType === "assistant" && textOf(r.content).startsWith("<tool_call>"));
+    const childRows = await rowsOf(child.id);
+    // The mock took none of the prompt's words for a tool to call: one that
+    // needs a sandbox starts a real one where there is an engine.
+    expect(childRows.filter((r) => r.authorType === "tool")).toEqual([]);
+    const spelled = childRows.filter((r) => r.authorType === "assistant" && textOf(r.content).startsWith("<tool_call>"));
     // Asked once more, as for any reply that is no answer, and neither is kept as one.
     expect(spelled.map((r) => r.status)).toEqual(["cancelled", "cancelled"]);
     for (const r of spelled) {
