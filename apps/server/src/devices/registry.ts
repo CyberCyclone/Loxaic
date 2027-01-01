@@ -57,6 +57,8 @@ export interface NodeConnection {
   close(code: number, reason: string): void;
   /** Whether the node said in its hello that it reads gzipped frames. */
   gzip?: boolean;
+  /** Whether it said there that it passes on a tool call as it is written. */
+  toolArgs?: boolean;
 }
 
 interface Pending {
@@ -319,6 +321,12 @@ export function callNode(
   });
 }
 
+/** Whether a connected device passes on a tool call as it is written, when
+ * asked to: an older one is silent for as long as the call takes. */
+export function nodeReportsToolArgs(deviceId: string): boolean {
+  return byId.get(deviceId)?.conn.toolArgs === true;
+}
+
 function minutesText(ms: number): string {
   const minutes = Math.round(ms / 60_000);
   return minutes < 1 ? "too long" : minutes === 1 ? "a minute" : minutes === 60 ? "an hour" : `${String(minutes)} minutes`;
@@ -336,7 +344,8 @@ export async function* streamNodeCall(
   signal?: AbortSignal,
   /** Give the call up once nothing has arrived for this long. A connected
    * device answers pings whatever its model is doing, so a call could wait
-   * for good on one that had stopped. Any chunk starts it again. */
+   * for good on one that had stopped. Any chunk starts it again. None for a
+   * call that may have nothing to send for a long while and be well. */
   silenceMs?: number,
 ): AsyncGenerator<unknown, unknown, unknown> {
   const queue: unknown[] = [];

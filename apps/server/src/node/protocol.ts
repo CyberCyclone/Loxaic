@@ -117,6 +117,10 @@ export interface NodeHello {
    * host may send a large call as a gzipped binary frame. Absent from an
    * older node, which is only ever sent text. */
   encodings?: string[];
+  /** That this node sends `tool_args` events when a call asks for them
+   * (`reportToolArgs`). Absent from an older node, which sends nothing while
+   * a tool call is being written. */
+  toolArgs?: boolean;
 }
 
 export interface NodeModelsMessage {

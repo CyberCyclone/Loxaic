@@ -45,7 +45,8 @@ export interface RunReview {
   step: number;
   /** The run's working time when it started. */
   worked_ms: number;
-  /** Null for the working-time ceiling, which is no review call. */
+  /** Null when no model was asked: the working-time ceiling, or a reply of an
+   * unattended run cut for its size (`in-reply`). */
   mode: ReviewMode | null;
   trigger: ReviewTrigger;
   /** Epoch ms, on the server's clock. */
@@ -58,7 +59,7 @@ export interface RunReview {
   action?: ReviewAction;
   /** The ceiling of an unattended run, not a verdict. */
   forced?: true;
-  /** The model that reviewed it. Null for the ceiling, which asked none;
+  /** The model that reviewed it. Null when none was asked;
    * absent from a server that predates it. */
   model?: string | null;
 }
@@ -66,7 +67,7 @@ export interface RunReview {
 /** A review in full, for its panel: what the request cost, and the digest
  * the reviewer was shown. Null figures were not reported by the backend. */
 export interface RunReviewDetail extends RunReview {
-  /** Null for the ceiling, which asked no model. */
+  /** Null when no model was asked. */
   model: string | null;
   input_tokens: number | null;
   output_tokens: number | null;

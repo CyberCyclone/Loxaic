@@ -26,7 +26,8 @@
  * anything took the model.
  *
  * A run nobody is watching (a sub-agent, a routine) is reviewed whatever its
- * user's settings say. An operator can cap its working time besides
+ * user's settings say, and no one reply of it may run on for good
+ * (`unattendedReplyChars`). An operator can cap its working time besides
  * (`unattendedRunLimitMs`).
  *
  * Everything that decides is pure and exported for the unit tests; the
@@ -56,6 +57,7 @@ import {
   type Todo,
 } from "@loxaic/types";
 import { randomUUID } from "node:crypto";
+import { RequestRefusedError } from "../../inference/request-refused.ts";
 import { jsonbSafe } from "./jsonb-safe.ts";
 import { PLAN_TOOL_NAME, SUBAGENT_TOOL_NAME } from "@loxaic/agent";
 import { MAX_THINKING_BUDGET_TOKENS, streamCompletion, textOfContent, type ChatMessage, type CompletionResult, type ThinkingBudget } from "../../inference/provider.ts";
@@ -116,6 +118,23 @@ export function serverDefaultProgressCheckSteps(): number {
 export function unattendedRunLimitMs(): number | null {
   const raw = Number(process.env.UNATTENDED_RUN_LIMIT_MS);
   return Number.isFinite(raw) && raw > 0 ? raw : null;
+}
+
+/**
+ * How much one reply of a run nobody is watching may write, thinking, words
+ * and calls together, before it is cut: the operator's `UNATTENDED_REPLY_CHARS`,
+ * else 400,000 characters, about 100,000 tokens.
+ *
+ * For the replies no check can reach: one going round in its answer, which
+ * nothing reviews, and any reply at all on a backend with no slot to spare,
+ * where a check waits for a step that never ends. Nobody is there to press
+ * Stop, and every other conversation on the machine queues behind it. Work and
+ * not time, so a slow model has as much room as a fast one. Read at call time,
+ * so a test can make it small.
+ */
+export function unattendedReplyChars(): number {
+  const raw = Number(process.env.UNATTENDED_REPLY_CHARS);
+  return Number.isFinite(raw) && raw > 0 ? raw : 400_000;
 }
 
 /** Stored values made safe, on read as well as on write: the columns are
@@ -731,7 +750,8 @@ export function reviewTask(entries: readonly TaskEntry[]): string {
   if (latest.skill?.trim()) parts.push(skill(latest.skill, SKILL_CHARS));
   if (latest.text.trim() === PLAN_ACCEPTED_MESSAGE) {
     const plan = entries.slice(0, entries.indexOf(latest)).reverse().find((e) => e.plan?.trim())?.plan;
-    if (plan) parts.push(`The plan that message accepts:\n${clip(plan.trim(), PLAN_CHARS)}`);
+    // The agent's own words, like the rest of what it wrote.
+    if (plan) parts.push(`The plan that message accepts:\n${quotedProse(clip(plan.trim(), PLAN_CHARS))}`);
   }
   const first = typed[0];
   if (first !== latest) {
@@ -868,7 +888,10 @@ export function reviewDigest(input: {
       ? "## Task (handed to this agent by another agent, which is waiting for its report)"
       : "## Task (the user's latest message)",
   );
-  out.push(clip(input.task.trim(), TASK_CHARS) || "(empty)");
+  // A person's words stand as they are. A sub-agent's task is another agent's,
+  // and can repeat a page that one read.
+  const task = clip(input.task.trim(), TASK_CHARS);
+  out.push(task ? (input.subagent ? quotedProse(task) : task) : "(empty)");
   out.push("");
   out.push("## So far");
   // Work, never minutes: how long a run took says as much about the machine as
@@ -1117,7 +1140,13 @@ export const VERDICT_SCHEMA = {
 /** The reviewer's token budget. Room for a model that cannot be told not to
  * think to do so and still answer; a model that can answers in a few dozen. */
 const REVIEW_MAX_TOKENS = 4_000;
-/** How soon a backend that will not take a request says so. */
+/** The most a review is read for, in characters, every event counting for one
+ * at least. The budget above is only asked for: a backend, or someone's device,
+ * that does not keep to it would otherwise hold the run, or its next check, for
+ * good. Sixteen characters to a token, which no reply that kept to it reaches. */
+export const REVIEW_MAX_READ = REVIEW_MAX_TOKENS * 16;
+/** How soon a backend that will not take a request says so, where its error
+ * does not say that is what it is. */
 const REFUSED_WITHIN_MS = 60_000;
 /** The most reviews in a row a chosen model that keeps failing sits out. */
 const MOST_SAT_OUT = 8;
@@ -1125,8 +1154,9 @@ const MOST_SAT_OUT = 8;
 /**
  * Sends one review and reads its verdict. `read` is null for no verdict: the
  * request failed, or the reply could not be read. It is waited for however long
- * it takes: `REVIEW_MAX_TOKENS` is what ends it, at any speed, and one starved
- * by another conversation on its machine is late and not wrong.
+ * it takes: how much it may write is what ends it (`REVIEW_MAX_TOKENS`, and
+ * `REVIEW_MAX_READ` behind that), at any speed, and one starved by another
+ * conversation on its machine is late and not wrong.
  * `result` is the finished request, for its usage record. Never throws.
  */
 export async function reviewRun(input: {
@@ -1149,6 +1179,7 @@ export async function reviewRun(input: {
   // once more without it.
   for (const constrained of [true, false]) {
     const askedAt = Date.now();
+    let taken = 0;
     text = "";
     reasoning = "";
     try {
@@ -1168,13 +1199,20 @@ export async function reviewRun(input: {
           result = event.result;
           text = event.result.content || text;
         }
+        taken += Math.max(1, event.type === "delta" || event.type === "thinking" ? event.content.length : 0);
+        // Leaving the loop ends the request.
+        if (taken > REVIEW_MAX_READ && !result) {
+          console.warn(`progress review failed: ${input.model} wrote far past the ${String(REVIEW_MAX_TOKENS)} tokens it was given`);
+          return { read: null, result };
+        }
       }
       break;
     } catch (err) {
       if (signal.aborted) return { read: null, result };
-      // A refusal comes at once. One that failed after working for a while
-      // would only be worked on again.
-      if (constrained && Date.now() - askedAt < REFUSED_WITHIN_MS) continue;
+      // A backend that had to load the model first can refuse late, and says
+      // so. Any other failure is taken for a refusal only when it came at once:
+      // one that had been working would only work on it again.
+      if (constrained && (err instanceof RequestRefusedError || Date.now() - askedAt < REFUSED_WITHIN_MS)) continue;
       console.warn(`progress review failed: ${(err as Error).message}`);
       return { read: null, result };
     }
@@ -1188,7 +1226,8 @@ export interface ReviewDecision {
   verdict: ReviewVerdict | null;
   reason: string;
   action: ReviewAction;
-  /** The working-time ceiling, not a verdict: no switch withdraws it. */
+  /** A limit and not a verdict (the working-time ceiling, or a reply cut for
+   * its size): no switch withdraws it, and it cuts an answer too. */
   forced?: boolean;
 }
 
@@ -1200,7 +1239,7 @@ export interface ReviewDecision {
  */
 export interface ReviewRecord {
   id: string;
-  /** Null for the ceiling, which is no review call. */
+  /** Null when no model was asked: the ceiling, or a reply cut for its size. */
   mode: ReviewMode | null;
   trigger: ReviewTrigger;
   /** The run's steps, working time and newest row when it started. */
@@ -1214,9 +1253,9 @@ export interface ReviewRecord {
   action: ReviewAction;
   forced: boolean;
   digest: string;
-  /** The finished request; null when it never finished, and for the ceiling. */
+  /** The finished request; null when it never finished or none was sent. */
   result: CompletionResult | null;
-  /** The model that was asked; null for the ceiling, which asked none. */
+  /** The model that was asked; null when none was. */
   model: string | null;
 }
 
@@ -1331,7 +1370,7 @@ function sawEnough(seen: number, size: number): boolean {
 
 /** How much a reply still being written has written, every call of it: the size
  * of the one being written starts again with each. */
-function liveChars(reply: LiveRequest): number {
+export function liveChars(reply: LiveRequest): number {
   return reply.thinking.length + reply.text.length + (reply.calls ?? []).reduce((sum, call) => sum + call.text.length, 0);
 }
 
@@ -1341,7 +1380,7 @@ const RECHECK_MS = 30_000;
 const REPLY_POLL_MS = 10_000;
 
 /** A decision the run has not been given yet, and the check it came from (none
- * for the ceiling's): `asked` is where the run stood when that was asked for. */
+ * for the ceiling's; the cut itself for a reply cut for its size): `asked` is where the run stood when that was asked for. */
 interface Pending {
   decision: ReviewDecision;
   review?: { past: PastReview; record: ReviewRecord } & Omit<Ask, "messages">;
@@ -1431,6 +1470,8 @@ export class ProgressReviewer {
   private readonly cancel = new AbortController();
   private disposed = false;
   private limitSaid = false;
+  /** The steps it had finished when a reply of it was last cut for its size. */
+  private cutAtStep: number | null = null;
   private retryAt = 0;
   /** The chosen reviewer when it last gave no answer. It sits out the next
    * review, and one more each time in a row it fails: a hiccup costs one
@@ -1731,24 +1772,43 @@ export class ProgressReviewer {
     if (limitMs === null || this.limitSaid || workedMs < limitMs) return null;
     this.limitSaid = true;
     const reason = `This ${this.opts.subagent ? "sub-agent" : "routine"} has been working for ${minutes(limitMs)}, the most a run nobody is watching gets.`;
-    // No model was asked, but the run is told to answer all the same: it gets
-    // a record and a card like any review, so the thread says why it ended.
-    const now = Date.now();
-    const record: ReviewRecord = {
-      ...this.startOf(null, "limit", workedMs, null),
-      startedAt: now,
-      endedAt: now,
-      verdict: null,
-      reason,
-      action: "answer",
-      forced: true,
-      digest: "",
-      result: null,
-    };
-    // Not awaited: this is called where a decision must be handed over at once.
-    void this.opts.onReview?.(record);
-    this.opts.emit({ kind: "run.review.end", verdict: null, reason, action: "answer", review: reviewCard(this.opts.streamId, record) });
+    this.recordUnasked("limit", workedMs, { verdict: null, reason, action: "answer", forced: true });
     return { verdict: null, reason, action: "answer", forced: true };
+  }
+
+  /**
+   * A reply of an unattended run that has written more than any one may
+   * (`unattendedReplyChars`): told to go another way, as a check would have it,
+   * and to answer only when the next reply does the same with not a step
+   * finished in between. What a step brings is a check's to judge.
+   *
+   * Recorded as a check that found it stuck in one reply, so the next one knows
+   * of it, and the thread says what happened on any version of the app.
+   */
+  private overLong(live: () => LiveRequest, workedMs: number): Pending | null {
+    const max = unattendedReplyChars();
+    if (!this.opts.unattended || this.ready?.decision.forced) return null;
+    const reply = live();
+    if (liveChars(reply) < max) return null;
+    const action = this.cutAtStep === this.stepsDone ? "answer" : "steer";
+    this.cutAtStep = this.stepsDone;
+    const reason = `One reply ran to ${max.toLocaleString("en-US")} characters without coming to an end, the most one gets in a run nobody is watching.`;
+    const record = this.recordUnasked("in-reply", workedMs, { verdict: "stuck", reason, action, forced: false });
+    const past: PastReview = { ...this.point(), verdict: "stuck", action, reason };
+    const saw = { request: live, calls: reply.calls?.length ?? 0, newest: reply.calls?.at(-1)?.text.length ?? 0 };
+    return { decision: { verdict: "stuck", reason, action, forced: true }, review: { past, record, asked: this.stepsDone, saw, given: this.given, again: false, kept: false } };
+  }
+
+  /** A decision no model was asked for. It gets a record and a card like any
+   * review, so the thread says why the run was told something. Its record is
+   * not waited for: this is called where a decision must be handed over at
+   * once. */
+  private recordUnasked(trigger: ReviewTrigger, workedMs: number, said: Pick<ReviewRecord, "verdict" | "reason" | "action" | "forced">): ReviewRecord {
+    const now = Date.now();
+    const record: ReviewRecord = { ...this.startOf(null, trigger, workedMs, null), startedAt: now, endedAt: now, ...said, digest: "", result: null };
+    void this.opts.onReview?.(record);
+    this.emitEnd(record);
+    return record;
   }
 
   /** A review starting now: its id, and where the run stands. */
@@ -1904,8 +1964,33 @@ export class ProgressReviewer {
       return null;
     }
     if (!worthPausingFor(trigger, this.contextTokens)) return null;
-    this.hold(await this.review(to, ask, this.announce("paused", trigger, workedMs, to.model)));
+    const cap = this.untilLimit();
+    this.hold(await this.review(to, ask, this.announce("paused", trigger, workedMs, to.model), cap.signal).finally(cap.clear));
+    // The time it took was the run's own.
+    const spent = this.isDisposed() ? null : this.overLimit(this.opts.workedMs());
+    if (spent) this.hold({ decision: spent });
     return this.takeReady();
+  }
+
+  /** Aborts once the run has used up the working time its operator gives it:
+   * a run paused for a check has no request of its own being watched. */
+  private untilLimit(): { signal: AbortSignal; clear: () => void } {
+    const { limitMs } = this.opts;
+    const at = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const arm = (): void => {
+      if (limitMs === null || this.limitSaid) return;
+      const left = limitMs - this.opts.workedMs();
+      if (left <= 0) {
+        at.abort();
+        return;
+      }
+      // Looked at again each minute: a wait the run is not charged for moves it.
+      timer = setTimeout(arm, Math.min(left, 60_000));
+      timer.unref();
+    };
+    arm();
+    return { signal: at.signal, clear: () => { if (timer) clearTimeout(timer); } };
   }
 
   /**
@@ -1921,7 +2006,8 @@ export class ProgressReviewer {
    *
    * Only while the reply is thinking or writing a call. Once it has written a
    * word of its answer (`answerStarted`) no review starts on it, and a verdict
-   * already on its way does not cut it: the ceiling alone still does.
+   * already on its way does not cut it: the ceiling still does, and so does the
+   * most one reply of an unattended run may write (`overLong`).
    */
   watchRequest(live: () => LiveRequest): () => void {
     this.watched = live;
@@ -1992,6 +2078,13 @@ export class ProgressReviewer {
       this.interrupt?.();
       return;
     }
+    // Before anything a check waits for: this is for what no check reaches.
+    const long = this.overLong(live, workedMs);
+    if (long) {
+      this.hold(long);
+      this.interrupt?.();
+      return;
+    }
     if (!this.on) return;
     const now = live();
     // The answer is arriving: nothing reviews it, on either cadence.
@@ -2033,9 +2126,9 @@ export class ProgressReviewer {
     this.startBeside(to, spare, ask, timeDue ? "time" : "in-reply", workedMs);
   }
 
-  private async review(to: ReviewModel, { messages, ...about }: Ask, start: ReviewStart): Promise<Pending> {
+  private async review(to: ReviewModel, { messages, ...about }: Ask, start: ReviewStart, cap?: AbortSignal): Promise<Pending> {
     const nothing: Pending = { decision: { verdict: null, reason: "", action: "none" } };
-    const signal = AbortSignal.any([this.opts.runSignal, this.cancel.signal]);
+    const signal = AbortSignal.any([this.opts.runSignal, this.cancel.signal, ...(cap ? [cap] : [])]);
     const { read, result } = await reviewRun({ userId: this.opts.userId, model: to.model, messages, thinking: to.thinking, capsThinking: to.capsThinking, signal });
     // Real tokens whatever became of the run meanwhile.
     if (result) this.opts.onUsage?.(result, to.model);

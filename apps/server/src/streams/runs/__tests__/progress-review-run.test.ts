@@ -96,6 +96,7 @@ describe("progress review", () => {
     delete process.env.PROGRESS_CHECK_STEPS;
     delete process.env.PROGRESS_CHECK_MS;
     delete process.env.UNATTENDED_RUN_LIMIT_MS;
+    delete process.env.UNATTENDED_REPLY_CHARS;
     resetSlotProbe();
     __resetSchedulerForTest();
   });
@@ -337,7 +338,7 @@ describe("progress review", () => {
     // The prompt does carry the time: that is what hid the acceptance.
     expect((await rowsOf(convId)).some((row) => (row.content as ContentBlock[]).some((b) => b.kind === "local_time"))).toBe(true);
     const [record] = await recordsOf(convId);
-    expect(record.digest).toContain(`${PLAN_ACCEPTED_MESSAGE}\n\nThe plan that message accepts:\n1. Tokens\n2. The toggle`);
+    expect(record.digest).toContain(`${PLAN_ACCEPTED_MESSAGE}\n\nThe plan that message accepts:\n> «1. Tokens\n> 2. The toggle»`);
     expect(record.digest).toContain("What the user first asked in this conversation:\nAdd a dark mode");
     expect(record.digest).not.toContain("local-time");
   });
@@ -722,6 +723,46 @@ describe("progress review", () => {
 
       // Its parent, which a person started, has no ceiling and got the report.
       expect(await notesOf(convId)).toEqual([]);
+      expect((await getStreamBroker().getMeta(streamId))?.status).toBe("complete");
+      expect(textOf((await rowsOf(convId)).filter((r) => r.authorType === "assistant").at(-1)?.content)).toContain("parent finished");
+    },
+    90_000,
+  );
+
+  it(
+    "sends a sub-agent that goes round in its answer another way, then ends it with what it has written",
+    async () => {
+      // One slot, and words from the start: no check can look at any of it.
+      await setPrefs({ progressCheckSteps: 500 });
+      process.env.UNATTENDED_REPLY_CHARS = "20000";
+      useScenarios([
+        {
+          match: "parent hands off",
+          steps: [{ tool: SUBAGENT_TOOL_NAME, args: { description: "Dig", prompt: "Go round in your answer." } }],
+          finalText: "[Mock] parent finished.\n",
+        },
+      ]);
+      const convId = await newConversation();
+      const streamId = await run("parent hands off", convId, 60_000, ROOMY_MODEL);
+
+      const [child] = await db.query.conversations.findMany({ where: eq(conversations.parentConversationId, convId) });
+      const notes = await notesOf(child.id);
+      expect(notes.map((n) => n.note?.action)).toEqual(["steer", "answer"]);
+      expect(notes[0].note?.reason).toContain("One reply ran to 20,000 characters");
+      // What it had written goes with the note, since the reply itself is not replayed.
+      expect(notes[0].note?.carried).toContain("roundround");
+      const replies = (await rowsOf(child.id)).filter((r) => r.authorType === "assistant");
+      expect(replies.map((r) => r.status)).toEqual(["cancelled", "cancelled", "complete"]);
+      // Its answer goes round as well, with nothing watching: cut at the same
+      // size, and kept as what it is.
+      const answer = textOf(replies.at(-1)?.content);
+      expect(answer.length).toBeGreaterThanOrEqual(20_000);
+      expect(answer.length).toBeLessThan(21_000);
+      const records = await recordsOf(child.id);
+      expect(records.map((r) => [r.trigger, r.verdict, r.action, r.model, r.forced])).toEqual([
+        ["in-reply", "stuck", "steer", null, false],
+        ["in-reply", "stuck", "answer", null, false],
+      ]);
       expect((await getStreamBroker().getMeta(streamId))?.status).toBe("complete");
       expect(textOf((await rowsOf(convId)).filter((r) => r.authorType === "assistant").at(-1)?.content)).toContain("parent finished");
     },

@@ -306,6 +306,17 @@ their own device, never one on someone else's. An admin sets the default for
 everyone else in **Settings → Server → Auto mode permission check**. Another model
 on a single-GPU llama.cpp host can unload the model the run is using.
 
+### Runs nobody is watching
+
+A sub-agent or a routine has no time limit. Progress checks decide whether it
+carries on, and a model that sends nothing for an hour is given up on. Two
+variables bound it further:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `UNATTENDED_RUN_LIMIT_MS` | none | The most working time one gets, in milliseconds, before it is told to answer with what it has. `14400000` is four hours. |
+| `UNATTENDED_REPLY_CHARS` | `400000` | The most one reply may write, thinking included (about 100,000 tokens). Past it the reply is cut and the run told to go another way; if the next reply does the same, with no step finished in between, it is told to answer. |
+
 ### Hosting for others requires a container engine
 
 The desktop app runs in one of three modes, chosen at first launch and stored

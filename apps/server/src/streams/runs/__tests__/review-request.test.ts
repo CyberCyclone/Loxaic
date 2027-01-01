@@ -1,11 +1,11 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { v4 as uuid } from "uuid";
 import { db, eq } from "@loxaic/db";
 import { inferenceProviders, user } from "@loxaic/db/schema";
 import { __resetModelCachesForTest } from "../../../inference/models.ts";
 import { __resetProviderCacheForTest, createProvider } from "../../../inference/providers.ts";
 import { startMockOpenAi, type MockOpenAi } from "../../../inference/__tests__/mock-openai-server.ts";
-import { REVIEW_THINKING, VERDICT_SCHEMA, reviewRun } from "../progress-review.ts";
+import { REVIEW_MAX_READ, REVIEW_THINKING, VERDICT_SCHEMA, reviewRun } from "../progress-review.ts";
 
 /**
  * The review's request, over the wire: the verdict is asked for under a JSON
@@ -39,6 +39,7 @@ describe("the review request", () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     for (const server of backends.splice(0)) await server.stop();
     __resetProviderCacheForTest();
     __resetModelCachesForTest();
@@ -90,6 +91,45 @@ describe("the review request", () => {
     expect(server.completions).toHaveLength(2);
     expect(server.completions[0].body).toHaveProperty("response_format");
     expect(server.completions[1].body).not.toHaveProperty("response_format");
+  });
+
+  /** From here on every look at the clock finds it a minute and a half later. */
+  const slowClock = () => {
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => (now += 90_000));
+  };
+
+  it("asks again however late the refusal came: a backend can have a model to load first", async () => {
+    const { server, model } = await backend({ nCtx: 8192, reply: VERDICT, refuseResponseFormat: true });
+    slowClock();
+    expect((await review(model)).read?.verdict).toBe("stuck");
+    expect(server.completions).toHaveLength(2);
+    expect(server.completions[1].body).not.toHaveProperty("response_format");
+  });
+
+  it("does not ask again after a late failure that was no refusal", async () => {
+    const { server, model } = await backend({ nCtx: 8192, refuse: { status: 500, body: { error: { message: "boom" } } } });
+    slowClock();
+    expect((await review(model)).read).toBeNull();
+    expect(server.completions).toHaveLength(1);
+  });
+
+  it.each([
+    ["its answer", { content: "word ".repeat(200) }],
+    ["its thinking", { reasoning_content: "word ".repeat(200) }],
+  ])("gives up on a reviewer that ignores its token limit and never ends %s, and hangs up", async (_, endless) => {
+    const { server, model } = await backend({ nCtx: 8192, endless });
+    expect(await review(model)).toEqual({ read: null, result: null });
+    // Not asked again without the schema: it was no refusal.
+    expect(server.completions).toHaveLength(1);
+    await vi.waitFor(() => { expect(server.hungUp).toBe(1); });
+  });
+
+  it("leaves room for the longest reply a reviewer may write", async () => {
+    // Its whole budget, at far more characters a token than any text has.
+    const reply = JSON.stringify({ verdict: "stuck", reason: "r".repeat(REVIEW_MAX_READ - 200) });
+    const { model } = await backend({ nCtx: 8192, reply });
+    expect((await review(model)).read?.verdict).toBe("stuck");
   });
 
   it("is no verdict, and no error, when the backend refuses either way", async () => {

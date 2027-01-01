@@ -107,7 +107,8 @@ let deviceId = "";
 let slug = "";
 let ref = "";
 
-async function connect(): Promise<void> {
+/** `toolArgs`: as a node of today says it reports a call being written. */
+async function connect(says: { toolArgs?: boolean } = { toolArgs: true }): Promise<void> {
   ws = new WebSocket(`ws://127.0.0.1:${String(port)}/ws/node?token=${OWNER}`);
   sockets.push(ws);
   await new Promise((r) => ws.once("open", r));
@@ -122,7 +123,7 @@ async function connect(): Promise<void> {
       }
     });
   });
-  ws.send(JSON.stringify({ type: "hello", version: NODE_PROTOCOL_VERSION, nodeId: `inst-${run}`, name: "Owner Laptop", platform: "darwin", slots: 3, models: [nodeModel] }));
+  ws.send(JSON.stringify({ type: "hello", version: NODE_PROTOCOL_VERSION, nodeId: `inst-${run}`, name: "Owner Laptop", platform: "darwin", slots: 3, models: [nodeModel], ...says }));
   ({ deviceId, slug } = await welcomed);
   ref = `${slug}::${MODEL}`;
 }
@@ -325,6 +326,39 @@ describe("a device's model through the host", () => {
       sendArgs = bad;
       await expect(collect(streamCompletion(ref, msgs, { userId: OWNER, reportToolArgs: true }))).rejects.toThrow(/not part of a reply/);
     }
+  });
+
+  describe("with a device that is silent for longer than any reply may be", () => {
+    const tools = [{ type: "function" as const, function: { name: "fs_write", description: "Write", parameters: {} } }];
+    beforeEach(() => {
+      process.env.INFERENCE_SILENCE_MS = "150";
+      // Half a second without a word, then its whole reply.
+      answer = (call, socket) => setTimeout(() => { answerHi(call, socket); }, 500);
+    });
+    afterEach(() => {
+      delete process.env.INFERENCE_SILENCE_MS;
+    });
+    const reconnect = async (says: { toolArgs?: boolean }) => {
+      ws.close();
+      await new Promise((r) => setTimeout(r, 30));
+      await connect(says);
+    };
+    const ask = (options: object) => collect(streamCompletion(ref, msgs, { userId: OWNER, ...options }));
+
+    it("waits for one of an older build that may be writing a tool call, which it says nothing of", async () => {
+      await reconnect({});
+      expect((await ask({ tools, reportToolArgs: true })).at(-1)?.type).toBe("done");
+    });
+    it("waits where the request did not ask to hear of the call", async () => {
+      expect((await ask({ tools })).at(-1)?.type).toBe("done");
+    });
+    it("gives up on one that would have said it was writing a call", async () => {
+      await expect(ask({ tools, reportToolArgs: true })).rejects.toThrow(/sent nothing for/);
+    });
+    it("gives up on one of an older build that has no tools to call", async () => {
+      await reconnect({});
+      await expect(ask({})).rejects.toThrow(/sent nothing for/);
+    });
   });
 
   it("ends a reply from a device whose model has gone silent, as the failure it is", async () => {

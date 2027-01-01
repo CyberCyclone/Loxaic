@@ -541,6 +541,13 @@ const MOCK_LONG_CALL_TICK_MS = 250;
 const MOCK_DROPS_ANSWER_MATCH = /\blose the connection when told to answer\b/i;
 const MOCK_DROPPED_THOUGHT = "The drill logs end at step six.";
 
+/** A prompt the mock answers by going round in its words for two minutes, as a
+ * real model can for good: with its tools switched off too, or, for "once",
+ * only until a progress note is in the prompt. */
+const MOCK_ROUND_MATCH = /\bgo round in your answer\b/i;
+const MOCK_ROUND_ONCE_MATCH = /\bgo round in your answer once\b/i;
+const MOCK_ROUND = `${"round".repeat(20)} `.repeat(6_000);
+
 /** A prompt whose tool call the mock makes without a word first. Real models
  * do this all the time; the mock's preamble meant no spec ever saw a reply
  * that is only a tool call, which the thread renders differently. */
@@ -1090,6 +1097,12 @@ async function* mockStream(
     !(MOCK_SPELLED_CALL_ONCE_MATCH.test(prompt) && (options.thinking?.reasoning_effort === "none" || (options.thinkingBudget?.tokens ?? Infinity) <= 256))
   ) {
     fullText = MOCK_SPELLED_CALL;
+    yield* emit(fullText);
+  } else if (
+    MOCK_ROUND_MATCH.test(prompt) &&
+    !(MOCK_ROUND_ONCE_MATCH.test(prompt) && messages.some(isProgressNote))
+  ) {
+    fullText = MOCK_ROUND;
     yield* emit(fullText);
   } else if (MOCK_EMPTY_MATCH.test(prompt)) {
     fullText = "";

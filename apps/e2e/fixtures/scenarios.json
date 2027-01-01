@@ -2001,6 +2001,19 @@
     "finalText": "[Mock] The slow review drill finished.\n"
   },
   {
+    "match": "delegate an investigation that talks in circles",
+    "steps": [
+      {
+        "tool": "subagent",
+        "args": {
+          "description": "Circling digger",
+          "prompt": "Go round in your answer once."
+        }
+      }
+    ],
+    "finalText": "[Mock] Parent got its report in the end.\n"
+  },
+  {
     "match": "delegate an investigation that drops out",
     "steps": [
       {

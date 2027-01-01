@@ -11,7 +11,7 @@
  * a refusal, and a device that drops is "not connected".
  */
 import type { PromptProgress } from "@loxaic/types";
-import { DeviceOfflineError, NodeCallError, streamNodeCall } from "../devices/registry.ts";
+import { DeviceOfflineError, NodeCallError, nodeReportsToolArgs, streamNodeCall } from "../devices/registry.ts";
 import type { CompleteParams } from "../node/protocol.ts";
 import { ContextOverflowError } from "./context-overflow.ts";
 import { RequestRefusedError } from "./request-refused.ts";
@@ -200,7 +200,11 @@ export async function* deviceStream(
   // (`checkToolCalls`), but only once all of it has been kept.
   const args = new Map<number, number>();
   try {
-    const stream = streamNodeCall(provider.deviceId, "complete", completeParams(upstreamModel, messages, options), options.signal, inferenceSilenceMs());
+    // A call being written is silence from a device that does not report it
+    // (an older build, or a request that did not ask): a long file at a few
+    // tokens a second can be over an hour of it.
+    const heard = !options.tools?.length || (options.reportToolArgs === true && nodeReportsToolArgs(provider.deviceId));
+    const stream = streamNodeCall(provider.deviceId, "complete", completeParams(upstreamModel, messages, options), options.signal, heard ? inferenceSilenceMs() : undefined);
     for await (const raw of stream) {
       const event = checkStreamEvent(raw);
       // Nothing follows a reply's `done`: more text, or a second result,

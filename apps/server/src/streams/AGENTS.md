@@ -74,7 +74,7 @@ The stream log, run registry and conversation authorization shared by every run 
 
 ### Progress review (`runs/progress-review.ts`)
 
-- Nothing but the review bounds a run a person started: no step limit, no check-in, no count of bad reviews (`reviewOutcome` follows the reviewer), and a review never asks a person. Time alone never reviews or stops one: slow is not stuck. A sub-agent and a routine are reviewed whatever `user_prefs.progress_review` says; only the operator's `UNATTENDED_RUN_LIMIT_MS` caps them.
+- Nothing but the review bounds a run a person started: no step limit, no check-in, no count of bad reviews (`reviewOutcome` follows the reviewer), and a review never asks a person. Time alone never reviews or stops one: slow is not stuck. A sub-agent and a routine are reviewed whatever `user_prefs.progress_review` says; only `UNATTENDED_RUN_LIMIT_MS` and `unattendedReplyChars` cap them.
 - A review's verdict enters the run only as a persisted user row (`progressNoteText`, null author), pushed live and replayed byte for byte; never interpolate anything into it the replay cannot reproduce.
 - A review request never carries `conversationId` (it must not restore or overwrite the conversation's saved KV cache) and is shown a bounded digest, never the run's prompt.
 - A chosen reviewer (`reviewerFor`) with no slot, or that gave no answer, leaves reviews to the run's own; a failed one stops nothing.
@@ -86,7 +86,7 @@ The stream log, run registry and conversation authorization shared by every run 
 - Count working time as wall clock less `RunSlot.parkedMs()`; model work done while the slot is lent goes through `working`.
 - Wrap every model request in `reviewer.watchRequest`: reviews and the cap must not wait for a reply to end.
 - Tell a progress note from a typed message with `isServerNote(text, authorUserId)` wherever the row is at hand; its text alone is anyone's to type.
-- Every review that ends is a `run_reviews` row (`run-reviews.ts`, through `onReview`), written before its `run.review.end` so its card can be read at once, corrected if the run is told otherwise; the cap's too (`trigger: "limit"`, no model). One abandoned by a stop or the run's end leaves no row or event.
+- Every review that ends is a `run_reviews` row (`run-reviews.ts`, through `onReview`), written before its `run.review.end` so its card can be read, corrected if told otherwise; the cap's too (`trigger: "limit"`, no model). One abandoned by a stop or the run's end leaves no row or event.
 - A `run_reviews` row is for people: never a `messages` row, never read by anything that builds a prompt. Its digest holds no location result (`resultForReview`).
 - A review's place in the thread is the lamport of the newest row the run had written (`position`), never a value taken from `nextLamport()`.
 - Record a review's completion as `usage_records` with `purpose: "progress_review"` and a null `message_id`.

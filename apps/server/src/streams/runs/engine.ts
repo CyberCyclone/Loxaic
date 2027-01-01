@@ -135,6 +135,8 @@ import {
   resolveReviewPrefs,
   reviewTask,
   taskEntries,
+  liveChars,
+  unattendedReplyChars,
   unattendedRunLimitMs,
   ANSWER_UNWRITTEN_REASON,
   answerOverdue,
@@ -1423,6 +1425,7 @@ export async function runToolLoop(ctx: {
       // the same way: see `answerUnwritten`.
       const answerBudget = answerThinkingChars();
       let answerCut = false;
+      let finished = false;
       // The review's time cadence, and an unattended run's ceiling, do not
       // wait for this reply to end: it may take an hour, or never end.
       const stopWatching = reviewer.watchRequest(() => ({ text, thinking, calls: writingCalls(), startedAt: requestStartedAt }));
@@ -1494,6 +1497,7 @@ export async function runToolLoop(ctx: {
           } else if (event.type === "progress") {
             emitProgress(event.progress);
           } else {
+            finished = true;
             toolCalls = event.result.toolCalls;
             doneResult = event.result;
             recordPrompt(convId, fingerprint, event.result.usage.prompt_tokens);
@@ -1512,6 +1516,13 @@ export async function runToolLoop(ctx: {
               ttftMs: event.result.ttftMs,
               loadedModel: loadingModel,
             });
+          }
+          // Nothing watches an answer turn, and nobody is there to stop an
+          // unattended one that goes round in its answer: it ends with what it
+          // has written by then. With nothing but calls written, that is no
+          // answer, and goes the way of any other (`answerUnwritten`).
+          if (answerNow && unattended && !finished && liveChars({ text, thinking, calls: writingCalls(), startedAt: requestStartedAt }) >= unattendedReplyChars()) {
+            break;
           }
         }
       } catch (err) {

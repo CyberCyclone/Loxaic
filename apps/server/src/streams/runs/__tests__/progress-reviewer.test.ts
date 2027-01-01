@@ -1,5 +1,5 @@
 import { v4 as uuid } from "uuid";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PROVIDER_ID, deviceIdOfProvider, type ReviewAction, type ReviewVerdict, type RunReview, type Todo } from "@loxaic/types";
 import type { CompletionResult } from "../../../inference/provider.ts";
 import { __resetSchedulerForTest, resetSlotProbe, schedulerState, tryAcquireReviewLane, tryAcquireRunSlot } from "../../../inference/scheduler.ts";
@@ -13,6 +13,7 @@ import {
   REPLY_REVIEW_CHARS,
   TIME_REVIEW_STEPS,
   reviewCard,
+  unattendedReplyChars,
   type ReviewModel,
   type ReviewRecord,
 } from "../progress-review.ts";
@@ -676,6 +677,104 @@ describe("ProgressReviewer", () => {
       { kind: "run.review.end", verdict: null, reason: over?.reason, action: "answer", review: reviewCard("stream-1", records[0]) },
     ]);
     expect(events[0].review).toMatchObject({ trigger: "limit", forced: true, mode: null });
+  });
+
+  it("ends a check the run is paused for when its working time is used up, and has it answer", async () => {
+    const { reviewer, state, events, records, step } = await track(
+      make({ unattended: true, subagent: true, limitMs: 400, task: "review-slow: wait" }),
+    );
+    state.realTime = Date.now();
+    step();
+    const told = await reviewer.atStepEnd();
+    expect(Date.now() - state.realTime).toBeLessThan(5_000);
+    expect(told).toMatchObject({ verdict: null, action: "answer", forced: true });
+    // The check said nothing, so only the limit has a record; its card takes
+    // the place of the one still under way.
+    expect(records.map((r) => r.trigger)).toEqual(["limit"]);
+    expect(events.map((e) => e.kind)).toEqual(["run.review.start", "run.review.end"]);
+  });
+
+  it("lets the limit have the last word over a verdict that took the last of the time", async () => {
+    const { reviewer, state, records, step } = await track(
+      make({ unattended: true, subagent: true, limitMs: 1_000, onStart: () => { state.worked = 1_000; } }),
+    );
+    step();
+    expect(await reviewer.atStepEnd()).toMatchObject({ action: "answer", forced: true });
+    await waitFor("the verdict to be taken back", () => records.some((r) => r.verdict === "stuck" && r.action === "none"));
+  });
+
+  describe("with a reply that has no end", () => {
+    const LONG = "round and round ".repeat(100);
+    /** One request, until the reviewer cuts it: what the run is then told. */
+    const cut = async (reviewer: ProgressReviewer, reply: { text?: string; thinking?: string; calls?: { tool: string; text: string }[] }) => {
+      const interrupt = vi.fn();
+      reviewer.interrupt = interrupt;
+      const stop = reviewer.watchRequest(() => ({ text: "", thinking: "", startedAt: Date.now(), ...reply }));
+      await waitFor("the reply to be cut", () => interrupt.mock.calls.length > 0);
+      stop();
+      return reviewer.takeReady();
+    };
+    beforeEach(() => {
+      process.env.UNATTENDED_REPLY_CHARS = "1000";
+    });
+    afterEach(() => {
+      delete process.env.UNATTENDED_REPLY_CHARS;
+    });
+
+    it("has four hundred thousand characters for one, unless the operator says otherwise", () => {
+      expect(unattendedReplyChars()).toBe(1_000);
+      for (const bad of ["", "0", "-5", "lots"]) {
+        process.env.UNATTENDED_REPLY_CHARS = bad;
+        expect(unattendedReplyChars()).toBe(400_000);
+      }
+    });
+
+    it.each([
+      ["its answer, which no check may touch", { text: LONG }],
+      ["its thinking", { thinking: LONG }],
+      ["several calls", { calls: [{ tool: "fs_write", text: LONG.slice(0, 600) }, { tool: "fs_write", text: LONG.slice(0, 600) }] }],
+    ])("cuts %s with no slot to spare, and sends it another way first", async (_, reply) => {
+      const { reviewer, records, events, usage } = await track(make({ unattended: true, subagent: true, everySteps: 500 }));
+      expect(await cut(reviewer, reply)).toMatchObject({ verdict: "stuck", action: "steer" });
+      // Shown as a check that found it stuck, which asked no model.
+      expect(records).toMatchObject([{ mode: null, trigger: "in-reply", verdict: "stuck", action: "steer", forced: false, model: null, result: null }]);
+      expect(records[0].reason).toBe("One reply ran to 1,000 characters without coming to an end, the most one gets in a run nobody is watching.");
+      expect(events.map((e) => e.kind)).toEqual(["run.review.end"]);
+      expect(events[0].review).not.toHaveProperty("forced");
+      expect(usage).toEqual([]);
+    });
+
+    it("has the run answer when the very next reply does it again", async () => {
+      const { reviewer } = await track(make({ unattended: true, everySteps: 500 }));
+      expect((await cut(reviewer, { text: LONG }))?.action).toBe("steer");
+      expect((await cut(reviewer, { text: LONG }))?.action).toBe("answer");
+    });
+
+    it("only sends it another way again when it finished a step in between, and tells the next check", async () => {
+      const m = await track(make({ unattended: true, everySteps: 2, task: "an ordinary task" }));
+      expect((await cut(m.reviewer, { text: LONG }))?.action).toBe("steer");
+      m.step();
+      expect((await cut(m.reviewer, { text: LONG }))?.action).toBe("steer");
+      m.step();
+      await m.reviewer.atStepEnd();
+      const { digest } = m.records.at(-1) ?? { digest: "" };
+      expect(digest).toContain("- after step 0: stuck, redirected — One reply ran to 1,000 characters");
+      expect(digest).toContain("Of the earlier checks listed above, 2 redirected it.");
+    });
+
+    it.each([
+      ["a shorter reply", true, LONG.slice(0, 999)],
+      ["any reply of a run a person started", false, LONG],
+    ])("leaves %s alone", async (_, unattended, text) => {
+      const { reviewer, records } = await track(make({ unattended, everySteps: 500 }));
+      const interrupt = vi.fn();
+      reviewer.interrupt = interrupt;
+      const stop = reviewer.watchRequest(() => ({ text, thinking: "", startedAt: Date.now() }));
+      await new Promise((r) => setTimeout(r, 400));
+      stop();
+      expect(interrupt).not.toHaveBeenCalled();
+      expect(records).toEqual([]);
+    });
   });
 
   it("gives a run a person started no ceiling", async () => {
