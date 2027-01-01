@@ -1380,6 +1380,7 @@ async function* liveStream(
   // every backend tells of a tool call before all of it is written.
   const silenceMs = inferenceSilenceMs(!!options.tools?.length);
   let heardAt = Date.now();
+  let processed = -1;
 
   try {
     for (;;) {
@@ -1439,7 +1440,9 @@ async function* liveStream(
         if (parsed.prompt_progress !== undefined && !promptEvaluated) {
           const progress = parsePromptProgress(parsed.prompt_progress);
           if (progress) {
-            heard = true;
+            // The same report again is no more of the prompt read.
+            if (progress.processed_tokens > processed) heard = true;
+            processed = Math.max(processed, progress.processed_tokens);
             yield { type: "progress", progress };
             if (progress.processed_tokens >= progress.total_tokens) promptEvaluated = true;
           }

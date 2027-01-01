@@ -185,7 +185,6 @@ export function startTunnel(opts: TunnelOptions): { stop(): void } {
             slots: offer.slots,
             models: offer.models,
             encodings: ["gzip"],
-            toolArgs: true,
           });
         });
     });

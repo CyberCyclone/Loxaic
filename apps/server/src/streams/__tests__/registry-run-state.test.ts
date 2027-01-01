@@ -7,6 +7,7 @@ import {
   runActivityOf,
   seedRunLimits,
   setRunApproval,
+  onRunLimitsChange,
   setRunLimits,
   setRunQueuePosition,
   unregisterRun,
@@ -51,7 +52,13 @@ describe("a run's switches", () => {
     expect(handle.limits).toEqual(on);
 
     const switched = makeHandle();
+    let told = 0;
+    const stop = onRunLimitsChange(switched, () => { told += switched.limits === off ? 1 : 100; });
     setRunLimits(switched, off);
+    // Told once it has changed, and not after it stopped listening.
+    stop();
+    setRunLimits(switched, off);
+    expect(told).toBe(1);
     seedRunLimits(switched, on);
     expect(switched.limits).toEqual(off);
   });

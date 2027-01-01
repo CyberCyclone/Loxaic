@@ -21,6 +21,5 @@ A device node (#371): `main.ts` is a tsup entry (`dist/node.js`) that a desktop 
 ## Protocol
 
 - A binary frame is a gzipped call, sent only to a node whose hello lists `encodings: ["gzip"]`; inflate it with `maxOutputLength: NODE_MAX_FRAME_BYTES`, synchronously so a `cancel` never overtakes its call, and ignore any other binary frame.
-- The hello's `toolArgs` says this node sends `tool_args` events; the host times silence by it (`devices/AGENTS.md`).
 - Send a new completion option as its own top-level field of `CompleteParams` (`thinkingBudget`): an older node ignores that, and refuses a field it does not know inside `thinking`.
 - Bump `NODE_PROTOCOL_VERSION` for any change an older peer would misread, `StreamEvent` (inference/provider.ts) included: its events cross the socket as they are.

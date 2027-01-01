@@ -15,6 +15,7 @@ import {
 } from "@loxaic/types";
 import { getStreamBroker, initStreamBroker } from "../../index.ts";
 import { getRun, getRunByConversation, setRunLimits } from "../../registry.ts";
+import { REPLY_CUT_NOTE } from "../subagent-policy.ts";
 import { followStream } from "../../device-presence.ts";
 import { answerDeviceRequest } from "../../../ws/run-actions.ts";
 import { startAgentRun } from "../agentRun.ts";
@@ -425,12 +426,12 @@ describe("progress review", () => {
     expect(await notesOf(conv)).toEqual([]);
   });
 
-  it("lets a run carry on when its switch is turned off while a review is under way", async () => {
+  it("lets a run carry on at once when its switch is turned off while it is paused for a review", async () => {
     useScenarios([{ match: "review-stuck", steps: steps(4), finalText: "[Mock] finished unsteered.\n" }]);
     const convId = await newConversation();
     const { streamId } = await startAgentRun({
       userId,
-      content: "review-stuck review-linger: switched off mid-review",
+      content: "review-stuck review-slow: switched off mid-review",
       model: MODEL,
       mode: "auto",
       conversationId: convId,
@@ -441,10 +442,9 @@ describe("progress review", () => {
     setRunLimits(handle, { progressReviewOff: true });
     await waitFor("the run to end", () => getRunByConversation(convId) === undefined, 40_000);
 
-    // The verdict is still told, but acts on nothing.
-    expect(reviewsIn(await eventsOf(streamId)).map((e) => [e.verdict, e.action])).toEqual([["stuck", "none"]]);
-    // And recorded as it was: what the reviewer said, and that nothing was done.
-    expect((await recordsOf(convId)).map((r) => [r.verdict, r.action])).toEqual([["stuck", "none"]]);
+    // Ten minutes of a check were left. Its card and its record end as it did.
+    expect(reviewsIn(await eventsOf(streamId)).map((e) => [e.verdict, e.action])).toEqual([[null, "none"]]);
+    expect((await recordsOf(convId)).map((r) => [r.verdict, r.action, r.reason])).toEqual([[null, "none", "Progress checks were switched off before this one had a verdict."]]);
     expect(await notesOf(convId)).toEqual([]);
     expect((await rowsOf(convId)).filter((r) => r.authorType === "tool")).toHaveLength(4);
   }, 60_000);
@@ -758,6 +758,12 @@ describe("progress review", () => {
       const answer = textOf(replies.at(-1)?.content);
       expect(answer.length).toBeGreaterThanOrEqual(20_000);
       expect(answer.length).toBeLessThan(21_000);
+      // Which it says itself, live as it does later, and to the parent too.
+      expect(answer.endsWith(REPLY_CUT_NOTE)).toBe(true);
+      const childEvents = await eventsOf((await recordsOf(child.id))[0].runId);
+      expect(childEvents.flatMap((e) => (e.kind === "text.delta" ? [e.text] : [])).join("").endsWith(REPLY_CUT_NOTE)).toBe(true);
+      const report = (await rowsOf(convId)).find((r) => r.authorType === "tool")?.content as ContentBlock[];
+      expect(report.map((b) => (b.kind === "tool_result" ? b.output : "")).join("")).toContain(REPLY_CUT_NOTE);
       const records = await recordsOf(child.id);
       expect(records.map((r) => [r.trigger, r.verdict, r.action, r.model, r.forced])).toEqual([
         ["in-reply", "stuck", "steer", null, false],
@@ -768,6 +774,27 @@ describe("progress review", () => {
     },
     90_000,
   );
+
+  it.each([
+    ["the schedule starts", true],
+    ["a person asks for in it", false],
+  ])("limits the size of a reply in a routine's conversation that %s: %s", async (_, scheduled) => {
+    process.env.UNATTENDED_REPLY_CHARS = "2000";
+    const [conv] = await db.insert(conversations).values({ ownerId: userId, title: "Routine: nightly", kind: "routine" }).returning();
+    convIds.push(conv.id);
+    const { streamId } = await startChatRun({ userId, content: "Go round in your answer.", model: ROOMY_MODEL, conversationId: conv.id, recordUse: false, ...(scheduled ? { localTime: "schedule" as const } : {}) });
+    if (scheduled) await waitFor("the reply to be cut", async () => (await notesOf(conv.id)).length > 0, 30_000);
+    else {
+      // Long past the look that would have cut it, ten seconds in.
+      await new Promise((r) => setTimeout(r, 14_000));
+      const written = (await eventsOf(streamId)).flatMap((e) => (e.kind === "text.delta" ? [e.text] : [])).join("");
+      expect(written.length).toBeGreaterThan(20_000);
+      expect(await notesOf(conv.id)).toEqual([]);
+      expect(await recordsOf(conv.id)).toEqual([]);
+    }
+    getRunByConversation(conv.id)?.abort.abort();
+    await waitFor("the run to end", () => getRunByConversation(conv.id) === undefined);
+  }, 60_000);
 
   it(
     "ends the card of a check still under way when a run is told to answer",

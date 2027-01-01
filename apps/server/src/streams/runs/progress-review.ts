@@ -1156,6 +1156,8 @@ const REVIEW_MAX_READ = REVIEW_MAX_TOKENS * 16;
 const REFUSED_WITHIN_MS = 60_000;
 /** The most reviews in a row a chosen model that keeps failing sits out. */
 const MOST_SAT_OUT = 8;
+/** Why a pause was ended, where its check still has to say so. */
+const SWITCHED_OFF = "switched off";
 
 /**
  * Sends one review and reads its verdict. `read` is null for no verdict: the
@@ -1481,6 +1483,8 @@ export class ProgressReviewer {
   private limitSaid = false;
   /** The steps it had finished when a reply of it was last cut for its size. */
   private cutAtStep: number | null = null;
+  /** Whether one was since the last check. */
+  private cutSinceCheck = false;
   private retryAt = 0;
   /** The chosen reviewer when it last gave no answer. It sits out the next
    * review, and one more each time in a row it fails: a hiccup costs one
@@ -1509,6 +1513,9 @@ export class ProgressReviewer {
       unattended: boolean;
       /** The working-time ceiling of an unattended run; null for none. */
       limitMs: number | null;
+      /** The most one reply may write (`unattendedReplyChars`); null for a run
+       * that someone is there to stop. */
+      replyChars: number | null;
       task: string;
       /** The todo list the run starts with: one from an earlier turn. */
       todos?: readonly Todo[] | null;
@@ -1523,6 +1530,8 @@ export class ProgressReviewer {
       workedMs: () => number;
       /** The per-conversation switch, read live. */
       switchedOff: () => boolean;
+      /** Be told when that switch changes; returns the way to stop. */
+      onSwitch?: (listener: () => void) => () => void;
       /** A finished review request, for its usage record. */
       onUsage?: (result: CompletionResult, model: string) => void;
       /** The run's stream, named on every review's card. */
@@ -1795,15 +1804,18 @@ export class ProgressReviewer {
    * of it, and the thread says what happened on any version of the app.
    */
   private overLong(live: () => LiveRequest, workedMs: number): Pending | null {
-    const max = unattendedReplyChars();
-    if (!this.opts.unattended || this.ready?.decision.forced) return null;
+    const max = this.opts.replyChars;
+    if (max === null || this.ready?.decision.forced) return null;
     const reply = live();
     if (liveChars(reply) < max) return null;
     const action = this.cutAtStep === this.stepsDone ? "answer" : "steer";
     this.cutAtStep = this.stepsDone;
     // Told something, like a run a check redirected: what it does with that is
-    // what the next check is for, and not the reply that was cut.
-    this.restartCadence();
+    // what the next check is for, and not the reply that was cut. Only the
+    // first time: a run that writes one such reply after another, with a step in
+    // between, would put off for good the check that can tell.
+    if (!this.cutSinceCheck) this.restartCadence();
+    this.cutSinceCheck = true;
     const reason = `One reply ran to ${max.toLocaleString("en-US")} characters without coming to an end, the most one gets in a run nobody is watching.`;
     const record = this.recordUnasked("in-reply", workedMs, { verdict: "stuck", reason, action, forced: false });
     const past: PastReview = { ...this.point(), verdict: "stuck", action, reason };
@@ -1972,7 +1984,7 @@ export class ProgressReviewer {
     const { to, spare } = await this.reviewerFor(true);
     // Through calls: the checks above narrowed the fields, and the await is
     // exactly when the run can end or a look mid-reply can start a review.
-    if (this.isDisposed() || this.reviewing()) {
+    if (this.isDisposed() || this.reviewing() || this.opts.switchedOff()) {
       spare?.release();
       return null;
     }
@@ -1981,17 +1993,18 @@ export class ProgressReviewer {
       return null;
     }
     if (!worthPausingFor(trigger, this.contextTokens)) return null;
-    const cap = this.untilLimit();
-    this.hold(await this.review(to, ask, this.announce("paused", trigger, workedMs, to.model), cap.signal).finally(cap.clear));
+    const cut = this.pauseEnds();
+    this.hold(await this.review(to, ask, this.announce("paused", trigger, workedMs, to.model), cut.signal).finally(cut.clear));
     // The time it took was the run's own.
     const spent = this.isDisposed() ? null : this.overLimit(this.opts.workedMs());
     if (spent) this.hold({ decision: spent });
     return this.takeReady();
   }
 
-  /** Aborts once the run has used up the working time its operator gives it:
-   * a run paused for a check has no request of its own being watched. */
-  private untilLimit(): { signal: AbortSignal; clear: () => void } {
+  /** What ends the pause before the check does. The run has used up the working
+   * time its operator gives it: it has no request of its own being watched. Or
+   * checks were switched off, by someone who wants it to carry on now. */
+  private pauseEnds(): { signal: AbortSignal; clear: () => void } {
     const { limitMs } = this.opts;
     const at = new AbortController();
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -2007,7 +2020,16 @@ export class ProgressReviewer {
       timer.unref();
     };
     arm();
-    return { signal: at.signal, clear: () => { if (timer) clearTimeout(timer); } };
+    const unwatch = this.opts.onSwitch?.(() => {
+      if (this.opts.switchedOff()) at.abort(SWITCHED_OFF);
+    });
+    return {
+      signal: at.signal,
+      clear: () => {
+        unwatch?.();
+        if (timer) clearTimeout(timer);
+      },
+    };
   }
 
   /**
@@ -2121,7 +2143,9 @@ export class ProgressReviewer {
     const all = liveChars(now);
     const written = all - now.text.length;
     // The step cadence is for a step's end: a reply being written is one step.
-    const timeDue = all > 0 && reviewTrigger({ ...this.sinceReview(workedMs, all), everyMs: this.opts.prefs.everyMs, everySteps: this.opts.prefs.everySteps }) === "time";
+    // Nor is a reply that has only begun looked at for the one cut before it.
+    const begun = this.cutAtStep !== this.stepsDone || all >= REPLY_REVIEW_CHARS;
+    const timeDue = all > 0 && begun && reviewTrigger({ ...this.sinceReview(workedMs, all), everyMs: this.opts.prefs.everyMs, everySteps: this.opts.prefs.everySteps }) === "time";
     const due = timeDue || replyReviewDue(written, seen.chars);
     if (!due) return;
     // Due. Where nothing can be done about it just now, look again in a while.
@@ -2143,21 +2167,22 @@ export class ProgressReviewer {
     this.startBeside(to, spare, ask, timeDue ? "time" : "in-reply", workedMs);
   }
 
-  private async review(to: ReviewModel, { messages, ...about }: Ask, start: ReviewStart, cap?: AbortSignal): Promise<Pending> {
+  private async review(to: ReviewModel, { messages, ...about }: Ask, start: ReviewStart, cut?: AbortSignal): Promise<Pending> {
     const nothing: Pending = { decision: { verdict: null, reason: "", action: "none" } };
-    const signal = AbortSignal.any([this.opts.runSignal, this.cancel.signal, ...(cap ? [cap] : [])]);
+    const signal = AbortSignal.any([this.opts.runSignal, this.cancel.signal, ...(cut ? [cut] : [])]);
     const { read, result } = await reviewRun({ userId: this.opts.userId, model: to.model, messages, thinking: to.thinking, capsThinking: to.capsThinking, signal });
     // Real tokens whatever became of the run meanwhile.
     if (result) this.opts.onUsage?.(result, to.model);
     const verdict = read?.verdict ?? null;
     // A chosen reviewer that gave no answer leaves the next review to the
     // run's own model.
-    const pickFailed = read === null && to.model !== this.opts.own.model;
-    this.notePick(to.model, pickFailed);
-    const reason = read?.reason ?? (pickFailed ? "The model chosen for reviews gave no answer, so the next check uses the run's own model." : "");
+    const off = !read && cut?.reason === SWITCHED_OFF && !this.opts.runSignal.aborted;
+    const pickFailed = read === null && !off && to.model !== this.opts.own.model;
+    if (!off) this.notePick(to.model, pickFailed);
+    const reason = off ? "Progress checks were switched off before this one had a verdict." : read?.reason ?? (pickFailed ? "The model chosen for reviews gave no answer, so the next check uses the run's own model." : "");
     // A stop or the run ending says nothing about the run's progress: no
     // verdict is recorded and no event follows the stream's end.
-    if (this.isDisposed() || (signal.aborted && !read)) return nothing;
+    if (this.isDisposed() || (signal.aborted && !read && !off)) return nothing;
     const outcome = reviewOutcome({ read, warned: this.warned });
     // Switched off while the review ran: its verdict is still said, but it
     // neither steers nor ends a run its owner just asked to be left alone. Nor
@@ -2177,6 +2202,7 @@ export class ProgressReviewer {
       this.dropped = false;
     }
     this.restartCadence();
+    this.cutSinceCheck = false;
     const past: PastReview = { ...this.point(), verdict, action, ...(reason ? { reason } : {}) };
     // One overtaken is about the run before it was told: after that in the list,
     // it would end the account of what the telling led to.

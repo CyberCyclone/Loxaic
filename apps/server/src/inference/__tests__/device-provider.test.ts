@@ -107,8 +107,7 @@ let deviceId = "";
 let slug = "";
 let ref = "";
 
-/** `toolArgs`: as a node of today says it reports a call being written. */
-async function connect(says: { toolArgs?: boolean } = { toolArgs: true }): Promise<void> {
+async function connect(): Promise<void> {
   ws = new WebSocket(`ws://127.0.0.1:${String(port)}/ws/node?token=${OWNER}`);
   sockets.push(ws);
   await new Promise((r) => ws.once("open", r));
@@ -123,7 +122,7 @@ async function connect(says: { toolArgs?: boolean } = { toolArgs: true }): Promi
       }
     });
   });
-  ws.send(JSON.stringify({ type: "hello", version: NODE_PROTOCOL_VERSION, nodeId: `inst-${run}`, name: "Owner Laptop", platform: "darwin", slots: 3, models: [nodeModel], ...says }));
+  ws.send(JSON.stringify({ type: "hello", version: NODE_PROTOCOL_VERSION, nodeId: `inst-${run}`, name: "Owner Laptop", platform: "darwin", slots: 3, models: [nodeModel] }));
   ({ deviceId, slug } = await welcomed);
   ref = `${slug}::${MODEL}`;
 }
@@ -338,31 +337,45 @@ describe("a device's model through the host", () => {
     afterEach(() => {
       delete process.env.INFERENCE_SILENCE_MS;
     });
-    const reconnect = async (says: { toolArgs?: boolean }) => {
-      ws.close();
-      await new Promise((r) => setTimeout(r, 30));
-      await connect(says);
-    };
     const ask = (options: object) => collect(streamCompletion(ref, msgs, { userId: OWNER, ...options }));
 
-    it("waits for one of an older build that may be writing a tool call, which it says nothing of", async () => {
-      await reconnect({});
+    it("gives up on one that has no tools to call", async () => {
+      await expect(ask({})).rejects.toThrow(/sent nothing for/);
+    });
+    it("waits longer for one that may be writing a tool call, which an older build says nothing of", async () => {
       expect((await ask({ tools, reportToolArgs: true })).at(-1)?.type).toBe("done");
     });
     it("gives up on that one too, in the end: nothing else would", async () => {
       process.env.INFERENCE_SILENCE_MS = "50";
-      await reconnect({});
       await expect(ask({ tools, reportToolArgs: true })).rejects.toThrow(/sent nothing for/);
     });
-    it("waits where the request did not ask to hear of the call", async () => {
-      expect((await ask({ tools })).at(-1)?.type).toBe("done");
+
+    /** Its reply as before, with one event over and over until then. */
+    const meanwhile = (event: (n: number) => object) => {
+      answer = (call, socket) => {
+        let n = 0;
+        const timer = setInterval(() => { socket.send(JSON.stringify({ type: "chunk", id: call.id, event: event(n++) })); }, 20);
+        setTimeout(() => { clearInterval(timer); answerHi(call, socket); }, 500);
+      };
+    };
+    const progress = (processed: number) => ({ type: "progress", progress: { total_tokens: 1000, cached_tokens: 0, processed_tokens: processed, elapsed_ms: 5, remaining_ms: null } });
+    it.each([
+      ["empty words", () => ({ type: "delta", content: "" })],
+      ["empty thinking", () => ({ type: "thinking", content: "" })],
+      ["a tool call with nothing more in it", () => ({ type: "tool_args", index: 0, tool: "fs_write", content: "" })],
+      ["a prompt that gets no further", () => progress(200)],
+    ])("is not kept waiting by %s", async (_, event) => {
+      meanwhile(event);
+      await expect(ask({ reportToolArgs: true })).rejects.toThrow(/sent nothing for/);
     });
-    it("gives up on one that would have said it was writing a call", async () => {
-      await expect(ask({ tools, reportToolArgs: true })).rejects.toThrow(/sent nothing for/);
-    });
-    it("gives up on one of an older build that has no tools to call", async () => {
-      await reconnect({});
-      await expect(ask({})).rejects.toThrow(/sent nothing for/);
+    it.each([
+      ["words", () => ({ type: "delta", content: "w" })],
+      ["thinking", () => ({ type: "thinking", content: "w" })],
+      ["a tool call", () => ({ type: "tool_args", index: 0, tool: "fs_write", content: "w" })],
+      ["a prompt being read", (n: number) => progress(n)],
+    ])("never gives up on one that is only slow: %s", async (_, event) => {
+      meanwhile(event);
+      expect((await ask({ reportToolArgs: true })).at(-1)?.type).toBe("done");
     });
   });
 

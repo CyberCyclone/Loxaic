@@ -63,6 +63,7 @@ import { fingerprintPrompt, measureReuse, recordPrompt, type PromptReuse } from 
 import type { PermissionMode, ResolvedTool, ToolName } from "@loxaic/agent";
 import { HANDOVER_TOOL_NAMES, SKILL_TOOL_NAME, SUBAGENT_TOOL_NAME } from "@loxaic/agent";
 import {
+  REPLY_CUT_NOTE,
   SUBAGENT_SYSTEM_ADDENDUM,
   loadSubagentPolicy,
   offeredSubagentModels,
@@ -124,7 +125,7 @@ import { describeGithubPermissionFailure } from "../../github/permissions.ts";
 import { AUTO_COMPACT_MIN_MESSAGES, fillDecision, type FillDecision } from "./auto-compact.ts";
 import type { StreamProducer } from "../broker.ts";
 import { answerLocationCall, type LocationMemo } from "./location.ts";
-import { clearRunApproval, clearRunCheck, clearRunQueuePosition, getRun, onRunModeChange, seedRunLimits, setRunApproval, setRunCheck, setRunQueuePosition, unregisterRun } from "../registry.ts";
+import { clearRunApproval, clearRunCheck, clearRunQueuePosition, getRun, onRunLimitsChange, onRunModeChange, seedRunLimits, setRunApproval, setRunCheck, setRunQueuePosition, unregisterRun } from "../registry.ts";
 import { loadRunLimits } from "../../conversations/run-limits.ts";
 import { notifyApproval, notifyHandover, rememberHandover } from "../../notifications/runEvents.ts";
 import { acquireRunSlot, RunSlotAbortedError, type RunSlot } from "../../inference/scheduler.ts";
@@ -928,6 +929,9 @@ export async function runToolLoop(ctx: {
     // routine: each is reviewed whatever its user's settings say, and held to
     // a ceiling on its working time besides.
     const unattended = ctx.role !== undefined || ctx.subagents?.routine === true;
+    // The most one reply of it may write. Not one that a person asked for in a
+    // routine's conversation: they are there to press Stop.
+    const replyChars = ctx.role !== undefined || ctx.scheduled === true ? unattendedReplyChars() : null;
     // Whether the backend ends a reply's thinking at a budget, as a local
     // runtime does. Read again before every request (`readModel`), because an
     // added llama.cpp says what it is only once it has a model loaded, which
@@ -940,6 +944,7 @@ export async function runToolLoop(ctx: {
       subagent: ctx.role !== undefined,
       unattended,
       limitMs: unattended ? unattendedRunLimitMs() : null,
+      replyChars,
       // The newest thing a person (or, for a sub-agent, its parent) asked,
       // with what it leans on: see reviewTask.
       task: reviewTask(taskEntries(history.messages, history.typed)),
@@ -969,6 +974,10 @@ export async function runToolLoop(ctx: {
       runSignal: abort.signal,
       workedMs: () => Date.now() - workStartedAt - heldSlot.parkedMs(),
       switchedOff: () => liveLimits().progressReviewOff,
+      onSwitch: (listener) => {
+        const handle = getRun(streamId);
+        return handle ? onRunLimitsChange(handle, listener) : () => undefined;
+      },
       // Real tokens, so recorded; never mistaken for the turn (`purpose`).
       onUsage: (result, reviewModel) => {
         void db
@@ -1521,7 +1530,13 @@ export async function runToolLoop(ctx: {
           // unattended one that goes round in its answer: it ends with what it
           // has written by then. With nothing but calls written, that is no
           // answer, and goes the way of any other (`answerUnwritten`).
-          if (answerNow && unattended && !finished && liveChars({ text, thinking, calls: writingCalls(), startedAt: requestStartedAt }) >= unattendedReplyChars()) {
+          if (answerNow && replyChars !== null && !finished && liveChars({ text, thinking, calls: writingCalls(), startedAt: requestStartedAt }) >= replyChars) {
+            // Said in the reply itself, for whoever reads it: the thread, and
+            // the parent of a sub-agent.
+            if (text.trim()) {
+              text += REPLY_CUT_NOTE;
+              producer.emit({ kind: "text.delta", message_id: assistantMsgId, text: REPLY_CUT_NOTE });
+            }
             break;
           }
         }

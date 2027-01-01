@@ -323,7 +323,6 @@ describe("gzipped calls", () => {
     tunnel(`http://127.0.0.1:${String(host.port)}`, vi.fn(), echoService);
     await vi.waitFor(() => { expect(stdout).toContain(NODE_STDOUT.connected); });
     expect(host.hellos[0]?.encodings).toEqual(["gzip"]);
-    expect(host.hellos[0]?.toolArgs).toBe(true);
     const frame = bigCall("gz-1", 100 * 1024);
     host.send(gzipSync(frame));
     await vi.waitFor(() => { expect(host.results).toHaveLength(1); });

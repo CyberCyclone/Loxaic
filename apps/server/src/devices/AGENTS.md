@@ -19,4 +19,4 @@ The host's side of devices as model providers (#371): the `devices` table (`stor
 ## Calls
 
 - Every call on a node fails as soon as its socket closes or its heartbeat is missed (`failPending`); never add a call that waits on anything else to find out.
-- A `complete` call also ends after `inferenceSilenceMs()` without a chunk: a node answers pings whatever its model is doing. Four times that where a tool call being written would not be heard (tools, and no `reportToolArgs` or no `toolArgs` in the node's hello): it is silent for all of a long file. It fails as itself, never as an AbortError, which reads as a person's Stop.
+- A `complete` call also ends after `inferenceSilenceMs()` with nothing of a reply: a node answers pings, and can send empty events, whatever its model is doing. Four times that for a request with tools: a call being written can be silent for all of a long file. It fails as itself, never as an AbortError, which reads as a person's Stop.

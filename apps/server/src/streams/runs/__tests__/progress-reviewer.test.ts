@@ -69,6 +69,7 @@ async function make(over: {
   const records: ReviewRecord[] = [];
   // The newest row the run has written, as the engine would say it.
   const position = { lamport: 100 };
+  const switchListeners = new Set<() => void>();
   const reviewer = new ProgressReviewer({
     prefs: {
       enabled: over.enabled ?? true,
@@ -79,6 +80,7 @@ async function make(over: {
     subagent: over.subagent ?? false,
     unattended: over.unattended ?? false,
     limitMs: over.limitMs ?? null,
+    replyChars: over.unattended ? unattendedReplyChars() : null,
     get task() {
       return state.task;
     },
@@ -88,6 +90,10 @@ async function make(over: {
     runSignal: new AbortController().signal,
     workedMs: () => (state.realTime === null ? state.worked : Date.now() - state.realTime),
     switchedOff: () => state.off,
+    onSwitch: (listener) => {
+      switchListeners.add(listener);
+      return () => switchListeners.delete(listener);
+    },
     onUsage: (result, model) => {
       usage.push(result);
       usageModels.push(model);
@@ -116,7 +122,12 @@ async function make(over: {
     const todos = Array.from({ length: of }, (_, i) => ({ id: String(i), text: `${what} ${String(i)}`, status: i < done ? "completed" : "pending" }));
     reviewer.recordStep({ calls: [{ tool: "todo_write", args: JSON.stringify({ todos }), result: "ok", ok: true }], toolMs: 1, thinkingChars: 0, completionTokens: 1 }, { text: "", thinking: "", contextTokens: 1_000 });
   };
-  return { reviewer, state, events, usage, usageModels, records, position, step, write, todo };
+  /** The switch as a person flips it, mid-run. */
+  const flip = (off: boolean) => {
+    state.off = off;
+    for (const listener of [...switchListeners]) listener();
+  };
+  return { reviewer, flip, switchListeners, state, events, usage, usageModels, records, position, step, write, todo };
 }
 
 async function waitFor(label: string, check: () => boolean, timeoutMs = 10_000): Promise<void> {
@@ -158,6 +169,48 @@ describe("ProgressReviewer", () => {
     // Gone for good: turning the switch back on does not bring it back.
     state.off = false;
     expect(reviewer.takeReady()).toBeNull();
+  });
+
+  describe("when checks are switched off while the run is paused for one", () => {
+    it("carries on at once, and the check says why it has no verdict", async () => {
+      const m = await track(make({ task: "review-slow: go round", onStart: () => setTimeout(() => { m.flip(true); }, 100) }));
+      m.step();
+      const asked = Date.now();
+      expect(await m.reviewer.atStepEnd()).toBeNull();
+      expect(Date.now() - asked).toBeLessThan(5_000);
+      expect(ended(m.events)).toMatchObject([{ verdict: null, action: "none", reason: "Progress checks were switched off before this one had a verdict." }]);
+      expect(m.records).toHaveLength(1);
+      expect(m.switchListeners.size).toBe(0);
+      // Back on, it is checked as ever.
+      m.flip(false);
+      m.state.task = "review-stuck: go round";
+      m.step();
+      expect(await m.reviewer.atStepEnd()).toMatchObject({ verdict: "stuck", action: "steer" });
+      expect(m.switchListeners.size).toBe(0);
+    });
+
+    it("does not hold it against the model chosen for checks", async () => {
+      const m = await track(
+        make({
+          task: "review-slow: go round",
+          pick: () => Promise.resolve({ model: "other-model", providerId: DEFAULT_PROVIDER_ID, thinking: {}, capsThinking: false }),
+          onStart: () => { if (m.records.length === 0) setTimeout(() => { m.flip(true); }, 100); },
+        }),
+      );
+      m.step();
+      await m.reviewer.atStepEnd();
+      m.flip(false);
+      m.state.task = "review-stuck: go round";
+      m.step();
+      await m.reviewer.atStepEnd();
+      expect(m.records.map((r) => r.model)).toEqual(["other-model", "other-model"]);
+    });
+
+    it("waits for the check when they are switched on", async () => {
+      const m = await track(make({ task: "review-brief review-stuck: go round", onStart: () => setTimeout(() => { m.flip(false); }, 100) }));
+      m.step();
+      expect(await m.reviewer.atStepEnd()).toMatchObject({ verdict: "stuck" });
+    });
   });
 
   it("does not count a verdict nobody acted on towards the next one", async () => {
@@ -763,6 +816,43 @@ describe("ProgressReviewer", () => {
       await waitFor("the next check", () => m.records.length === 2);
     });
 
+    it.each([["with a slot to spare", 2], ["with none", 1]])("is checked all the same when it does that again and again, a step in between: %s", async (_, slots) => {
+      const m = await track(make({ slots, unattended: true, everyMs: 30 * 60_000, everySteps: 25 }));
+      // Half an hour of work a reply, and one small step after each.
+      const round = async () => {
+        m.state.worked += 33 * 60_000;
+        expect((await cut(m.reviewer, { text: LONG.repeat(20) }))?.action).toBe("steer");
+        m.step();
+        const said = await m.reviewer.atStepEnd();
+        return said;
+      };
+      expect(await round()).toBeNull();
+      expect(m.records.map((r) => r.model)).toEqual([null]);
+      // The mock asks for a stop, and it was warned.
+      const said = await round();
+      await waitFor("a check by a model", () => m.records.some((r) => r.model === MODEL));
+      expect(m.records.find((r) => r.model === MODEL)?.digest).toContain("2 redirected it");
+      if (slots === 1) expect(said).toMatchObject({ action: "answer" });
+      else {
+        await waitFor("its decision", () => m.reviewer.hasDecision());
+        expect(m.reviewer.takeReady()).toMatchObject({ action: "answer" });
+      }
+    });
+
+    it("does not have a reply that has only begun checked for the one cut before it", async () => {
+      const m = await track(make({ slots: 2, unattended: true, everyMs: 30 * 60_000, everySteps: 25 }));
+      m.state.worked = 33 * 60_000;
+      await cut(m.reviewer, { text: LONG.repeat(20) });
+      m.step();
+      await m.reviewer.atStepEnd();
+      m.state.worked = 66 * 60_000;
+      await cut(m.reviewer, { text: LONG.repeat(20) });
+      const stop = m.reviewer.watchRequest(() => ({ text: "", thinking: "another way", startedAt: Date.now() }));
+      await new Promise((r) => setTimeout(r, 500));
+      stop();
+      expect(m.records.map((r) => r.model)).toEqual([null, null]);
+    });
+
     describe("while a check is under way beside it", () => {
       const underWay = async (over: Parameters<typeof make>[0] = {}) => {
         const m = await track(make({ slots: 2, unattended: true, task: "review-slow: go round", ...over }));
@@ -818,10 +908,6 @@ describe("ProgressReviewer", () => {
       expect((await cut(m.reviewer, { text: LONG }))?.action).toBe("steer");
       m.step();
       expect((await cut(m.reviewer, { text: LONG }))?.action).toBe("steer");
-      m.step();
-      // Due a whole cadence after the cut, and not for the step before it.
-      await m.reviewer.atStepEnd();
-      expect(m.records).toHaveLength(2);
       m.step();
       await m.reviewer.atStepEnd();
       const { digest } = m.records.at(-1) ?? { digest: "" };

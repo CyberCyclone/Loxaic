@@ -95,7 +95,6 @@ export function validateNodeHello(raw: Record<string, unknown>): HelloVerdict {
       slots: slotCount(raw.slots),
       models,
       encodings: encodingsOf(raw.encodings),
-      toolArgs: raw.toolArgs === true,
     },
   };
 }
@@ -190,7 +189,6 @@ export function nodeWsHandler(app: FastifyInstance) {
                 sendFrame,
                 close: (code, reason) => { socket.close(code, reason); },
                 gzip: hello.encodings?.includes("gzip") ?? false,
-                toolArgs: hello.toolArgs === true,
               },
               { models: hello.models, slots: hello.slots },
             );
