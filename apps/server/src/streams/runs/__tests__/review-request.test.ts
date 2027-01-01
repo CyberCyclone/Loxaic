@@ -161,13 +161,17 @@ describe("the review request", () => {
       await expect(ask(60_000, { tools })).rejects.toThrow(/sent nothing of its reply/);
     });
 
-    it("never takes a slow reply for a silent one", async () => {
-      process.env.INFERENCE_SILENCE_MS = "60";
-      const { model } = await backend({ nCtx: 8192, endless: { content: "w" } });
-      // Nothing it says is further apart than that, and all of it far longer.
-      let words = 0;
-      for await (const event of streamCompletion(model, [{ role: "user", content: "go" }])) if (event.type === "delta" && ++words === 100) break;
-      expect(words).toBe(100);
+    it.each([
+      ["words", { choices: [{ delta: { content: "w" } }] }],
+      ["thinking", { choices: [{ delta: { reasoning_content: "w" } }] }],
+      ["a tool call", { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: "w" } }] } }] }],
+      ["a prompt still being read", { prompt_progress: { total: 1000, cache: 0, processed: 200, time_ms: 5 } }],
+    ])("never takes one that is slow for a silent one: %s", async (_, chunk) => {
+      process.env.INFERENCE_SILENCE_MS = "150";
+      const { model } = await backend({ nCtx: 8192, reply: "Done.", keepAlive: { line: `data: ${JSON.stringify(chunk)}`, forMs: 400 } });
+      const kinds: string[] = [];
+      for await (const event of streamCompletion(model, [{ role: "user", content: "go" }])) kinds.push(event.type);
+      expect(kinds.at(-1)).toBe("done");
     });
   });
 
