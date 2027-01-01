@@ -1532,8 +1532,9 @@ export async function runToolLoop(ctx: {
           // answer, and goes the way of any other (`answerUnwritten`).
           if (answerNow && replyChars !== null && !finished && liveChars({ text, thinking, calls: writingCalls(), startedAt: requestStartedAt }) >= replyChars) {
             // Said in the reply itself, for whoever reads it: the thread, and
-            // the parent of a sub-agent.
-            if (text.trim()) {
+            // the parent of a sub-agent. Only in an answer: the note is words,
+            // and would pass calls written out as text for one.
+            if (answerWritten(text)) {
               text += REPLY_CUT_NOTE;
               producer.emit({ kind: "text.delta", message_id: assistantMsgId, text: REPLY_CUT_NOTE });
             }

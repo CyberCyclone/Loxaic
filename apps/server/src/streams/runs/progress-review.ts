@@ -390,7 +390,9 @@ export function onlyToolCallMarkup(text: string): boolean {
     }
     // Whichever comes first is the call: another mark inside it is an argument.
     const at = Math.min(...next);
-    if (text.slice(pos, at).trim() !== "") return false;
+    const between = text.slice(pos, at).trim();
+    // After a call, the start of another's mark is a reply cut inside it.
+    if (between !== "") return pos > 0 && at === Infinity && CALL_MARKS.some((mark) => mark.startsWith(between));
     if (at === Infinity) return true;
     if (at === next[0]) {
       pos = bracketCallEnd(text, at);
@@ -914,10 +916,12 @@ export function reviewDigest(input: {
   const earlier = input.earlier.slice(-DIGEST_PAST_REVIEWS);
   if (earlier.length > 0) {
     out.push("## Earlier checks on this run, oldest first");
+    // A reason is the reviewer's own, but written right after reading pages and
+    // tool output that can have worded it: bare, it would read as Loxaic's record.
     earlier.forEach((past, i) => {
       const told = past.action === "steer" ? ", redirected" : past.action === "answer" ? ", stopped" : "";
       out.push(
-        `- after step ${String(past.step)}: ${past.verdict ?? "the check failed"}${told}` + (past.reason ? ` — ${clip(past.reason, PAST_REASON_CHARS)}` : ""),
+        `- after step ${String(past.step)}: ${past.verdict ?? "the check failed"}${told}` + (past.reason ? ` — ${quoted(clip(past.reason, PAST_REASON_CHARS))}` : ""),
       );
       if (past.action !== "steer") return;
       // One that failed looked at nothing, so what followed runs on past it.

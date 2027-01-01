@@ -930,7 +930,7 @@ describe("ProgressReviewer", () => {
       m.step();
       await m.reviewer.atStepEnd();
       const { digest } = m.records.at(-1) ?? { digest: "" };
-      expect(digest).toContain("- after step 0: stuck, redirected — One reply ran to 1,000 characters");
+      expect(digest).toContain("- after step 0: stuck, redirected — «One reply ran to 1,000 characters");
       expect(digest).toContain("Of the earlier checks listed above, 2 redirected it.");
     });
 

@@ -775,6 +775,30 @@ describe("progress review", () => {
     90_000,
   );
 
+  it("does not take calls written out as text for a sub-agent's answer when they are cut for their size", async () => {
+    await setPrefs({ progressCheckSteps: 500 });
+    process.env.UNATTENDED_REPLY_CHARS = "20000";
+    useScenarios([
+      {
+        match: "parent hands off",
+        steps: [{ tool: SUBAGENT_TOOL_NAME, args: { description: "Dig", prompt: "Go round in your answer, then write the call out as text again and again." } }],
+        finalText: "[Mock] parent finished.\n",
+      },
+    ]);
+    const convId = await newConversation();
+    await run("parent hands off", convId, 60_000, ROOMY_MODEL);
+
+    const [child] = await db.query.conversations.findMany({ where: eq(conversations.parentConversationId, convId) });
+    const spelled = (await rowsOf(child.id)).filter((r) => r.authorType === "assistant" && textOf(r.content).startsWith("<tool_call>"));
+    // Asked once more, as for any reply that is no answer, and neither is kept as one.
+    expect(spelled.map((r) => r.status)).toEqual(["cancelled", "cancelled"]);
+    for (const r of spelled) {
+      expect(textOf(r.content).length).toBeGreaterThanOrEqual(20_000);
+      expect(textOf(r.content)).not.toContain(REPLY_CUT_NOTE.trim());
+    }
+    expect((await notesOf(child.id)).map((n) => n.note?.action)).toEqual(["steer", "answer", "answer", "ended"]);
+  }, 90_000);
+
   it.each([
     ["the schedule starts", true],
     ["a person asks for in it", false],
