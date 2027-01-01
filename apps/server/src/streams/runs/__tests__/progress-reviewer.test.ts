@@ -839,6 +839,25 @@ describe("ProgressReviewer", () => {
       }
     });
 
+    it("has a whole cadence again for the first one cut after a check", async () => {
+      const m = await track(make({ slots: 2, unattended: true, everyMs: 30 * 60_000, everySteps: 25, task: "an ordinary task" }));
+      const round = async () => {
+        m.state.worked += 33 * 60_000;
+        expect((await cut(m.reviewer, { text: LONG.repeat(20) }))?.action).toBe("steer");
+        m.step();
+        expect(await m.reviewer.atStepEnd()).toBeNull();
+      };
+      const byModel = () => ended(m.events).filter((r) => r.verdict === "progressing").length;
+      await round();
+      await round();
+      await waitFor("the check of the second", () => byModel() === 1);
+      await round();
+      await new Promise((r) => setTimeout(r, 300));
+      expect(byModel()).toBe(1);
+      await round();
+      await waitFor("the check of the fourth", () => byModel() === 2);
+    });
+
     it("does not have a reply that has only begun checked for the one cut before it", async () => {
       const m = await track(make({ slots: 2, unattended: true, everyMs: 30 * 60_000, everySteps: 25 }));
       m.state.worked = 33 * 60_000;
