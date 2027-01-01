@@ -365,8 +365,8 @@ export function answerOverdue(reply: { text: string; thinking: string }, budget:
  *
  * - `<tool_call>…</tool_call>` blocks, whatever is inside (Qwen and Hermes
  *   templates: JSON or `<function=…>`), any number of them;
- * - one left open at the end, as a reply cut at its token limit leaves it;
  * - bare `<function=name>…</function>` blocks;
+ * - one of either left open at the end, as a reply cut at its limit leaves it;
  * - `[TOOL_CALLS]name[ARGS]{…}` and `[TOOL_CALLS][{…}]` (Mistral templates),
  *   any number of them, one cut short included.
  *
@@ -395,14 +395,16 @@ export function onlyToolCallMarkup(text: string): boolean {
     if (between !== "") return pos > 0 && at === Infinity && CALL_MARKS.some((mark) => mark.startsWith(between));
     if (at === Infinity) return true;
     if (at === next[0]) {
+      // After a call, a name with nothing behind it is the next one cut short.
+      CUT_NAME.lastIndex = at + CALL_MARK.length;
+      if (pos > 0 && CUT_NAME.test(text)) return true;
       pos = bracketCallEnd(text, at);
       continue;
     }
-    const wrapped = at === next[1];
-    const close = wrapped ? "</tool_call>" : "</function>";
+    const close = at === next[1] ? "</tool_call>" : "</function>";
     const end = text.indexOf(close, at);
-    // Left open by a reply cut at its token limit.
-    if (end < 0) return wrapped;
+    // Left open by a reply cut at its limit.
+    if (end < 0) return true;
     pos = end + close.length;
   }
 }
@@ -414,6 +416,8 @@ export function onlyToolCallMarkup(text: string): boolean {
 const CALL_MARK = "[TOOL_CALLS]";
 
 const CALL_MARKS = [CALL_MARK, "<tool_call>", "<function="];
+
+const CUT_NAME = /\s*[\w.-]+\s*$/y;
 
 /** Where the `[TOOL_CALLS]` call at `at` ends. Its arguments are JSON, which
  * can hold brackets in its strings, so their end is found by reading them: a

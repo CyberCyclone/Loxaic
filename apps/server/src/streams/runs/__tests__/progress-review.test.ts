@@ -174,6 +174,28 @@ describe("a tool call written out as text", () => {
     // Or cut inside the mark of the next one.
     for (const mark of ["<", "<tool_c", "<function", "[TOOL_"]) expect(onlyToolCallMarkup(`${REAL}\n${mark}`), mark).toBe(true);
   });
+  it("is recognised in every form, wherever a reply of several is cut", () => {
+    for (const call of [
+      `${REAL}\n`,
+      '<tool_call>{"name": "bash", "arguments": {"command": "ls"}}</tool_call>\n',
+      "<function=bash>\n<parameter=command>\nls\n</parameter>\n</function>\n",
+      '[TOOL_CALLS]bash[ARGS]{"command": "ls"}\n',
+      '[TOOL_CALLS] bash {"command": "ls"}\n',
+      '[TOOL_CALLS]bash[CALL_ID]a1b2c3[ARGS]{"command": "ls"}\n',
+      '[TOOL_CALLS] [{"name": "bash", "arguments": {"command": "ls"}}]\n',
+    ]) {
+      for (const before of [1, 3]) {
+        for (let i = 0; i <= call.length; i++) {
+          const reply = call.repeat(before) + call.slice(0, i);
+          expect(onlyToolCallMarkup(reply), reply).toBe(true);
+          // Not with an answer after the last whole one.
+          if (i === 0) expect(onlyToolCallMarkup(`${reply}The answer is 42.`), reply).toBe(false);
+        }
+      }
+      // A single one, left open.
+      expect(onlyToolCallMarkup(call.slice(0, -4)), call).toBe(true);
+    }
+  });
   it("is not what a reply with any prose beside it is", () => {
     expect(onlyToolCallMarkup(`The answer is 42.\n${REAL}`)).toBe(false);
     expect(onlyToolCallMarkup(`${REAL}\nThat would print 1.`)).toBe(false);
