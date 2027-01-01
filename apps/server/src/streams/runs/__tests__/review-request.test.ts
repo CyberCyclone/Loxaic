@@ -5,7 +5,7 @@ import { inferenceProviders, user } from "@loxaic/db/schema";
 import { __resetModelCachesForTest } from "../../../inference/models.ts";
 import { __resetProviderCacheForTest, createProvider } from "../../../inference/providers.ts";
 import { startMockOpenAi, type MockOpenAi } from "../../../inference/__tests__/mock-openai-server.ts";
-import { REVIEW_MAX_READ, REVIEW_THINKING, VERDICT_SCHEMA, reviewRun } from "../progress-review.ts";
+import { REVIEW_THINKING, VERDICT_SCHEMA, reviewRun } from "../progress-review.ts";
 
 /**
  * The review's request, over the wire: the verdict is asked for under a JSON
@@ -126,8 +126,8 @@ describe("the review request", () => {
   });
 
   it("leaves room for the longest reply a reviewer may write", async () => {
-    // Its whole budget, at far more characters a token than any text has.
-    const reply = JSON.stringify({ verdict: "stuck", reason: "r".repeat(REVIEW_MAX_READ - 200) });
+    // Its 4,000 tokens, at 15 characters each: far more than any text has.
+    const reply = JSON.stringify({ verdict: "stuck", reason: "r".repeat(60_000) });
     const { model } = await backend({ nCtx: 8192, reply });
     expect((await review(model)).read?.verdict).toBe("stuck");
   });

@@ -744,6 +744,13 @@ describe("ProgressReviewer", () => {
       expect(usage).toEqual([]);
     });
 
+    it("still says why it cut one when checks were switched off meanwhile", async () => {
+      const { reviewer, state } = await track(make({ unattended: true, enabled: false, everySteps: 500 }));
+      state.off = true;
+      // Nothing to say would leave the run a cut reply and no reason for it.
+      expect(await cut(reviewer, { text: LONG })).toMatchObject({ verdict: "stuck", action: "steer" });
+    });
+
     it("has the run answer when the very next reply does it again", async () => {
       const { reviewer } = await track(make({ unattended: true, everySteps: 500 }));
       expect((await cut(reviewer, { text: LONG }))?.action).toBe("steer");

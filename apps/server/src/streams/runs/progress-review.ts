@@ -1144,7 +1144,7 @@ const REVIEW_MAX_TOKENS = 4_000;
  * at least. The budget above is only asked for: a backend, or someone's device,
  * that does not keep to it would otherwise hold the run, or its next check, for
  * good. Sixteen characters to a token, which no reply that kept to it reaches. */
-export const REVIEW_MAX_READ = REVIEW_MAX_TOKENS * 16;
+const REVIEW_MAX_READ = REVIEW_MAX_TOKENS * 16;
 /** How soon a backend that will not take a request says so, where its error
  * does not say that is what it is. */
 const REFUSED_WITHIN_MS = 60_000;
