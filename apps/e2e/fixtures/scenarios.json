@@ -1789,6 +1789,20 @@
         "args": {
           "path": "big.txt"
         }
+      },
+      {
+        "tool": "fs_read",
+        "args": {
+          "path": "big.txt",
+          "limit": 78
+        }
+      },
+      {
+        "tool": "fs_read",
+        "args": {
+          "path": "big.txt",
+          "limit": 78
+        }
       }
     ],
     "finalText": "[Mock] Read it enough.\n"

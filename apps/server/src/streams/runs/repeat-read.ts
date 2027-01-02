@@ -21,6 +21,10 @@ export const REPEAT_READ_MIN_CHARS = 4_000;
 /** What every note starts with. No read does: its lines are numbered. */
 const NOTE_START = "Unchanged since you last read it: ";
 
+/** What `fs_read` ends a part of a file with (`readResult`, agent/executor.ts).
+ * No line of the file can pass for it: those are numbered. */
+const MORE_LINES = /\n… (\d+) more line\(s\)\. Call again with offset=(\d+) to continue\.$/;
+
 /** The three arguments that say what is read, with the tool's own defaults. */
 function readKey(args: unknown): string | null {
   if (!args || typeof args !== "object") return null;
@@ -59,9 +63,16 @@ export function repeatedReadNote(messages: readonly ChatMessage[], args: unknown
     if (m.role !== "tool" || !sameRead.has(m.tool_call_id)) continue;
     // The newest of them decides: a note was asked past, other text is stale.
     if (!m.content.startsWith(output) || !isAddition(m.content.slice(output.length))) return null;
+    // Of a long file the copy is only a part, and the model is most often
+    // after the rest of it: told it has the whole, it would not look there.
+    const more = MORE_LINES.exec(output);
     return (
-      `${NOTE_START}${(args as { path: string }).path}. The whole of it is in the result of your earlier fs_read with the same arguments, ` +
-      "above: use that copy. For another part of the file pass offset and limit. If you can't find the copy, make this call once more to get the text again."
+      `${NOTE_START}${(args as { path: string }).path}. ` +
+      (more
+        ? `Your earlier fs_read with the same arguments, above, stops at line ${String(Number(more[2]) - 1)}, and the file has ${more[1]} more line(s) after that. ` +
+          `For those, pass offset=${more[2]} or the offset of the part you need; for what came before, use that copy. `
+        : "The whole of it is in the result of your earlier fs_read with the same arguments, above: use that copy. For another part of the file pass offset and limit. ") +
+      "If you can't find the copy, make this call once more to get the text again."
     );
   }
   return null;

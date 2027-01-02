@@ -1,9 +1,19 @@
 import { describe, expect, it } from "vitest";
+import { executeTool } from "../../../agent/executor.ts";
 import type { ChatMessage } from "../../../inference/provider.ts";
+import type { SandboxHandle } from "../../../sandbox/provider.ts";
 import { REPEAT_READ_MIN_CHARS, repeatedReadNote } from "../repeat-read.ts";
 
 const file = (lines: number, word = "const value"): string => Array.from({ length: lines }, (_, i) => `${String(i + 1)}\t${word}${String(i)} = 1;\n`).join("");
 const TEXT = file(400);
+
+/** What the real `fs_read` gives for a file of `total` lines. */
+async function realRead(total: number, args: Record<string, unknown>): Promise<string> {
+  const readLines = (_path: string, offset: number, limit: number) =>
+    Promise.resolve({ text: file(total).split("\n").slice(offset - 1, Math.min(total, offset + limit - 1)).join("\n") + "\n", total });
+  const handle = { root: "/r", workdir: "/r", files: { readLines } } as unknown as SandboxHandle;
+  return (await executeTool(handle, "fs_read", args)).output;
+}
 
 let n = 0;
 /** One read: the call, and what it was answered. */
@@ -23,6 +33,17 @@ describe("a file read again", () => {
     const note = repeatedReadNote([{ role: "user", content: "go" }, ...read(args, TEXT), { role: "user", content: "on" }], args, TEXT);
     expect(note).toContain("Unchanged since you last read it: src/a.ts.");
     expect(note?.length).toBeLessThan(400);
+  });
+  it("is told where the first copy stops, when that is a part of the file", async () => {
+    const whole = await realRead(2_000, args);
+    expect(repeatedReadNote(read(args, whole), args, whole)).toContain("The whole of it is in the result");
+    for (const [asked, last, left] of [[args, 2_000, 1_793], [{ ...args, offset: 101, limit: 400 }, 500, 3_293]] as const) {
+      const part = await realRead(3_793, asked);
+      const note = repeatedReadNote(read(asked, part), asked, part);
+      expect(note).toContain(`stops at line ${String(last)}, and the file has ${String(left)} more line(s) after that`);
+      expect(note).toContain(`pass offset=${String(last + 1)} `);
+      expect(note).not.toContain("The whole of it");
+    }
   });
   it("is the same read however its defaults are written", () => {
     expect(repeatedReadNote(read(args, TEXT), { path: "src/a.ts", offset: 1, limit: 2000 }, TEXT)).not.toBeNull();

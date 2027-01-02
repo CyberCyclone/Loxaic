@@ -4,7 +4,8 @@
  * of reading, and it fills the conversation.
  *
  * Real reads of a real file in a scratch workspace. The scenario writes a file,
- * reads it three times, changes a line and reads it once more.
+ * reads it three times, changes a line, reads it once more, and then reads its
+ * first 78 lines twice.
  */
 import { provisionAdmin, uniqueCreds } from '../helpers/auth.ts';
 import { shot } from '../helpers/screenshot.ts';
@@ -41,13 +42,19 @@ describe('a file read over and over', () => {
     await shot('repeat-read');
 
     const results = await getToolResults(creds, conversationId);
-    expect(results.map((r) => r.ok)).toEqual([true, true, true, true, true, true]);
-    const [, first, second, third, , changed] = results.map((r) => r.output);
+    expect(results.map((r) => r.ok)).toEqual(Array(8).fill(true));
+    const [, first, second, third, , changed, part, partAgain] = results.map((r) => r.output);
     expect(first).toContain('line 80: the quick brown fox');
     expect(second).toContain('Unchanged since you last read it: big.txt.');
     expect(second).not.toContain('quick brown fox');
     expect(third).toBe(first);
     expect(changed).toContain('line 1: the slow brown fox');
     expect(changed).toContain('line 80: the quick brown fox');
+    // Of a part, the note says where the copy stops and how to go on.
+    expect(part).toContain('line 78: the quick brown fox');
+    expect(part).not.toContain('line 79: ');
+    expect(partAgain).toContain('stops at line 78, and the file has 2 more line(s) after that');
+    expect(partAgain).toContain('pass offset=79 ');
+    expect(partAgain).not.toContain('quick brown fox');
   });
 });

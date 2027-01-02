@@ -110,7 +110,7 @@ export const REVIEW_LINGER_DONE = 'The slow review drill finished';
  * lingers — at full speed it would finish, and drop the review, in a second. */
 export const REVIEW_LINGER_SLOW_PROMPT = 'review-linger: take the slow review drill, and take your time over each step.';
 /** Matches the scenario that writes `big.txt`, reads it three times, changes
- * its first line and reads it again. */
+ * its first line, reads it again, and reads a part of it twice. */
 export const REPEAT_READ_PROMPT = 'Read the same file over and over.';
 export const REPEAT_READ_DONE = 'Read it enough';
 /** One `todo_write` the mock takes eight seconds to write, a character at a
