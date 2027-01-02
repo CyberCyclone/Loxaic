@@ -1808,6 +1808,24 @@
     "finalText": "[Mock] Read it enough.\n"
   },
   {
+    "match": "read a file wider than one read",
+    "steps": [
+      {
+        "tool": "bash",
+        "args": {
+          "command": "awk 'BEGIN { for (i = 1; i <= 1900; i++) printf \"row %d: %0200d\\n\", i, 0 }' > wide.txt"
+        }
+      },
+      {
+        "tool": "fs_read",
+        "args": {
+          "path": "wide.txt"
+        }
+      }
+    ],
+    "finalText": "[Mock] Read what fits.\n"
+  },
+  {
     "match": "review-finished: recheck the review drill",
     "steps": [
       {

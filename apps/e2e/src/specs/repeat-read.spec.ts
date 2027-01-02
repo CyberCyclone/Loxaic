@@ -5,7 +5,7 @@
  *
  * Real reads of a real file in a scratch workspace. The scenario writes a file,
  * reads it three times, changes a line, reads it once more, and then reads its
- * first 78 lines twice.
+ * first 78 lines twice. A second run reads a file larger than one read may hold.
  */
 import { provisionAdmin, uniqueCreds } from '../helpers/auth.ts';
 import { shot } from '../helpers/screenshot.ts';
@@ -13,6 +13,7 @@ import { tap, waitForTextIn } from '../helpers/selectors.ts';
 import {
   REPEAT_READ_DONE,
   REPEAT_READ_PROMPT,
+  WIDE_READ_PROMPT,
   chooseScratchWorkspace,
   getToolResults,
   goToSurface,
@@ -56,5 +57,27 @@ describe('a file read over and over', () => {
     expect(partAgain).toContain('Unchanged since you last read it: lines 1 to 78 of big.txt, which has 80 lines.');
     expect(partAgain).toContain('pass offset=79 ');
     expect(partAgain).not.toContain('quick brown fox');
+  });
+
+  it('ends at a whole line when it is too large for one read, and goes on from the next', async function () {
+    this.timeout(3 * 60_000);
+    await goToSurface('agent');
+    await startNewAgentRun();
+    await chooseScratchWorkspace();
+    await tap('agent.mode.auto');
+    const conversationId = await sendInNewRun(creds, WIDE_READ_PROMPT);
+    // Only what the read gave: it is more than the mock's window holds, so the
+    // run is compacted before its last words.
+    await waitForRunDone(creds, conversationId, 150_000);
+    const results = await getToolResults(creds, conversationId);
+    expect(results.map((r) => r.ok)).toEqual([true, true]);
+    const wide = results[1].output;
+    const rows = wide.split('\n').filter((l) => /^\d+\trow /.test(l));
+    const last = rows.length;
+    expect(last).toBeGreaterThan(1_000);
+    expect(last).toBeLessThan(1_900);
+    expect(rows.at(-1)).toBe(`${String(last)}\trow ${String(last)}: ${'0'.repeat(200)}`);
+    expect(wide).toContain(`… ${String(1_900 - last)} more line(s). Call again with offset=${String(last + 1)} to continue.`);
+    expect(wide).not.toContain('output truncated');
   });
 });

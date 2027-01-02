@@ -113,6 +113,8 @@ export const REVIEW_LINGER_SLOW_PROMPT = 'review-linger: take the slow review dr
  * its first line, reads it again, and reads a part of it twice. */
 export const REPEAT_READ_PROMPT = 'Read the same file over and over.';
 export const REPEAT_READ_DONE = 'Read it enough';
+/** `repeat-read.spec.ts`: a read of more than the output cap lets through. */
+export const WIDE_READ_PROMPT = 'Read a file wider than one read.';
 /** One `todo_write` the mock takes eight seconds to write, a character at a
  * time as a slow model writes a long file. */
 export const LONG_CALL_PROMPT = 'Write the long call out slowly.';
