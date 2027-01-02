@@ -46,7 +46,7 @@ describe('a file read over and over', () => {
     expect(results.map((r) => r.ok)).toEqual(Array(8).fill(true));
     const [, first, second, third, , changed, part, partAgain] = results.map((r) => r.output);
     expect(first).toContain('line 80: the quick brown fox');
-    expect(second).toContain('Unchanged since you last read it: big.txt.');
+    expect(second).toContain('The same text as when you last read it: big.txt.');
     expect(second).not.toContain('quick brown fox');
     expect(third).toBe(first);
     expect(changed).toContain('line 1: the slow brown fox');
@@ -54,7 +54,7 @@ describe('a file read over and over', () => {
     // Of a part, the note says where the copy stops and how to go on.
     expect(part).toContain('line 78: the quick brown fox');
     expect(part).not.toContain('line 79: ');
-    expect(partAgain).toContain('Unchanged since you last read it: lines 1 to 78 of big.txt, which has 80 lines.');
+    expect(partAgain).toContain('The same text as when you last read it: lines 1 to 78 of big.txt, which has 80 lines.');
     expect(partAgain).toContain('pass offset=79 ');
     expect(partAgain).not.toContain('quick brown fox');
   });

@@ -21,14 +21,20 @@ import type { ChatMessage } from "../../inference/provider.ts";
 export const REPEAT_READ_MIN_CHARS = 4_000;
 
 /** What every note starts with. No read does: its lines are numbered. */
-const NOTE_START = "Unchanged since you last read it: ";
+const NOTE_START = "The same text as when you last read it: ";
 
 /** What `fs_read` ends a part of a file with (`readResult`, agent/executor.ts). */
 const MORE_LINES = /\n?… (\d+) more line\(s\)\. Call again with offset=\d+ to continue\./y;
 
 /** How a line too long to show whole ends (`readLines`, executor/files.ts, and
  * `withoutCutOff`, agent/executor.ts). */
-const CUT_LINE = / … \[line cut: [^\]]*\]$/;
+const CUT = " … [line cut: ";
+/** Searched from the end and not with a pattern: a repository's file can hold
+ * one line of nothing but this mark, as long as a read may be. */
+function isCut(line: string): boolean {
+  const at = line.endsWith("]") ? line.lastIndexOf(CUT) : -1;
+  return at >= 0 && line.indexOf("]", at + CUT.length) === line.length - 1;
+}
 
 interface ReadArgs {
   path: string;
@@ -140,7 +146,7 @@ export function repeatedReadNote(
   const read = fileArgs(args, resolve);
   const now = shown(output);
   // A change past the cut of a long line would go unseen.
-  if (!read || !now || now.lines.some((line) => CUT_LINE.test(line)) || !stillStands(messages, read, output, now, resolve)) return null;
+  if (!read || !now || now.lines.some(isCut) || !stillStands(messages, read, output, now, resolve)) return null;
   const path = plainPath((args as { path: string }).path);
   const last = now.first + now.lines.length - 1;
   const whole = now.first === 1 && last === now.total;
@@ -153,6 +159,8 @@ export function repeatedReadNote(
       ? `${path}. The whole of it is in the result of your earlier fs_read with the same arguments, above: use that copy. For another part of the file pass offset and limit. `
       : `lines ${String(now.first)} to ${String(last)} of ${path}, which has ${String(now.total)} lines. They are in the result of your earlier fs_read with the same arguments, above: use that copy. ` +
         `The other lines are not in it, and were not compared. For those, pass ${last < now.total ? `offset=${String(last + 1)} or ` : ""}the offset of the part you need. `) +
+    // None of these shows in a numbered line, so the full text would not either.
+    "Line endings, one at the very end included, and bytes that are not text do not show in a read, and were not compared. " +
     "If you can't find the copy, make this call once more to get the text again."
   );
 }

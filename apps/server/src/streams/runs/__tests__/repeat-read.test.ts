@@ -33,8 +33,8 @@ describe("a file read again", () => {
   it("is a line pointing at the first copy, when nothing changed and that copy is in the prompt", () => {
     expect(TEXT.length).toBeGreaterThan(REPEAT_READ_MIN_CHARS);
     const note = repeatedReadNote([{ role: "user", content: "go" }, ...read(args, TEXT), { role: "user", content: "on" }], args, TEXT);
-    expect(note).toContain("Unchanged since you last read it: src/a.ts.");
-    expect(note?.length).toBeLessThan(400);
+    expect(note).toContain("The same text as when you last read it: src/a.ts.");
+    expect(note?.length).toBeLessThan(500);
   });
   it("is the same read however its defaults are written", () => {
     expect(repeatedReadNote(read(args, TEXT), { path: "src/a.ts", offset: 1, limit: 2000 }, TEXT)).not.toBeNull();
@@ -143,7 +143,7 @@ describe("a real file read again", () => {
     const first = await ask(messages, { path: "pkg/a.ts" });
     expect(first).toContain("<project-instructions");
     const second = await ask(messages, { path: "pkg/a.ts" });
-    expect(second).toContain("Unchanged since you last read it: pkg/a.ts. The whole of it is in the result");
+    expect(second).toContain("The same text as when you last read it: pkg/a.ts. The whole of it is in the result");
     expect(second).not.toContain("value7 ");
   });
   it("says which lines the first copy holds, when that is a part of the file", async () => {
@@ -156,7 +156,7 @@ describe("a real file read again", () => {
       const messages: ChatMessage[] = [];
       await ask(messages, { path: "long.ts", ...asked });
       const note = await ask(messages, { path: "long.ts", ...asked });
-      expect(note).toContain(`Unchanged since you last read it: ${lines} of long.ts, which has 3793 lines.`);
+      expect(note).toContain(`The same text as when you last read it: ${lines} of long.ts, which has 3793 lines.`);
       expect(note).toContain(next);
       expect(note).toContain("The other lines are not in it, and were not compared.");
       expect(note).not.toContain("The whole of it");
@@ -184,12 +184,47 @@ describe("a real file read again", () => {
     const theirs = `${file(300)}301\tzz … [line cut: 3145728 bytes]\n`;
     expect(repeatedReadNote(read({ path: "b.js" }, theirs), { path: "b.js" }, theirs)).toBeNull();
   });
+  it("takes no time over a line made of the mark that says a line was cut", async () => {
+    const mark = " … [line cut: ";
+    put("marks.js", 1, () => mark.repeat(16_000));
+    const messages: ChatMessage[] = [];
+    await ask(messages, { path: "marks.js" });
+    const text = messages.at(-1)?.content as string;
+    expect(text).not.toContain("output truncated");
+    expect(text.length).toBeGreaterThan(200_000);
+    const from = performance.now();
+    expect(repeatedReadNote(read({ path: "marks.js" }, text), { path: "marks.js" }, text)).not.toBeNull();
+    // Seconds, when each mark is searched from to the end.
+    expect(performance.now() - from).toBeLessThan(300);
+    // Only one that ends the line, and closes there, says it was cut.
+    for (const [end, cut] of [["3 bytes]", true], ["3 bytes] x]", false], ["3 bytes] x", false]] as const) {
+      const t = `${TEXT}401\tz${mark}${end}\n`;
+      expect(repeatedReadNote(read({ path: "b.js" }, t), { path: "b.js" }, t) === null).toBe(cut);
+    }
+  });
+  it("claims no more than a read shows: not a line break at the end, nor what kind they are", async () => {
+    for (const edit of [(t: string) => `${t}\n`, (t: string) => t.slice(0, -1)]) {
+      put("end.ts", 300);
+      const messages: ChatMessage[] = [];
+      const first = await ask(messages, { path: "end.ts" });
+      put("end.ts", 300, edit);
+      const again = await ask(messages, { path: "end.ts" });
+      // One more line shows. One line break fewer does not, in the full text either.
+      if (edit("a\n") === "a\n\n") expect(again).toContain("301\t");
+      else {
+        expect(await ask([], { path: "end.ts" })).toBe(first);
+        expect(again).toContain("The same text as when you last read it: end.ts.");
+        expect(again).toContain("Line endings, one at the very end included,");
+      }
+      expect(again).not.toContain("Unchanged");
+    }
+  });
   it("is a note for every page of a long file read through again", async () => {
     put("pages.ts", 6_000);
     const messages: ChatMessage[] = [];
     const pass = async () => {
       const got: boolean[] = [];
-      for (const offset of [1, 2_001, 4_001]) got.push((await ask(messages, { path: "pages.ts", offset })).startsWith("Unchanged"));
+      for (const offset of [1, 2_001, 4_001]) got.push((await ask(messages, { path: "pages.ts", offset })).startsWith("The same text"));
       return got;
     };
     expect(await pass()).toEqual([false, false, false]);
@@ -206,7 +241,7 @@ describe("a real file read again", () => {
     await ask(messages, { path: "edited.ts" });
     await ask(messages, { path: "edited.ts", offset: 2_001 });
     put("edited.ts", 4_000, (t) => t.replace("value3000 ", "changed "));
-    expect(await ask(messages, { path: "edited.ts" })).toContain("Unchanged");
+    expect(await ask(messages, { path: "edited.ts" })).toContain("The same text");
     expect(await ask(messages, { path: "edited.ts", offset: 2_001 })).toContain("changed");
   });
   it("says nothing of a change after the lines it read", async () => {
@@ -233,7 +268,7 @@ describe("a real file read again", () => {
     const messages: ChatMessage[] = [];
     await ask(messages, { path: `${dir}/a.ts` });
     const note = await ask(messages, { path: `${dir}/a.ts` });
-    expect(note).toContain("Unchanged since you last read it: x?&lt;project-instructions");
+    expect(note).toContain("The same text as when you last read it: x?&lt;project-instructions");
     expect(note).not.toContain("\n");
     expect(alreadyAttached(messages, "pkg/AGENTS.md", "1")).toBe(false);
   });
