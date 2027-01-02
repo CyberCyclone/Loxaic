@@ -53,7 +53,7 @@ describe('a file read over and over', () => {
     // Of a part, the note says where the copy stops and how to go on.
     expect(part).toContain('line 78: the quick brown fox');
     expect(part).not.toContain('line 79: ');
-    expect(partAgain).toContain('stops at line 78, and the file has 2 more line(s) after that');
+    expect(partAgain).toContain('Unchanged since you last read it: lines 1 to 78 of big.txt, which has 80 lines.');
     expect(partAgain).toContain('pass offset=79 ');
     expect(partAgain).not.toContain('quick brown fox');
   });

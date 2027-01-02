@@ -2702,8 +2702,8 @@ async function runOneToolCall(
   );
   // Read again and unchanged, with the first copy still in the prompt: a line
   // that says so. Before the instructions below, which are not the file's.
-  if (builtinName === "fs_read" && result.ok) {
-    result.output = repeatedReadNote(ctx.messages, args, jsonbSafe(result.output)) ?? result.output;
+  if (builtinName === "fs_read" && result.ok && handle) {
+    result.output = repeatedReadNote(ctx.messages, args, jsonbSafe(result.output), (path) => resolvePath(handle, path)) ?? result.output;
   }
   // A read inside a subdirectory with its own AGENTS.md brings that file
   // along, once — appended here so the live event and the persisted row carry
