@@ -30,7 +30,8 @@ import { getRun, registerRun, seedRunLimits, startModeLog, type RunHandle } from
 import { announceNewRun } from "../watchers.ts";
 import { chatWorkspaceDescription } from "./chatRun.ts";
 import { runToolLoop } from "./engine.ts";
-import { subagentOutcome, unansweredReport } from "./subagent-policy.ts";
+import { answerWritten, carriedReply } from "./progress-review.ts";
+import { subagentOutcome, unansweredReport, unfinishedReport } from "./subagent-policy.ts";
 import type { CheckpointTurn } from "../../agent/checkpoints.ts";
 
 /**
@@ -639,14 +640,21 @@ export function mirrorProgress(
  * the row and so the same on every read: why it was ended, and where its
  * thinking had got to. `unanswered` marks it, so the parent's call fails
  * rather than passing as a finished job.
+ *
+ * One whose request for the answer failed or was stopped, or whose backend
+ * called a tool all the same, has no such note.
+ * Its work is in the note that asked, and in the failed reply's thinking
+ * (`unfinishedReport`). Read here rather than written into the thread as a
+ * closing note: this holds however the run ended, and a failed reply stays the
+ * newest thing in its thread, where Retry looks for it.
  */
 async function finalText(childConvId: string): Promise<{ text: string; unanswered?: true }> {
-  const textOf = (content: unknown): string =>
+  const said = (content: unknown, kind: "text" | "thinking"): string =>
     ((content ?? []) as ContentBlock[])
-      .filter((b): b is Extract<ContentBlock, { kind: "text" }> => b.kind === "text")
-      .map((b) => b.text)
+      .flatMap((b) => (b.kind === kind ? [b.text] : []))
       .join("\n")
       .trim();
+  const textOf = (content: unknown): string => said(content, "text");
   const newest = await db
     .select({ content: messages.content, authorType: messages.authorType, authorUserId: messages.authorUserId })
     .from(messages)
@@ -658,13 +666,24 @@ async function finalText(childConvId: string): Promise<{ text: string; unanswere
     const note = parseProgressNote(textOf(last.content));
     if (note?.action === "ended") return { text: unansweredReport(note), unanswered: true };
   }
-  const rows = await db
-    .select({ content: messages.content })
-    .from(messages)
-    .where(and(eq(messages.conversationId, childConvId), eq(messages.authorType, "assistant")))
-    .orderBy(desc(messages.lamport), desc(messages.createdAt))
-    .limit(1);
-  return { text: textOf(rows.at(0)?.content) };
+  const newestBy = async (author: "assistant" | "user") =>
+    (
+      await db
+        .select({ content: messages.content, lamport: messages.lamport, authorUserId: messages.authorUserId })
+        .from(messages)
+        .where(and(eq(messages.conversationId, childConvId), eq(messages.authorType, author)))
+        .orderBy(desc(messages.lamport), desc(messages.createdAt))
+        .limit(1)
+    ).at(0);
+  const reply = await newestBy("assistant");
+  const text = textOf(reply?.content);
+  if (answerWritten(text)) return { text };
+  const asked = await newestBy("user");
+  const note = asked?.authorUserId === null ? parseProgressNote(textOf(asked.content)) : null;
+  if (!asked || note?.action !== "answer") return { text };
+  // A reply from before the note is the one it cut, and the note carries that.
+  const own = reply && reply.lamport > asked.lamport ? carriedReply({ text, thinking: said(reply.content, "thinking") }) : "";
+  return { text: unfinishedReport([note.carried ?? "", own]), unanswered: true };
 }
 
 export async function markSubagentEnded(

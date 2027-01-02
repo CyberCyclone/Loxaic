@@ -189,6 +189,11 @@ export interface LoxaicBridge {
   power?: {
     onChange: (cb: (state: 'sleep' | 'wake') => void) => () => void;
   };
+  /** Keeps the theme choice for the desktop's next launch splash. Absent from
+   * an older desktop. */
+  theme?: {
+    set: (theme: 'light' | 'dark' | 'system') => Promise<void>;
+  };
   /** Absent on a desktop build from before devices could run models. */
   node?: {
     getState: () => Promise<DeviceNodeState>;

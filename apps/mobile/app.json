@@ -19,7 +19,7 @@
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
-        "backgroundColor": "#13161a"
+        "backgroundColor": "#ffffff"
       },
       "package": "com.loxaic.app",
       "googleServicesFile": "./google-services.json",
@@ -43,14 +43,18 @@
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 120,
           "resizeMode": "contain",
-          "backgroundColor": "#13161a"
+          "backgroundColor": "#ffffff",
+          "dark": {
+            "image": "./assets/images/splash-icon-dark.png",
+            "backgroundColor": "#13161a"
+          }
         }
       ],
       [
         "expo-notifications",
         {
-          "icon": "./assets/images/icon.png",
-          "color": "#13161a"
+          "icon": "./assets/images/notification-icon.png",
+          "color": "#47740e"
         }
       ],
       [

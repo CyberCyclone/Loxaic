@@ -23,7 +23,6 @@ import { ChangeCheckSheet } from '@/components/agent/ChangeCheckSheet';
 import { SubAgentPanel } from '@/components/subagents/SubAgentPanel';
 import { usePermissionChecks } from '@/hooks/usePermissionChecks';
 import { useSubAgents } from '@/hooks/useSubAgents';
-import { RunStatusLine } from '@/components/chat/RunStatusLine';
 import { ToolCardStatesContext } from '@/components/chat/ToolCardStates';
 import { threadRunView } from '@/lib/runPhase';
 import { ReviewStatus } from '@/components/chat/ReviewStatus';
@@ -291,9 +290,8 @@ export default function ChatScreen() {
   useEffect(() => {
     if (pendingApproval && reviewPanelOpen) closeReviewPanel();
   }, [pendingApproval, reviewPanelOpen, closeReviewPanel]);
-  // What the run is doing or waiting for, and each call's card: one decision
-  // (lib/runPhase.ts) for the status line above the composer, the typing
-  // indicator and the cards, so they never disagree. The approval is a bar in
+  // The typing indicator's words and each call's card: one decision
+  // (lib/runPhase.ts), so they never disagree. The approval is a bar in
   // the page, not a sheet that opens by itself: a sheet had to wait for every
   // other overlay to close, and on a phone back from the background one could
   // stay unseen while the run waited on it.
@@ -306,20 +304,12 @@ export default function ChatScreen() {
         stopping,
         reachable,
         approval: pendingApproval,
-        location: pendingDevice
-          ? locationAction === 'prompt'
-            ? 'ask'
-            : locationAction === 'waitingForOther'
-              ? 'other'
-              : null
-          : null,
         restoring,
         checking,
         queuePosition,
         loadingModel,
-        reviewPaused: reviewing === 'paused',
       }),
-    [activeConv?.msgs, streaming, stopping, reachable, pendingApproval, pendingDevice, locationAction, restoring, checking, queuePosition, loadingModel, reviewing],
+    [activeConv?.msgs, streaming, stopping, reachable, pendingApproval, restoring, checking, queuePosition, loadingModel],
   );
 
   const handleRunCommand = useCallback(
@@ -460,7 +450,7 @@ export default function ChatScreen() {
             promptCache={promptCache}
             actions={rewind.actions}
             reviews={runReviews.list}
-            statusText={runView.phase?.text}
+            statusText={runView.statusText}
           />
           </ToolCardStatesContext.Provider>
           </RunReviewContext.Provider>
@@ -476,8 +466,6 @@ export default function ChatScreen() {
         {/* Above the composer, in the flow: a progress review of this run
             under way. Nothing to press — it decides on its own. */}
         <ReviewStatus mode={reviewLineMode(reviewing, runReviews.list)} />
-        {/* What the run is doing or waiting for, for as long as it goes. */}
-        <RunStatusLine view={runView.phase} />
         {/* The run waiting on the person's permission, or a call auto mode is
             checking: how to answer. */}
         <WaitBar view={checks.bar} testIDBase="chat.approval" ids={CHAT_APPROVAL_IDS} denyLabel="Reject" reason={approvalReason} />

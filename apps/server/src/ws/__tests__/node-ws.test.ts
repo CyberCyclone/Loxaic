@@ -347,8 +347,12 @@ describe("/ws/node", () => {
   it("gives a call up when its node has gone silent, though it answers pings, and never one that is only slow", async () => {
     const { ws, box, welcome } = await connectedNode();
     const chunks: unknown[] = [];
-    const read = (silenceMs: number) => (async () => {
-      for await (const c of registry.streamNodeCall(welcome.deviceId, "complete", { model: model.id }, undefined, silenceMs)) chunks.push(c);
+    const read = (ms: number) => (async () => {
+      let heardAt = Date.now();
+      for await (const c of registry.streamNodeCall(welcome.deviceId, "complete", { model: model.id }, undefined, { ms, heardAt: () => heardAt })) {
+        chunks.push(c);
+        heardAt = Date.now();
+      }
     })();
     // A piece at a time, for longer in all than the silence allowed.
     const slow = read(400);

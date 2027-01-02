@@ -7,9 +7,10 @@
  * request. So this drives two real conversations through the UI and asserts on
  * what the waiting one is shown, which is also the only part a user ever sees.
  */
+import { browser } from '@wdio/globals';
 import { adminCreds, provisionAdmin } from '../helpers/auth.ts';
 import { shot } from '../helpers/screenshot.ts';
-import { tap, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
+import { platform, tap, waitForTextIn, waitForVisible } from '../helpers/selectors.ts';
 import {
   SLOW_PROMPT,
   goToSurface,
@@ -28,9 +29,13 @@ describe('run queue', () => {
     // cleanup — the same reasoning the sandbox specs have for mode.
     await resetInferenceSettings();
     await signIn(adminCreds());
+    // The run's status sits beside a ticking timer: UiAutomator2 would wait
+    // for idle, and the slow run is over within one lookup.
+    if (platform() === 'android') await browser.updateSettings({ waitForIdleTimeout: 0 });
   });
 
   after(async () => {
+    if (platform() === 'android') await browser.updateSettings({ waitForIdleTimeout: 10_000 });
     await resetInferenceSettings();
   });
 

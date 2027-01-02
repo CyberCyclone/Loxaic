@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { v4 as uuid } from "uuid";
 import { and, db, eq, inArray } from "@loxaic/db";
-import { conversations, messages, runReviews, usageRecords, user, userPrefs } from "@loxaic/db/schema";
+import { commandRules, conversations, messages, runReviews, usageRecords, user, userPrefs } from "@loxaic/db/schema";
 import {
   PLAN_ACCEPTED_MESSAGE,
   SUBAGENT_TOOL_NAME,
@@ -14,7 +14,10 @@ import {
   type StreamEventKind,
 } from "@loxaic/types";
 import { getStreamBroker, initStreamBroker } from "../../index.ts";
-import { getRunByConversation, setRunLimits } from "../../registry.ts";
+import { getRun, getRunByConversation, setRunLimits } from "../../registry.ts";
+import { REPLY_CUT_NOTE } from "../subagent-policy.ts";
+import { followStream } from "../../device-presence.ts";
+import { answerDeviceRequest } from "../../../ws/run-actions.ts";
 import { startAgentRun } from "../agentRun.ts";
 import { startChatRun } from "../chatRun.ts";
 import { __resetMockScenariosForTest } from "../../../inference/mock-scenarios.ts";
@@ -71,6 +74,7 @@ describe("progress review", () => {
       await db.delete(conversations).where(eq(conversations.id, id));
     }
     await db.delete(userPrefs).where(eq(userPrefs.userId, userId));
+    await db.delete(commandRules).where(eq(commandRules.userId, userId));
     await db.delete(user).where(eq(user.id, userId));
     delete process.env.MOCK_SCENARIOS_FILE;
     __resetMockScenariosForTest();
@@ -93,6 +97,7 @@ describe("progress review", () => {
     delete process.env.PROGRESS_CHECK_STEPS;
     delete process.env.PROGRESS_CHECK_MS;
     delete process.env.UNATTENDED_RUN_LIMIT_MS;
+    delete process.env.UNATTENDED_REPLY_CHARS;
     resetSlotProbe();
     __resetSchedulerForTest();
   });
@@ -334,9 +339,30 @@ describe("progress review", () => {
     // The prompt does carry the time: that is what hid the acceptance.
     expect((await rowsOf(convId)).some((row) => (row.content as ContentBlock[]).some((b) => b.kind === "local_time"))).toBe(true);
     const [record] = await recordsOf(convId);
-    expect(record.digest).toContain(`${PLAN_ACCEPTED_MESSAGE}\n\nThe plan that message accepts:\n1. Tokens\n2. The toggle`);
+    expect(record.digest).toContain(`${PLAN_ACCEPTED_MESSAGE}\n\nThe plan that message accepts:\n> «1. Tokens\n> 2. The toggle»`);
     expect(record.digest).toContain("What the user first asked in this conversation:\nAdd a dark mode");
     expect(record.digest).not.toContain("local-time");
+  });
+
+  it("keeps the place a chat's sender shared out of the check", async () => {
+    useScenarios([{ match: "where am i", steps: [{ tool: "get_location", args: {} }, ...steps(3)], finalText: "[Mock] there.\n" }]);
+    const { streamId, conversationId } = await startChatRun({ userId, content: "where am i", model: MODEL, localTime: { tz: "Australia/Brisbane" } });
+    convIds.push(conversationId);
+    const release = followStream(userId, streamId);
+    try {
+      await waitFor("the location request", () => (getRun(streamId)?.deviceRequests?.size ?? 0) > 0);
+      const [callId] = [...(getRun(streamId)?.deviceRequests?.keys() ?? [])];
+      await answerDeviceRequest(userId, { stream_id: streamId, call_id: callId, outcome: "shared", location: { lat: -27.4679, lon: 153.0281 }, tz: "Australia/Brisbane" });
+      await waitFor("the run to end", () => getRunByConversation(conversationId) === undefined);
+    } finally {
+      release();
+    }
+
+    // The model was told it: that is what the check must not repeat.
+    expect(JSON.stringify((await rowsOf(conversationId)).map((r) => r.content))).toContain("Approximate location: Brisbane");
+    const [record] = await recordsOf(conversationId);
+    expect(record.digest).toContain("ok: «Shared their location.»");
+    expect(record.digest).not.toContain("Brisbane");
   });
 
   it("redirects a run as often as it takes, and lets it finish", async () => {
@@ -400,12 +426,12 @@ describe("progress review", () => {
     expect(await notesOf(conv)).toEqual([]);
   });
 
-  it("lets a run carry on when its switch is turned off while a review is under way", async () => {
+  it("lets a run carry on at once when its switch is turned off while it is paused for a review", async () => {
     useScenarios([{ match: "review-stuck", steps: steps(4), finalText: "[Mock] finished unsteered.\n" }]);
     const convId = await newConversation();
     const { streamId } = await startAgentRun({
       userId,
-      content: "review-stuck review-linger: switched off mid-review",
+      content: "review-stuck review-slow: switched off mid-review",
       model: MODEL,
       mode: "auto",
       conversationId: convId,
@@ -416,10 +442,9 @@ describe("progress review", () => {
     setRunLimits(handle, { progressReviewOff: true });
     await waitFor("the run to end", () => getRunByConversation(convId) === undefined, 40_000);
 
-    // The verdict is still told, but acts on nothing.
-    expect(reviewsIn(await eventsOf(streamId)).map((e) => [e.verdict, e.action])).toEqual([["stuck", "none"]]);
-    // And recorded as it was: what the reviewer said, and that nothing was done.
-    expect((await recordsOf(convId)).map((r) => [r.verdict, r.action])).toEqual([["stuck", "none"]]);
+    // Ten minutes of a check were left. Its card and its record end as it did.
+    expect(reviewsIn(await eventsOf(streamId)).map((e) => [e.verdict, e.action])).toEqual([[null, "none"]]);
+    expect((await recordsOf(convId)).map((r) => [r.verdict, r.action, r.reason])).toEqual([[null, "none", "Progress checks were switched off before this one had a verdict."]]);
     expect(await notesOf(convId)).toEqual([]);
     expect((await rowsOf(convId)).filter((r) => r.authorType === "tool")).toHaveLength(4);
   }, 60_000);
@@ -704,6 +729,137 @@ describe("progress review", () => {
     90_000,
   );
 
+  it(
+    "sends a sub-agent that goes round in its answer another way, then ends it with what it has written",
+    async () => {
+      // One slot, and words from the start: no check can look at any of it.
+      await setPrefs({ progressCheckSteps: 500 });
+      process.env.UNATTENDED_REPLY_CHARS = "20000";
+      useScenarios([
+        {
+          match: "parent hands off",
+          steps: [{ tool: SUBAGENT_TOOL_NAME, args: { description: "Dig", prompt: "Go round in your answer." } }],
+          finalText: "[Mock] parent finished.\n",
+        },
+      ]);
+      const convId = await newConversation();
+      const streamId = await run("parent hands off", convId, 60_000, ROOMY_MODEL);
+
+      const [child] = await db.query.conversations.findMany({ where: eq(conversations.parentConversationId, convId) });
+      const notes = await notesOf(child.id);
+      expect(notes.map((n) => n.note?.action)).toEqual(["steer", "answer"]);
+      expect(notes[0].note?.reason).toContain("One reply ran to 20,000 characters");
+      // What it had written goes with the note, since the reply itself is not replayed.
+      expect(notes[0].note?.carried).toContain("roundround");
+      const replies = (await rowsOf(child.id)).filter((r) => r.authorType === "assistant");
+      expect(replies.map((r) => r.status)).toEqual(["cancelled", "cancelled", "complete"]);
+      // Its answer goes round as well, with nothing watching: cut at the same
+      // size, and kept as what it is.
+      const answer = textOf(replies.at(-1)?.content);
+      expect(answer.length).toBeGreaterThanOrEqual(20_000);
+      expect(answer.length).toBeLessThan(21_000);
+      // Which it says itself, live as it does later, and to the parent too.
+      expect(answer.endsWith(REPLY_CUT_NOTE)).toBe(true);
+      const childEvents = await eventsOf((await recordsOf(child.id))[0].runId);
+      expect(childEvents.flatMap((e) => (e.kind === "text.delta" ? [e.text] : [])).join("").endsWith(REPLY_CUT_NOTE)).toBe(true);
+      const report = (await rowsOf(convId)).find((r) => r.authorType === "tool")?.content as ContentBlock[];
+      expect(report.map((b) => (b.kind === "tool_result" ? b.output : "")).join("")).toContain(REPLY_CUT_NOTE);
+      const records = await recordsOf(child.id);
+      expect(records.map((r) => [r.trigger, r.verdict, r.action, r.model, r.forced])).toEqual([
+        ["in-reply", "stuck", "steer", null, false],
+        ["in-reply", "stuck", "answer", null, false],
+      ]);
+      expect((await getStreamBroker().getMeta(streamId))?.status).toBe("complete");
+      expect(textOf((await rowsOf(convId)).filter((r) => r.authorType === "assistant").at(-1)?.content)).toContain("parent finished");
+    },
+    90_000,
+  );
+
+  it("does not take calls written out as text for a sub-agent's answer when they are cut for their size", async () => {
+    await setPrefs({ progressCheckSteps: 500 });
+    process.env.UNATTENDED_REPLY_CHARS = "20000";
+    useScenarios([
+      {
+        match: "parent hands off",
+        steps: [{ tool: SUBAGENT_TOOL_NAME, args: { description: "Dig", prompt: "Go round in your answer, then spell the call out as text again and again." } }],
+        finalText: "[Mock] parent finished.\n",
+      },
+    ]);
+    const convId = await newConversation();
+    await run("parent hands off", convId, 60_000, ROOMY_MODEL);
+
+    const [child] = await db.query.conversations.findMany({ where: eq(conversations.parentConversationId, convId) });
+    const childRows = await rowsOf(child.id);
+    // The mock took none of the prompt's words for a tool to call: one that
+    // needs a sandbox starts a real one where there is an engine.
+    expect(childRows.filter((r) => r.authorType === "tool")).toEqual([]);
+    const spelled = childRows.filter((r) => r.authorType === "assistant" && textOf(r.content).startsWith("<tool_call>"));
+    // Asked once more, as for any reply that is no answer, and neither is kept as one.
+    expect(spelled.map((r) => r.status)).toEqual(["cancelled", "cancelled"]);
+    for (const r of spelled) {
+      expect(textOf(r.content).length).toBeGreaterThanOrEqual(20_000);
+      expect(textOf(r.content)).not.toContain(REPLY_CUT_NOTE.trim());
+    }
+    expect((await notesOf(child.id)).map((n) => n.note?.action)).toEqual(["steer", "answer", "answer", "ended"]);
+  }, 90_000);
+
+  it.each([
+    ["the schedule starts", true],
+    ["a person asks for in it", false],
+  ])("limits the size of a reply in a routine's conversation that %s: %s", async (_, scheduled) => {
+    process.env.UNATTENDED_REPLY_CHARS = "2000";
+    const [conv] = await db.insert(conversations).values({ ownerId: userId, title: "Routine: nightly", kind: "routine" }).returning();
+    convIds.push(conv.id);
+    const { streamId } = await startChatRun({ userId, content: "Go round in your answer.", model: ROOMY_MODEL, conversationId: conv.id, recordUse: false, ...(scheduled ? { localTime: "schedule" as const } : {}) });
+    if (scheduled) await waitFor("the reply to be cut", async () => (await notesOf(conv.id)).length > 0, 30_000);
+    else {
+      // Long past the look that would have cut it, ten seconds in.
+      await new Promise((r) => setTimeout(r, 14_000));
+      const written = (await eventsOf(streamId)).flatMap((e) => (e.kind === "text.delta" ? [e.text] : [])).join("");
+      expect(written.length).toBeGreaterThan(20_000);
+      expect(await notesOf(conv.id)).toEqual([]);
+      expect(await recordsOf(conv.id)).toEqual([]);
+    }
+    getRunByConversation(conv.id)?.abort.abort();
+    await waitFor("the run to end", () => getRunByConversation(conv.id) === undefined);
+  }, 60_000);
+
+  it(
+    "ends the card of a check still under way when a run is told to answer",
+    async () => {
+      // A slot for a check beside the child, which takes longer than the run.
+      process.env.INFERENCE_MAX_CONCURRENT_RUNS = "3";
+      resetSlotProbe();
+      process.env.UNATTENDED_REPLY_CHARS = "20000";
+      useScenarios([
+        {
+          match: "parent hands off",
+          steps: [{ tool: SUBAGENT_TOOL_NAME, args: { description: "Dig", prompt: "child review-slow: go round in your answer." } }],
+          finalText: "[Mock] parent finished.\n",
+        },
+        { match: "child review-slow", steps: steps(3), finalText: "[Mock] never written.\n" },
+      ]);
+      const convId = await newConversation();
+      await run("parent hands off", convId, 60_000, ROOMY_MODEL);
+
+      const [child] = await db.query.conversations.findMany({ where: eq(conversations.parentConversationId, convId) });
+      expect((await notesOf(child.id)).map((n) => n.note?.action)).toEqual(["steer", "answer"]);
+      const records = await recordsOf(child.id);
+      expect(records.map((r) => [r.trigger, r.verdict, r.action]).sort()).toEqual([
+        ["in-reply", "stuck", "answer"],
+        ["in-reply", "stuck", "steer"],
+        ["steps", null, "none"],
+      ]);
+      const events = await eventsOf(records[0].runId);
+      const at = (kind: string, id: string) => events.findIndex((e) => e.kind === kind && "review" in e && e.review?.id === id);
+      const slow = records.find((r) => r.trigger === "steps")?.id ?? "";
+      expect(at("run.review.end", slow)).toBeGreaterThan(at("run.review.start", slow));
+      // Before the answer, and not when the run is over.
+      expect(at("run.review.end", slow)).toBeLessThan(events.map((e) => e.kind).lastIndexOf("message.start"));
+    },
+    90_000,
+  );
+
   it("lets a sub-agent finish when its reviews fail", async () => {
     useScenarios([
       {
@@ -725,6 +881,19 @@ describe("progress review", () => {
     expect(childRows.filter((r) => r.authorType === "tool")).toHaveLength(7);
     expect(textOf(childRows.at(-1)?.content)).toContain("child finished its work");
     expect((await getStreamBroker().getMeta(streamId))?.status).toBe("complete");
+  });
+
+  it("tells the reviewer of the sub-agents that ran and not of the commands that were refused", async () => {
+    await db.insert(commandRules).values({ userId, pattern: "touch *", action: "deny", source: "settings" });
+    const bash = { tool: "bash", args: { command: "touch a.txt" } };
+    const sub = { tool: SUBAGENT_TOOL_NAME, args: { description: "Dig", prompt: "look around" } };
+    useScenarios([{ match: "review-stuck: hand off", steps: [...steps(3), sub, bash, bash, ...steps(3)], finalText: "[Mock] never reached.\n" }]);
+    const convId = await newConversation();
+    await run("review-stuck: hand off", convId);
+    const [, second] = await recordsOf(convId);
+    expect(second.digest).toContain("it also ran 1 sub-agent, and what those changed is not known here");
+    // Both were refused by the rule, which the steps below it still show.
+    expect(second.digest.match(/- bash /g)).toHaveLength(2);
   });
 
   it("redirects a stuck sub-agent, then has it report, and its parent carries on", async () => {

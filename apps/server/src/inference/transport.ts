@@ -43,11 +43,20 @@ export interface InferenceTimeouts {
  */
 export const INFERENCE_TIMEOUT_CEILING_MS = 60 * 60 * 1000;
 
-/** The same ceiling where the wait is this server's to time: a reply from a
- * device's model. Shorter only for a test, which cannot wait an hour. */
-export function inferenceSilenceMs(): number {
+/**
+ * The same ceiling where the wait is this server's to time: nothing of a reply
+ * from a device's model, or from a backend that only keeps its connection
+ * alive, which is bytes enough for the two timeouts above.
+ *
+ * `unheard` is for a reply that may be writing a tool call nothing is told of:
+ * a long file at two tokens a second is over an hour of that, and healthy. Four
+ * times as long, and not for ever: nothing else ends such a run by itself.
+ *
+ * Shorter only for a test, which cannot wait an hour.
+ */
+export function inferenceSilenceMs(unheard = false): number {
   const raw = Number(process.env.INFERENCE_SILENCE_MS);
-  return Number.isFinite(raw) && raw > 0 ? raw : INFERENCE_TIMEOUT_CEILING_MS;
+  return (Number.isFinite(raw) && raw > 0 ? raw : INFERENCE_TIMEOUT_CEILING_MS) * (unheard ? 4 : 1);
 }
 
 const DEFAULT_TIMEOUTS: InferenceTimeouts = {

@@ -334,10 +334,11 @@ export async function* streamNodeCall(
   method: NodeMethod,
   params: unknown,
   signal?: AbortSignal,
-  /** Give the call up once nothing has arrived for this long. A connected
-   * device answers pings whatever its model is doing, so a call could wait
-   * for good on one that had stopped. Any chunk starts it again. */
-  silenceMs?: number,
+  /** Give the call up this long after `heardAt`. A connected device answers
+   * pings whatever its model is doing, so a call could wait for good on one that
+   * had stopped. Whoever reads the chunks says when one was worth anything: a
+   * device can send empty ones for ever. */
+  silence?: { ms: number; heardAt: () => number },
 ): AsyncGenerator<unknown, unknown, unknown> {
   const queue: unknown[] = [];
   let wake: (() => void) | null = null;
@@ -374,7 +375,7 @@ export async function* streamNodeCall(
         throw done.error;
       }
       const silent = await new Promise<boolean>((r) => {
-        const timer = silenceMs ? setTimeout(() => { r(true); }, silenceMs) : null;
+        const timer = silence ? setTimeout(() => { r(true); }, Math.max(0, silence.heardAt() + silence.ms - Date.now())) : null;
         timer?.unref();
         wake = () => {
           if (timer) clearTimeout(timer);
@@ -382,7 +383,7 @@ export async function* streamNodeCall(
         };
       });
       wake = null;
-      if (silent) throw new NodeCallError(`"${byId.get(deviceId)?.conn.name ?? "The device"}" sent nothing for ${minutesText(silenceMs ?? 0)}, so its reply was given up on.`);
+      if (silent) throw new NodeCallError(`"${byId.get(deviceId)?.conn.name ?? "The device"}" sent nothing for ${minutesText(silence?.ms ?? 0)}, so its reply was given up on.`);
     }
   } finally {
     signal?.removeEventListener("abort", forward);

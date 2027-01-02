@@ -231,6 +231,7 @@ const OWN_PULL_MUTATIONS = new Map<string, string>([
   ["updatePullRequest", "pullRequestId"],
   ["requestReviews", "pullRequestId"],
   ["markPullRequestReadyForReview", "pullRequestId"],
+  ["convertPullRequestToDraft", "pullRequestId"],
   ["addLabelsToLabelable", "labelableId"],
   ["addAssigneesToAssignable", "assignableId"],
 ]);
