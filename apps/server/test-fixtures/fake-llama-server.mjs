@@ -712,6 +712,7 @@ const server = createServer(async (req, res) => {
       id_slot: Number.isInteger(body.id_slot) ? body.id_slot : null,
       reasoning_effort: body.reasoning_effort ?? null,
       chat_template_kwargs: body.chat_template_kwargs ?? null,
+      thinking_budget_tokens: body.thinking_budget_tokens ?? null,
       // What the request reported costing, and how it ended, so a test can see
       // every request a run made and how full each one was.
       prompt_tokens: promptSize(body),

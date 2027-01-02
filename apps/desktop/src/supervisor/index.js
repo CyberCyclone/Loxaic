@@ -44,6 +44,10 @@ export const PASSTHROUGH_ENV = [
   "SANDBOX_HOST_ROOT",
   "SANDBOX_IMAGE",
   "SANDBOX_ALLOW_NETWORK",
+  // The bounds on a sub-agent or a routine (docs/RUNTIME.md). Dropped here, an
+  // operator who sets one has no limit and nothing that says so.
+  "UNATTENDED_RUN_LIMIT_MS",
+  "UNATTENDED_REPLY_CHARS",
   "NTFY_URL",
   // A host serves users on other machines, so both of these stop being
   // deployment trivia: TRUSTED_ORIGINS decides whose browser better-auth will

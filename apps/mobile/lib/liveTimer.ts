@@ -52,25 +52,26 @@ export function writingLabel(writing: NonNullable<Message['writing']>): string {
  * Whether the typing indicator speaks for the newest message, so the thread
  * still says what the run is doing when the reply itself cannot.
  *
- * Before anything is written (no thinking, no text) it always does: that is
- * model load and prefill, which only the indicator reports.
+ * Before anything is written (no thinking, no text, no call made or begun) it
+ * always does: that is model load and prefill, which only the indicator reports.
  *
- * A reply that is only tool calls has its cards on screen (see
- * `isEmptyGenerating`), and while its tools run the cards are the whole story:
- * a "Processing prompt…" line under a two-minute `bash` claims work that is not
- * happening. But a run can go back to waiting with that reply still the newest:
- * an approval hands its slot back and re-enters the queue, and on Chat the
- * indicator is the only place "Queued · #N" and "Loading model…" are shown. So
- * a tool-only reply gets the indicator exactly while the run reports one of
- * those. Prompt stats need no case here: `tool.call` clears them, and the next
- * request's arrive after its own `message.start`, on a new, empty message.
+ * A reply that has made its tool calls has their cards on screen, and while
+ * its tools run the cards are the whole story: a "Processing prompt…" line
+ * under a two-minute `bash` claims work that is not happening. But a run can
+ * go back to waiting with that reply still the newest: an approval hands its
+ * slot back and re-enters the queue, and on Chat the indicator is the only
+ * place "Queued · #N" and "Loading model…" are shown. So a reply with calls
+ * gets the indicator exactly while the run reports one of those, whatever it
+ * wrote or thought before them. Prompt stats need no case here: `tool.call`
+ * clears them, and the next request's arrive after its own `message.start`,
+ * on a new, empty message.
  */
 export function typingIndicatorFor(
   newest: Pick<Message, 'role' | 'thinking' | 'text' | 'tools' | 'writing'> | undefined,
   run: { queuePosition?: number | null; loadingModel?: boolean },
 ): boolean {
   if (!newest || newest.role === 'user') return true;
-  if (newest.role !== 'assistant' || newest.thinking || newest.text || newest.writing) return false;
-  if (!newest.tools?.length) return true;
-  return !!run.queuePosition || !!run.loadingModel;
+  if (newest.role !== 'assistant') return false;
+  if (newest.tools?.length) return !!run.queuePosition || !!run.loadingModel;
+  return !newest.thinking && !newest.text && !newest.writing;
 }

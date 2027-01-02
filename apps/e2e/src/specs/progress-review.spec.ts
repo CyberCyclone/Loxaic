@@ -42,11 +42,17 @@ import {
   REVIEW_STEADY_PROMPT,
   REVIEW_STUCK_PROMPT,
   REVIEW_STUCK_SLOW_PROMPT,
+  REVIEW_DROPPED_SUBAGENT_DONE,
+  REVIEW_DROPPED_SUBAGENT_PROMPT,
+  REVIEW_ROUND_SUBAGENT_DONE,
+  REVIEW_ROUND_SUBAGENT_PROMPT,
+  REVIEW_DROPPED_THOUGHT,
   REVIEW_SUBAGENT_DONE,
   REVIEW_SUBAGENT_PROMPT,
   REVIEW_THINKS_AT_ANY_LEVEL_PROMPT,
   REVIEW_WANDERS_DONE,
   REVIEW_WANDERS_PROMPT,
+  REVIEW_WRITES_CALL_PROMPT,
   chooseScratchWorkspace,
   closeThreadKeyboard,
   getMessageTexts,
@@ -457,6 +463,19 @@ describe('the progress review', () => {
     await waitForRunDone(creds, conversationId, 120_000);
     await shot('progress-review-answers-at-any-level');
     await expectNobodyAsked();
+    // Steered, then told to answer: its thinking is ended at a budget inside
+    // the limit that would have cut it, so the first request answers.
+    const texts = await getMessageTexts(creds, conversationId);
+    expect(texts.at(-1)).toContain(ANSWER_NOW_TEXT);
+    expect(notesIn(texts)).toHaveLength(2);
+  });
+
+  it('asks once more when the answer is only a tool call written out as text', async function () {
+    this.timeout(3 * 60_000);
+    const conversationId = await runIn(creds, 'chat', REVIEW_WRITES_CALL_PROMPT);
+    await waitForRunDone(creds, conversationId, 120_000);
+    await shot('progress-review-asked-once-more');
+    await expectNobodyAsked();
     // Steered, told to answer, asked once more; never ended without one.
     const texts = await getMessageTexts(creds, conversationId);
     expect(texts.at(-1)).toContain(ANSWER_NOW_TEXT);
@@ -619,6 +638,52 @@ describe('the progress review', () => {
     await tap('subagent.panel.review.back');
     await waitForAbsent('review.panel.verdict');
     await waitForVisible(`review.card.${review.id}.open`);
+    await tap('subagent.close');
+  });
+
+  it('sends a sub-agent that goes round in its answer another way, and it then reports', async function () {
+    this.timeout(4 * 60_000);
+    // Words from the start, and one inference slot: no check can look at it.
+    const conversationId = await runIn(creds, 'agent', REVIEW_ROUND_SUBAGENT_PROMPT);
+    await waitForRunDone(creds, conversationId, 180_000);
+    await waitForTextIn('chat.messageList', REVIEW_ROUND_SUBAGENT_DONE, 60_000);
+    const [report] = await getToolResults(creds, conversationId);
+    expect(report.ok).toBe(true);
+    expect(report.output).toContain('Echo:');
+    expect(report.output).not.toContain('roundround');
+
+    const [child] = await waitForSubAgents(creds, conversationId, 1);
+    const [review] = await waitForRunReviews(creds, child.conversation_id, 1);
+    expect([review.trigger, review.mode, review.verdict, review.action]).toEqual(['in-reply', null, 'stuck', 'steer']);
+    await tap(`subagent.card.${child.call_id}.open`);
+    await waitForFreshText(cardTitle(review.id), 'Progress check · stuck · told to change approach', 30_000);
+    await shot('progress-review-subagent-round');
+    await tap(`review.card.${review.id}.open`);
+    await waitForFreshText('review.panel.verdict', 'stuck');
+    await waitForFreshText('review.panel.reason', 'One reply ran to 40,000 characters');
+    await waitForFreshText('review.panel.trigger', 'One reply had written a lot without acting');
+    // No model was asked, so none is named.
+    await waitForAbsent('review.panel.model');
+    await shot('progress-review-subagent-round-panel');
+    await tap('subagent.panel.review.back');
+    await waitForAbsent('review.panel.verdict');
+    await tap('subagent.close');
+  });
+
+  it("hands a parent what its sub-agent had worked out when the model goes away before the answer", async function () {
+    this.timeout(3 * 60_000);
+    const conversationId = await runIn(creds, 'agent', REVIEW_DROPPED_SUBAGENT_PROMPT);
+    await waitForRunDone(creds, conversationId, 150_000);
+    await waitForTextIn('chat.messageList', REVIEW_DROPPED_SUBAGENT_DONE, 60_000);
+    const [report] = await getToolResults(creds, conversationId);
+    expect(report.ok).toBe(false);
+    expect(report.output).toContain('This sub-agent failed');
+    expect(report.output).toContain(REVIEW_DROPPED_THOUGHT);
+    // The sub-agent's own thread still says its reply failed.
+    const [child] = await waitForSubAgents(creds, conversationId, 1);
+    await tap(`subagent.card.${child.call_id}.open`);
+    await waitForFreshText('subagent.panel.error', 'The mock lost its connection.', 30_000);
+    await shot('progress-review-subagent-dropped');
     await tap('subagent.close');
   });
 });

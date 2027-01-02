@@ -57,6 +57,11 @@ contextBridge.exposeInMainWorld("loxaic", {
     },
   },
 
+  /** The theme choice, one of three words, for the next launch's splash. */
+  theme: {
+    set: (theme) => ipcRenderer.invoke("loxaic:setTheme", theme),
+  },
+
   /**
    * The embedded Tailscale sidecar. Its settings are written through
    * `instance.setMode` like everything else in config.json; these are the

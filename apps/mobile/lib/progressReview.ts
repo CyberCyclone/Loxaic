@@ -200,12 +200,12 @@ const DONE: Record<NonNullable<RunReview['action']>, string | null> = {
 };
 
 /** What was done about a review, as a sentence; for its panel. */
-export function reviewActionText(review: Pick<RunReview, 'action' | 'verdict'>): string {
+export function reviewActionText(review: Pick<RunReview, 'action'>): string {
   if (review.action === 'steer') return 'Told to change approach';
   if (review.action === 'answer') return 'Told to stop and answer';
-  // A verdict that called for something and did nothing: its owner turned
-  // reviews off for this conversation while it ran.
-  return review.verdict === 'stuck' || review.verdict === 'finished' ? 'Nothing: reviews were turned off' : 'Nothing: the run carried on';
+  // Even for a verdict that called for something: the reviewer may have left
+  // the run alone, or its decision was withdrawn. Which is not recorded.
+  return 'Nothing: the run carried on';
 }
 
 /** What a review found, in a word or two. */

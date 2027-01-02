@@ -611,6 +611,10 @@ async function ensureServer(): Promise<void> {
       // thinking on fits the mock model's 4K window. Only the mock's "think it
       // over" prompt thinks at all.
       ANSWER_THINKING_CHARS: '2000',
+      // One reply of a sub-agent or a routine may write this much (400,000 in
+      // production, same file). Only the mock's "go round in your answer"
+      // writes as much here, in eight seconds.
+      UNATTENDED_REPLY_CHARS: '40000',
       // A saved KV cache read back over three seconds, so the "Loading cached
       // context" pill can be watched (prompt-cache.spec.ts).
       LOXAIC_FAKE_RESTORE_MS: '3000',

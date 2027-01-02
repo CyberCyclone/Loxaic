@@ -122,9 +122,10 @@ export function checkStreamEvent(raw: unknown): StreamEvent | null {
     }
     case "tool_args": {
       const content = text(raw.content);
-      const tool = text(raw.tool);
+      // As long as `checkToolCalls` lets the finished call's name be.
+      const tool = text(raw.tool, 256);
       const index = count(raw.index);
-      return content === null || tool === null || index === null ? null : { type: "tool_args", index, tool, content };
+      return content === null || tool === null || index === null || !Number.isInteger(index) || index >= MAX_TOOL_CALLS ? null : { type: "tool_args", index, tool, content };
     }
     case "progress": {
       const progress = checkProgress(raw.progress);
@@ -195,15 +196,38 @@ export async function* deviceStream(
 ): AsyncGenerator<StreamEvent, void, unknown> {
   if (!provider.deviceId) throw new Error("Not a device provider");
   let finished = false;
+  // How much of each call has come: the finished reply is held to as much
+  // (`checkToolCalls`), but only once all of it has been kept.
+  const args = new Map<number, number>();
   try {
-    const stream = streamNodeCall(provider.deviceId, "complete", completeParams(upstreamModel, messages, options), options.signal, inferenceSilenceMs());
+    // When something of the reply last came, as in `liveStream`: an event with
+    // nothing in it is the connection and not the model. A call being written
+    // can be silence too: an older build passes none of it on, and a newer one
+    // only what its own llama.cpp tells of.
+    let heardAt = Date.now();
+    let processed = -1;
+    const silence = { ms: inferenceSilenceMs(!!options.tools?.length), heardAt: () => heardAt };
+    const stream = streamNodeCall(provider.deviceId, "complete", completeParams(upstreamModel, messages, options), options.signal, silence);
     for await (const raw of stream) {
       const event = checkStreamEvent(raw);
       // Nothing follows a reply's `done`: more text, or a second result,
       // would be appended to or replace one already accepted.
       if (!event || finished) throw new Error(`"${provider.name}" sent something that is not part of a reply.`);
+      let heard = event.type === "done";
+      if (event.type === "delta" || event.type === "thinking") heard = event.content !== "";
+      else if (event.type === "progress") {
+        heard = event.progress.processed_tokens > processed;
+        processed = Math.max(processed, event.progress.processed_tokens);
+      } else if (event.type === "tool_args") {
+        heard = event.content !== "" || !args.has(event.index);
+        const sent = (args.get(event.index) ?? 0) + event.content.length;
+        if (sent > MAX_EVENT_TEXT) throw new Error(`"${provider.name}" sent a tool call that is too long.`);
+        args.set(event.index, sent);
+      }
       if (event.type === "done") finished = true;
       yield event;
+      // Read after the event was handed on, whose reader may take a while.
+      if (heard) heardAt = Date.now();
     }
   } catch (err) {
     throw deviceError(err, provider, options.signal);

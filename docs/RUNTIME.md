@@ -306,6 +306,19 @@ their own device, never one on someone else's. An admin sets the default for
 everyone else in **Settings → Server → Auto mode permission check**. Another model
 on a single-GPU llama.cpp host can unload the model the run is using.
 
+### Runs nobody is watching
+
+A sub-agent or a routine has no time limit. Progress checks decide whether it
+carries on, and a model that sends nothing for an hour is given up on. That is
+up to four hours where it may be writing a tool call, since not every server or
+device passes one on as it is written. Two variables bound it further, in the
+desktop app too:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `UNATTENDED_RUN_LIMIT_MS` | none | The most working time one gets, in milliseconds, before it is told to answer with what it has. `14400000` is four hours. |
+| `UNATTENDED_REPLY_CHARS` | `400000` | The most one reply may write, thinking included (about 100,000 tokens). Past it the reply is cut and the run told to go another way; if the next reply does the same, with no step finished in between, it is told to answer. Not for a message that a person sends in a routine's conversation. |
+
 ### Hosting for others requires a container engine
 
 The desktop app runs in one of three modes, chosen at first launch and stored
@@ -432,6 +445,13 @@ searches HuggingFace, downloads a model, and switches it on; from then on it is
 in everyone's model picker under *Built-in*. There is no backend URL to
 configure. External backends (OpenRouter, OpenAI, another llama.cpp or LM Studio
 host) are added separately under **Settings → Model Providers**.
+
+A run told to stop, and each progress check, asks llama.cpp to end the model's
+thinking after a set number of tokens (4,000 for the answer, 256 if it is asked
+for a second time, 1,000 for a check). On a llama.cpp server you added yourself,
+that replaces the server's own `--reasoning-budget` for those requests, even a
+lower one: Loxaic cannot read the option there. For a model Loxaic runs, a lower
+`reasoning-budget` set on the model wins.
 
 ### The runtime installs itself
 

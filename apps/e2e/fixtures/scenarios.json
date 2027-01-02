@@ -71,6 +71,18 @@
     "finalText": "[Mock] counted.\n"
   },
   {
+    "match": "count for a while, then note it",
+    "steps": [
+      {
+        "tool": "bash",
+        "args": {
+          "command": "sleep 20 && touch counted-note.txt"
+        }
+      }
+    ],
+    "finalText": "[Mock] Counted and noted.\n"
+  },
+  {
     "match": "write two files, asking each time",
     "steps": [
       {
@@ -133,7 +145,7 @@
         "tool": "subagent",
         "args": {
           "description": "Investigate slowly",
-          "prompt": "take your time and survey in passes"
+          "prompt": "take your time 14000 and survey in passes"
         }
       }
     ],
@@ -155,7 +167,7 @@
             "tool": "subagent",
             "args": {
               "description": "Long survey",
-              "prompt": "take your time and survey in passes"
+              "prompt": "take your time 14000 and survey in passes"
             }
           }
         ]
@@ -266,14 +278,14 @@
             "tool": "subagent",
             "args": {
               "description": "Slow survey",
-              "prompt": "take your time and survey in passes"
+              "prompt": "take your time 14000 and survey in passes"
             }
           },
           {
             "tool": "subagent",
             "args": {
               "description": "Quick answer",
-              "prompt": "take your time and say the quick answer is done"
+              "prompt": "take your time 14000 and say the quick answer is done"
             }
           }
         ]
@@ -1317,6 +1329,42 @@
     "finalText": "[Mock] Tried it.\n"
   },
   {
+    "match": "find where i am, then do the review drill",
+    "steps": [
+      {
+        "tool": "get_location",
+        "args": {
+          "reason": "To answer for where you are."
+        }
+      },
+      {
+        "tool": "todo_write",
+        "args": {
+          "todos": [
+            {
+              "id": "1",
+              "text": "Local step 1",
+              "status": "in_progress"
+            }
+          ]
+        }
+      },
+      {
+        "tool": "todo_write",
+        "args": {
+          "todos": [
+            {
+              "id": "1",
+              "text": "Local step 2",
+              "status": "in_progress"
+            }
+          ]
+        }
+      }
+    ],
+    "finalText": "[Mock] Found it, and did the drill.\n"
+  },
+  {
     "match": "work steadily through the review drill",
     "steps": [
       {
@@ -1996,6 +2044,32 @@
       }
     ],
     "finalText": "[Mock] The slow review drill finished.\n"
+  },
+  {
+    "match": "delegate an investigation that talks in circles",
+    "steps": [
+      {
+        "tool": "subagent",
+        "args": {
+          "description": "Circling digger",
+          "prompt": "Go round in your answer once."
+        }
+      }
+    ],
+    "finalText": "[Mock] Parent got its report in the end.\n"
+  },
+  {
+    "match": "delegate an investigation that drops out",
+    "steps": [
+      {
+        "tool": "subagent",
+        "args": {
+          "description": "Dropped digger",
+          "prompt": "review-stuck: circle the review drill until told otherwise, and lose the connection when told to answer."
+        }
+      }
+    ],
+    "finalText": "[Mock] Parent carried on without it.\n"
   },
   {
     "match": "delegate a stuck investigation",

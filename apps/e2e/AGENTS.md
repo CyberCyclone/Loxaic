@@ -65,7 +65,7 @@ WebdriverIO end-to-end suites for web, Electron, iOS and Android, plus the mocks
 - A routine created through the API needs a `model`, or its run fails at once. A send goes into the open thread: call `startNewThread` first when the case expects a new conversation.
 - The mock's generic bash trigger must write (`touch .mock-bash && …`); `echo` alone is read-only and never asks.
 - Sub-agent trigger is "sub-agent"/"delegate"; text after the first colon is the child's task. Keep child tasks clear of every scenario `match` regex (matched against the child prompt too). Read a card's call id from `listSubAgents`.
-- The slow-child scenario (`survey in passes`) stays seven requests long so native lanes can open the panel in time.
+- The slow-child scenario (`survey in passes`) stays seven requests long, and 14 s a request where a case opens it, so native lanes get there in time.
 - Fake router / mock: chat events log `cache_n`, and `slot-save`/`slot-restore` name the conversation in `file`; "fill the context" 80%, "overflow the context" 90% of the loaded window; "take your time N" holds a reply N ms per word on the fake router, N ms before replying on the mock (8 s without N); `LOXAIC_FAKE_LOAD_MS` slows loads; "overflow the provider" refuses llama.cpp- or OpenAI-style; "give a different answer" numbers replies; "thinking level" echoes the received fields (mock provider records `thinkingFields`); "think it over" replies with thinking alone unless thinking is off, "at any level" until a thinking budget ends it, and "whatever you are told" always (`ANSWER_THINKING_CHARS` in `standup.ts` is what ends such a reply).
 - HTTP MCP mock (`mock-mcp-http-server.ts`) is added by a spec as slug `httpmock`; "http mcp who am i" calls `get_me`; it refuses every bearer but `MOCK_MCP_HTTP_TOKEN`.
 - Mock HF: `POST /__e2e/unreachable?repo=…&on=1` makes a repo's file list answer 503. Show both machines by rewriting the `LOXAIC_FAKE_HARDWARE` file and pressing Restart.
@@ -75,6 +75,7 @@ WebdriverIO end-to-end suites for web, Electron, iOS and Android, plus the mocks
 ## Android traps
 
 - Beside a spinner or a ticking counter (running cards, badges, sub-agents) set `waitForIdleTimeout: 0` and restore it after; UiAutomator2 otherwise waits ~11 s per query. Probe `getPageSource()` before concluding an element is missing.
+- Keep `waitForSelectorTimeout: 0` in `wdio.android.ts`: at the driver's default, a question about an element that has just gone takes 11 s, and a state that lasts seconds is over by the next look.
 - Close a sheet with `closeSheet` before tapping what was under it, and never tap in one still opening: Android drops a tap made during the slide.
 - Emulator stuck on sign-in with `MissingWebViewPackageException` in logcat: `adb reboot`.
 - Set an Android position with `placeDeviceAt` (Appium settings' `LocationService` via adb, after `appops … mock_location allow`), never `adb emu geo fix` (the console is unreachable here) or `mobile: setGeolocation` (succeeds and changes nothing).

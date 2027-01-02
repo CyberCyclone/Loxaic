@@ -396,7 +396,7 @@ export async function tryAcquireRunSlot(
  * never a place in line.
  *
  * **Only for a progress review** (streams/runs/progress-review.ts), after
- * `tryAcquireRunSlot` said no: one short request with its own deadline and a
+ * `tryAcquireRunSlot` said no: one request, ended by its token limit, with a
  * digest of a few thousand tokens. Never for a run, a compaction or anything
  * else that holds a conversation's prompt: what is taken here is outside the
  * queue's accounting, so nothing the queue promises about cached prefixes

@@ -7,6 +7,7 @@ import {
   threadRunBadges,
   watchIdsFor,
   watchSetsDiffer,
+  placeInLine,
   withoutRunNotice,
   type RunNotices,
 } from './runWatch'
@@ -80,6 +81,19 @@ describe('runNoticesAfterMessage', () => {
   it('treats null for an unknown conversation as no change', () => {
     const notices: RunNotices = {}
     expect(runNoticesAfterMessage(notices, { type: 'conversation.run', conversation_id: ID_A, run: null })).toBe(notices)
+  })
+})
+
+describe('placeInLine', () => {
+  it('ends when the notice says the run has its slot, though its stream has said nothing since it queued', () => {
+    expect(placeInLine(1, { activity: 'running' })).toBeNull()
+  })
+
+  it('stands while the run waits, and where no notice has come', () => {
+    expect(placeInLine(2, { activity: 'queued', queuePosition: 2 })).toBe(2)
+    expect(placeInLine(2, { activity: 'awaiting_approval' })).toBe(2)
+    expect(placeInLine(2, undefined)).toBe(2)
+    expect(placeInLine(null, { activity: 'queued', queuePosition: 1 })).toBeNull()
   })
 })
 

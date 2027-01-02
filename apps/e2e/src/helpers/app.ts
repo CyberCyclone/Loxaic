@@ -93,8 +93,11 @@ export const REVIEW_FINISHED_PROMPT = 'review-finished: recheck the review drill
  * you are told"). */
 export const REVIEW_NEVER_ANSWERS_PROMPT = 'review-stuck: circle the review drill until told otherwise, then think it over whatever you are told.';
 /** The same for a model whose thinking has no off switch ("at any level"): the
- * last request has the backend end its thinking, and it answers. */
+ * backend ends its thinking at the budget it is given, and it answers. */
 export const REVIEW_THINKS_AT_ANY_LEVEL_PROMPT = 'review-stuck: circle the review drill until told otherwise, then think it over at any level.';
+/** The same for a model whose first answer is a tool call written out as text:
+ * asked once more, it answers in words. */
+export const REVIEW_WRITES_CALL_PROMPT = 'review-stuck: circle the review drill until told otherwise, then write the call out as text once.';
 /** What the mock's thinking is made of: never to be read in a note. */
 export const MOCK_THOUGHT_TEXT = 'weighing it once more';
 /** The same drill at eight seconds a step ("take your time"), for a review
@@ -117,6 +120,14 @@ export const LONG_CALL_DONE = 'The long call is written';
 /** An agent run whose one sub-agent gets stuck; the parent's own wrap-up. */
 export const REVIEW_SUBAGENT_PROMPT = 'Delegate a stuck investigation.';
 export const REVIEW_SUBAGENT_DONE = 'Parent finished after the report';
+/** The same, but the sub-agent goes round in its answer until it is told. */
+export const REVIEW_ROUND_SUBAGENT_PROMPT = 'Delegate an investigation that talks in circles.';
+export const REVIEW_ROUND_SUBAGENT_DONE = 'Parent got its report in the end';
+/** The same, but the sub-agent's model goes away while it answers. */
+export const REVIEW_DROPPED_SUBAGENT_PROMPT = 'Delegate an investigation that drops out.';
+export const REVIEW_DROPPED_SUBAGENT_DONE = 'Parent carried on without it';
+/** What the mock had thought by then. */
+export const REVIEW_DROPPED_THOUGHT = 'The drill logs end at step six.';
 
 /** What the mock answers with once it is told to stop using tools — the
  * evidence that "answer now" really did send `tool_choice: "none"`. */
@@ -641,9 +652,11 @@ export async function getToolCalls(
 
 // ── Sub-agents ────────────────────────────────────────────
 
-/** One sub-agent call in one assistant message: a child whose two requests
- * each take the mock's eight seconds, seven of them with a tool call between (a scenario of its own, matched on the child's task) — so it is
- * still running, with a measured context and speed, long enough to look at. */
+/** One sub-agent call in one assistant message: a child of seven requests, each
+ * taking fourteen seconds, with a tool call between them (a scenario of its own,
+ * matched on the child's task) — so it is still running, with a measured context
+ * and speed, long enough to look at. At the mock's usual eight, a slow Android
+ * emulator, which takes seconds over each lookup, got there as it ended. */
 export const SLOW_SUBAGENT_PROMPT = 'Please delegate the slow investigation.';
 export const SLOW_SUBAGENT_NAME = 'Investigate slowly';
 /** Two sub-agent calls in one message: one that answers at once, and the slow
@@ -661,9 +674,9 @@ export const MOCK_SUBAGENT_NAME = 'Mock sub-task';
  * the SSRF guard, so it needs no sandbox and no network. */
 export const TODO_STALE_PROMPT = 'Please write the list once, then work.';
 /** Two sub-agent calls, slow one first: with one slot the quick one waits in
- * the queue for the whole of the slow one's run (seven of the mock's eight-
- * second requests), which is what a queued card's counter needs to be seen.
- * The quick one then takes one eight-second request itself: answered at once,
+ * the queue for the whole of the slow one's run (seven requests of fourteen
+ * seconds), which is what a queued card's counter needs to be seen. The quick
+ * one then takes one such request itself: answered at once,
  * its "Running" lasted a fraction of a second, too short to look at. */
 export const QUEUED_SUBAGENT_PROMPT = 'Please delegate a slow task, then a quick one.';
 export const QUEUED_SUBAGENT_NAME = 'Quick answer';
@@ -731,8 +744,8 @@ export async function closeThreadKeyboard(): Promise<void> {
   if (!there) return;
   await list.click().catch(() => undefined);
   // The tap lands in the middle of the sliver of list above the keyboard,
-  // which can be a progress review's card by then (a fast run is reviewed
-  // within a second of the send) or a sub-agent's: that opens its panel over
+  // which can be a card by then (a fast run is reviewed, or starts its
+  // sub-agent, within a second of the send): that opens the card's panel over
   // the thread. Closed again, so the thread is what the spec goes on to read.
   await browser.pause(400);
   for (const close of ['review.close', 'subagent.close']) {
