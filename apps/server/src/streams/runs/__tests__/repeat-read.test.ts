@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { executeTool, resolvePath } from "../../../agent/executor.ts";
 import { alreadyAttached, withNestedInstructions } from "../../../agent/instructions.ts";
 import type { ChatMessage } from "../../../inference/provider.ts";
+import { CappedSink } from "../../../sandbox/exec-common.ts";
 import type { SandboxHandle } from "../../../sandbox/provider.ts";
 import { REPEAT_READ_MIN_CHARS, repeatedReadNote as noteFor } from "../repeat-read.ts";
 
@@ -111,8 +112,11 @@ describe("a real file read again", () => {
   beforeAll(() => {
     root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "repeat-read-")));
     const exec = (command: string[]) => {
-      const r = spawnSync(command[0], command.slice(1), { cwd: root, encoding: "utf8", maxBuffer: 1 << 26 });
-      return Promise.resolve({ stdout: r.stdout, stderr: r.stderr, exitCode: r.status ?? 1, timedOut: false });
+      const r = spawnSync(command[0], command.slice(1), { cwd: root, maxBuffer: 1 << 26 });
+      // Capped as every sandbox caps a command's output.
+      const out = new CappedSink();
+      out.write(r.stdout);
+      return Promise.resolve({ stdout: out.text(), stderr: r.stderr.toString("utf8"), exitCode: r.status ?? 1, truncated: out.truncated, timedOut: false });
     };
     handle = { root, workdir: root, exec } as unknown as SandboxHandle;
   });
@@ -157,6 +161,53 @@ describe("a real file read again", () => {
       expect(note).toContain("The other lines are not in it, and were not compared.");
       expect(note).not.toContain("The whole of it");
     }
+  });
+  it("is not called whole when the output cap cut the first copy short", async () => {
+    put("wide.ts", 3_000, (t) => t.replaceAll(" = 1;", ` = "${"x".repeat(200)}";`));
+    const messages: ChatMessage[] = [];
+    const first = await ask(messages, { path: "wide.ts" });
+    const left = /… (\d+) more line\(s\)\. Call again with offset=(\d+) /.exec(first);
+    const last = Number(left?.[2]) - 1;
+    expect(last).toBeLessThan(2_000);
+    expect(last + Number(left?.[1])).toBe(3_000);
+    const note = await ask(messages, { path: "wide.ts" });
+    expect(note).toContain(`lines 1 to ${String(last)} of wide.ts, which has 3000 lines.`);
+    expect(note).toContain(`pass offset=${String(last + 1)} or`);
+  });
+  it("is given in full when a line of it was cut, since the rest of that line was not compared", async () => {
+    put("one-line.js", 1, () => "z".repeat(300_000));
+    const messages: ChatMessage[] = [];
+    const first = await ask(messages, { path: "one-line.js" });
+    expect(first).toContain("[line cut: ");
+    expect(await ask(messages, { path: "one-line.js" })).toBe(first);
+    // As a person's own machine cuts one (executor/files.ts).
+    const theirs = `${file(300)}301\tzz … [line cut: 3145728 bytes]\n`;
+    expect(repeatedReadNote(read({ path: "b.js" }, theirs), { path: "b.js" }, theirs)).toBeNull();
+  });
+  it("is a note for every page of a long file read through again", async () => {
+    put("pages.ts", 6_000);
+    const messages: ChatMessage[] = [];
+    const pass = async () => {
+      const got: boolean[] = [];
+      for (const offset of [1, 2_001, 4_001]) got.push((await ask(messages, { path: "pages.ts", offset })).startsWith("Unchanged"));
+      return got;
+    };
+    expect(await pass()).toEqual([false, false, false]);
+    expect(await pass()).toEqual([true, true, true]);
+    // The whole first page again after a note for a part of it.
+    await ask(messages, { path: "pages.ts", offset: 1, limit: 500 });
+    await ask(messages, { path: "pages.ts", offset: 1, limit: 500 });
+    expect(await pass()).toEqual([false, false, false]);
+    expect(await pass()).toEqual([true, true, true]);
+  });
+  it("is given in full in a page that changed between two passes, and in no other", async () => {
+    put("edited.ts", 4_000);
+    const messages: ChatMessage[] = [];
+    await ask(messages, { path: "edited.ts" });
+    await ask(messages, { path: "edited.ts", offset: 2_001 });
+    put("edited.ts", 4_000, (t) => t.replace("value3000 ", "changed "));
+    expect(await ask(messages, { path: "edited.ts" })).toContain("Unchanged");
+    expect(await ask(messages, { path: "edited.ts", offset: 2_001 })).toContain("changed");
   });
   it("says nothing of a change after the lines it read", async () => {
     put("far.ts", 3_000);

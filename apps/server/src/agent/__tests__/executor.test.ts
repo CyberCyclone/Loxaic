@@ -3,6 +3,7 @@
    synchronous stubs (no real I/O to await) — that's the point of a fake. */
 import { describe, expect, it } from "vitest";
 import { executeTool, resolvePath } from "../executor.ts";
+import { CappedSink } from "../../sandbox/exec-common.ts";
 import { processLimitMessage, SandboxProcessLimitError } from "../../sandbox/errors.ts";
 import type { ExecOptions, ExecResult, SandboxHandle } from "../../sandbox/provider.ts";
 
@@ -164,6 +165,26 @@ describe("executeTool — filesystem", () => {
     expect(result.ok).toBe(true);
     expect(result.output).toContain("48 more line(s)");
     expect(result.output).toContain("offset=3");
+  });
+
+  it("fs_read goes on from the first line the output cap kept back, and shows no half of it", async () => {
+    const { handle, setNextExec } = makeFakeHandle();
+    const capped = (body: string, total: number) => {
+      const sink = new CappedSink();
+      sink.write(Buffer.from(body));
+      expect(sink.truncated).toBe(true);
+      setNextExec({ stdout: sink.text(), stderr: String(total), exitCode: 0, truncated: true, timedOut: false });
+    };
+    const line = (n: number) => `${String(n)}\t${"x".repeat(200)}\n`;
+    capped(Array.from({ length: 1_800 }, (_, i) => line(i + 1)).join(""), 1_800);
+    const { output } = await executeTool(handle, "fs_read", { path: "a.txt" });
+    const last = Math.max(...[...output.matchAll(/^(\d+)\t/gm)].map((m) => Number(m[1])));
+    expect(last).toBeLessThan(1_800);
+    expect(output.endsWith(`\n${line(last)}\n… ${String(1_800 - last)} more line(s). Call again with offset=${String(last + 1)} to continue.`)).toBe(true);
+    // One line longer than the cap: kept as far as it goes, and never asked for twice.
+    capped(`7\t${"y".repeat(300_000)}\n${line(8)}`, 9);
+    const long = (await executeTool(handle, "fs_read", { path: "a.txt", offset: 7 })).output;
+    expect(long).toMatch(/^7\ty+ … \[line cut: the rest of it is not shown\]\n\n… 2 more line\(s\)\. Call again with offset=8 to continue\.$/);
   });
 
   it("fs_read reports a past-the-end offset without stdout or a more-lines footer", async () => {

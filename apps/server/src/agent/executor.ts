@@ -286,7 +286,24 @@ async function runFsRead(handle: SandboxHandle, args: Record<string, unknown>): 
     throw execFailure(res, `read failed (exit ${String(res.exitCode)})`);
   }
 
-  return readResult(res.stdout, Number.parseInt(res.stderr.trim(), 10) || 0, offset, end);
+  return readResult(withoutCutOff(res.stdout), Number.parseInt(res.stderr.trim(), 10) || 0, offset, end);
+}
+
+/** What `CappedSink` (sandbox/exec-common.ts) ends a stream it cut off with. No
+ * line of a file can pass for it here: those are numbered. */
+const OUTPUT_CUT_OFF = /\n… \[output truncated at \d+ bytes\]$/;
+
+/**
+ * The whole lines of a read the output cap cut off, without the cap's own line:
+ * the footer then sends the model on from the first line it did not get. A
+ * first line longer than the cap is kept as it was cut, since asking for it
+ * again would show no more.
+ */
+function withoutCutOff(stdout: string): string {
+  if (!OUTPUT_CUT_OFF.test(stdout)) return stdout;
+  const body = stdout.replace(OUTPUT_CUT_OFF, "");
+  const whole = body.slice(0, body.lastIndexOf("\n") + 1);
+  return whole || `${body} … [line cut: the rest of it is not shown]\n`;
 }
 
 /** fs_read's answer from the numbered lines read and the file's line count. */

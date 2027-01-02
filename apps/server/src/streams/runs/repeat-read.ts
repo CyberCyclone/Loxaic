@@ -26,6 +26,10 @@ const NOTE_START = "Unchanged since you last read it: ";
 /** What `fs_read` ends a part of a file with (`readResult`, agent/executor.ts). */
 const MORE_LINES = /\n?… (\d+) more line\(s\)\. Call again with offset=\d+ to continue\./y;
 
+/** How a line too long to show whole ends (`readLines`, executor/files.ts, and
+ * `withoutCutOff`, agent/executor.ts). */
+const CUT_LINE = / … \[line cut: [^\]]*\]$/;
+
 interface ReadArgs {
   path: string;
   /** What is read, with the tool's own defaults filled in. */
@@ -114,8 +118,9 @@ function stillStands(messages: readonly ChatMessage[], read: ReadArgs, output: s
     else if (call.name !== "fs_read") continue;
     // The same read: a note was asked past, other text is stale.
     else if (call.args.range === read.range) stands = m.content.startsWith(output) && isAddition(m.content.slice(output.length));
-    // Another part of it, which can show that the file was something else.
-    else if (stands) stands = agree(now, shown(m.content));
+    // Another part of it, which can show that the file was something else. A
+    // note cannot: that part was compared with this copy when it was given.
+    else if (stands && !m.content.startsWith(NOTE_START)) stands = agree(now, shown(m.content));
   }
   return stands;
 }
@@ -134,7 +139,8 @@ export function repeatedReadNote(
   if (output.length < REPEAT_READ_MIN_CHARS) return null;
   const read = fileArgs(args, resolve);
   const now = shown(output);
-  if (!read || !now || !stillStands(messages, read, output, now, resolve)) return null;
+  // A change past the cut of a long line would go unseen.
+  if (!read || !now || now.lines.some((line) => CUT_LINE.test(line)) || !stillStands(messages, read, output, now, resolve)) return null;
   const path = plainPath((args as { path: string }).path);
   const last = now.first + now.lines.length - 1;
   const whole = now.first === 1 && last === now.total;
