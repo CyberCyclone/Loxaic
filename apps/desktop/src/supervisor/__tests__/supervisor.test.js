@@ -6,6 +6,7 @@ import net from "node:net";
 import { freePort, tcpOpen } from "../ports.js";
 import { loadOrCreateSecrets } from "../secrets.js";
 import { defaultDataDir } from "../paths.js";
+import { PASSTHROUGH_ENV } from "../index.js";
 
 describe("ports", () => {
   it("freePort returns a bindable port", async () => {
@@ -41,6 +42,16 @@ describe("secrets", () => {
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(first);
     // 0600 — the pg password and auth secret must not be world-readable.
     expect(statSync(file).mode & 0o777).toBe(0o600);
+  });
+});
+
+describe("the environment the server is given", () => {
+  it("has every bound that the docs offer for runs nobody is watching", () => {
+    const docs = readFileSync(new URL("../../../../../docs/RUNTIME.md", import.meta.url), "utf8");
+    const section = docs.split("### Runs nobody is watching")[1].split("\n### ")[0];
+    const names = [...section.matchAll(/^\| `([A-Z_]+)` \|/gm)].map((m) => m[1]);
+    expect(names).toEqual(["UNATTENDED_RUN_LIMIT_MS", "UNATTENDED_REPLY_CHARS"]);
+    expect(PASSTHROUGH_ENV).toEqual(expect.arrayContaining(names));
   });
 });
 

@@ -19,9 +19,16 @@
  * slot when the backend has one (`slotBesideRun`), and otherwise the run
  * pauses at a step boundary and lends it its own.
  *
+ * Nothing here is decided by the clock alone. A slow model, or a machine this
+ * run shares with other conversations and with its own reviewer, makes every
+ * part of a run take longer and none of it worse, so a review waits for work
+ * to look at, is waited for however long it takes, and is never told how long
+ * anything took the model.
+ *
  * A run nobody is watching (a sub-agent, a routine) is reviewed whatever its
- * user's settings say, and has a ceiling on its working time besides: the one
- * bound here that no setting and no verdict lifts (`unattendedRunLimitMs`).
+ * user's settings say, and no one reply of it may run on for good
+ * (`unattendedReplyChars`). An operator can cap its working time besides
+ * (`unattendedRunLimitMs`).
  *
  * Everything that decides is pure and exported for the unit tests; the
  * `ProgressReviewer` class only sequences them for the engine.
@@ -50,6 +57,7 @@ import {
   type Todo,
 } from "@loxaic/types";
 import { randomUUID } from "node:crypto";
+import { RequestRefusedError } from "../../inference/request-refused.ts";
 import { jsonbSafe } from "./jsonb-safe.ts";
 import { PLAN_TOOL_NAME, SUBAGENT_TOOL_NAME } from "@loxaic/agent";
 import { MAX_THINKING_BUDGET_TOKENS, streamCompletion, textOfContent, type ChatMessage, type CompletionResult, type ThinkingBudget } from "../../inference/provider.ts";
@@ -81,13 +89,6 @@ export const DEFAULT_REVIEW_PROMPT = [
 // a review request by it.
 export { REVIEW_OUTPUT_CONTRACT };
 
-/** How long a review may take before it counts as no verdict. Read at call
- * time, so a test can shorten it. */
-export function reviewDeadlineMs(): number {
-  const raw = Number(process.env.REVIEW_DEADLINE_MS);
-  return Number.isFinite(raw) && raw > 0 ? raw : 5 * 60 * 1000;
-}
-
 /** The working time between reviews when the user has not chosen one: the
  * operator's `PROGRESS_CHECK_MS`, else 30 minutes. No lower bound, so a test
  * can set a few seconds; read at call time for the same reason. */
@@ -102,20 +103,38 @@ export function serverDefaultProgressCheckSteps(): number {
   return Number.isInteger(raw) && raw > 0 ? Math.min(raw, MAX_PROGRESS_CHECK_STEPS) : DEFAULT_PROGRESS_CHECK_STEPS;
 }
 
-/** The working time a run nobody is watching may take when the operator has
- * not said: four hours. */
-export const DEFAULT_UNATTENDED_RUN_LIMIT_MS = 4 * 60 * 60 * 1000;
+/**
+ * The most working time a sub-agent or a routine gets, when the operator sets
+ * one (`UNATTENDED_RUN_LIMIT_MS`); null, for none, when not. Past it the run is
+ * told to answer, whatever its reviews said and whatever its user's settings
+ * are.
+ *
+ * None by default: it was four hours, which a healthy run on a slow model, or
+ * on a machine it shares, can need. What a run has done says whether to stop
+ * it (the reviews), and a model that has gone silent is given up on for that
+ * (`INFERENCE_TIMEOUT_CEILING_MS`). Not a user setting on purpose. Read at
+ * call time.
+ */
+export function unattendedRunLimitMs(): number | null {
+  const raw = Number(process.env.UNATTENDED_RUN_LIMIT_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : null;
+}
 
 /**
- * The most working time a sub-agent or a routine gets: the operator's
- * `UNATTENDED_RUN_LIMIT_MS`, else four hours. Past it the run is told to
- * answer, whatever its reviews said and whatever its user's settings are — a
- * review is a model's opinion, and a run with nobody to press Stop needs one
- * bound that is not. Not a user setting on purpose. Read at call time.
+ * How much one reply of a run nobody is watching may write, thinking, words
+ * and calls together, before it is cut: the operator's `UNATTENDED_REPLY_CHARS`,
+ * else 400,000 characters, about 100,000 tokens.
+ *
+ * For the replies no check can reach: one going round in its answer, which
+ * nothing reviews, and any reply at all on a backend with no slot to spare,
+ * where a check waits for a step that never ends. Nobody is there to press
+ * Stop, and every other conversation on the machine queues behind it. Work and
+ * not time, so a slow model has as much room as a fast one. Read at call time,
+ * so a test can make it small.
  */
-export function unattendedRunLimitMs(): number {
-  const raw = Number(process.env.UNATTENDED_RUN_LIMIT_MS);
-  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_UNATTENDED_RUN_LIMIT_MS;
+export function unattendedReplyChars(): number {
+  const raw = Number(process.env.UNATTENDED_REPLY_CHARS);
+  return Number.isFinite(raw) && raw > 0 ? raw : 400_000;
 }
 
 /** Stored values made safe, on read as well as on write: the columns are
@@ -164,15 +183,34 @@ export function reviewsOn(prefs: Pick<ReviewPrefs, "enabled">, unattended: boole
 
 interface DueInput {
   stepsSinceReview: number;
+  /** Characters written since the last review, thinking, words and tool calls
+   * together, a reply still being written included. */
+  charsSinceReview: number;
   workedMsSinceReview: number;
   everyMs: number;
   everySteps: number;
 }
 
-/** Which cadence makes a review due, if either: `everyMs` of working time or
- * `everySteps` steps since the last one. Time is named when both do. */
+/** The steps that are enough work for the time cadence to look at. */
+export const TIME_REVIEW_STEPS = 10;
+
+/**
+ * Whether a run has done enough since its last review for time to make the
+ * next one due: half its step cadence, `TIME_REVIEW_STEPS` at most, or as much
+ * writing as a long reply. Time alone used to, and on a busy machine reviewed
+ * a run after two or three steps, or while its prompt was still being read:
+ * every review that then ran out of time, and the "89 minutes and 5 steps"
+ * that called a run stuck, came of that.
+ */
+function enoughToReview(input: Pick<DueInput, "stepsSinceReview" | "charsSinceReview" | "everySteps">): boolean {
+  return input.stepsSinceReview >= Math.min(TIME_REVIEW_STEPS, Math.ceil(input.everySteps / 2)) || input.charsSinceReview >= REPLY_REVIEW_CHARS;
+}
+
+/** Which cadence makes a review due, if either: `everyMs` of working time with
+ * enough done in it, or `everySteps` steps since the last one. Time is named
+ * when both do. */
 export function reviewTrigger(input: DueInput): "time" | "steps" | null {
-  if (input.workedMsSinceReview >= input.everyMs) return "time";
+  if (input.workedMsSinceReview >= input.everyMs && enoughToReview(input)) return "time";
   return input.stepsSinceReview >= input.everySteps ? "steps" : null;
 }
 
@@ -327,8 +365,9 @@ export function answerOverdue(reply: { text: string; thinking: string }, budget:
  *
  * - `<tool_call>…</tool_call>` blocks, whatever is inside (Qwen and Hermes
  *   templates: JSON or `<function=…>`), any number of them;
- * - one left open at the end, as a reply cut at its token limit leaves it;
  * - bare `<function=name>…</function>` blocks;
+ * - one of either left open at the end, as a reply cut at its limit leaves it
+ *   (`cutInside`);
  * - `[TOOL_CALLS]name[ARGS]{…}` and `[TOOL_CALLS][{…}]` (Mistral templates),
  *   any number of them, one cut short included.
  *
@@ -352,17 +391,20 @@ export function onlyToolCallMarkup(text: string): boolean {
     }
     // Whichever comes first is the call: another mark inside it is an argument.
     const at = Math.min(...next);
-    if (text.slice(pos, at).trim() !== "") return false;
+    const between = text.slice(pos, at).trim();
+    // After a call, the start of another's mark is a reply cut inside it.
+    if (between !== "") return pos > 0 && at === Infinity && CALL_MARKS.some((mark) => mark.startsWith(between));
     if (at === Infinity) return true;
     if (at === next[0]) {
+      // After a call, a name with nothing behind it is the next one cut short.
+      CUT_NAME.lastIndex = at + CALL_MARK.length;
+      if (pos > 0 && CUT_NAME.test(text)) return true;
       pos = bracketCallEnd(text, at);
       continue;
     }
-    const wrapped = at === next[1];
-    const close = wrapped ? "</tool_call>" : "</function>";
+    const close = at === next[1] ? "</tool_call>" : "</function>";
     const end = text.indexOf(close, at);
-    // Left open by a reply cut at its token limit.
-    if (end < 0) return wrapped;
+    if (end < 0) return cutInside(text, at);
     pos = end + close.length;
   }
 }
@@ -374,6 +416,37 @@ export function onlyToolCallMarkup(text: string): boolean {
 const CALL_MARK = "[TOOL_CALLS]";
 
 const CALL_MARKS = [CALL_MARK, "<tool_call>", "<function="];
+
+const CUT_NAME = /\s*[\w.-]+\s*$/y;
+
+/**
+ * Whether the `<tool_call>` or `<function=` call at `at`, which never closes,
+ * was cut short. The other way to get one is a model that forgot the closing
+ * tag and went on to its answer, which must not be lost: so what follows the
+ * last part that did close (an argument, a function, its JSON) has to be more
+ * of a call.
+ *
+ * With no such part, a `<tool_call>` is taken for cut, as other templates write
+ * other things in one, and a `<function=name>` only before its arguments.
+ */
+function cutInside(text: string, at: number): boolean {
+  let from = -1;
+  for (const tag of ["</parameter>", "</function>"]) {
+    const closed = text.lastIndexOf(tag);
+    if (closed > at) from = Math.max(from, closed + tag.length);
+  }
+  if (from < 0) {
+    CALL_OPEN.lastIndex = at;
+    from = at + (CALL_OPEN.exec(text)?.[0].length ?? 0);
+    if (text[from] === "{" || text[from] === "[") from = jsonEnd(text, from);
+    else if (text.startsWith("<tool_call>", at)) return true;
+  }
+  const rest = text.slice(from).trim();
+  return CALL_TAGS.some((tag) => tag.startsWith(rest)) || NEXT_PART.test(rest);
+}
+const CALL_OPEN = /(?:<tool_call>\s*)?(?:<function=[\w.-]+>\s*)?/y;
+const CALL_TAGS = ["<tool_call>", "<function=", "<parameter=", "</function>", "</tool_call>"];
+const NEXT_PART = /^<(?:tool_call>|(?:function|parameter)=[\w.-]*(?:>|$))/;
 
 /** Where the `[TOOL_CALLS]` call at `at` ends. Its arguments are JSON, which
  * can hold brackets in its strings, so their end is found by reading them: a
@@ -559,6 +632,7 @@ const REPLY_MIDDLE_CHARS = 1_200;
 const REPLY_END_CHARS = 3_000;
 const CALL_START_CHARS = 1_000;
 const CALL_END_CHARS = 2_000;
+const EARLIER_CALLS_SHOWN = 8;
 
 /** Head and tail of a long string, so both the ask and its end survive. */
 export function clip(text: string, max: number): string {
@@ -706,12 +780,13 @@ export function reviewTask(entries: readonly TaskEntry[]): string {
   if (!latest) return "";
   // Set off line by line: a skill can come with a repository, and a heading in
   // it must not read as a section of the digest.
-  const skill = (text: string, max: number): string => `The skill that message invokes says:\n${clip(text.trim(), max).replace(/^/gm, "> ")}`;
+  const skill = (text: string, max: number): string => `The skill that message invokes says:\n${quotedProse(clip(text.trim(), max))}`;
   const parts = [clip(latest.text.trim(), LATEST_ASK_CHARS)];
   if (latest.skill?.trim()) parts.push(skill(latest.skill, SKILL_CHARS));
   if (latest.text.trim() === PLAN_ACCEPTED_MESSAGE) {
     const plan = entries.slice(0, entries.indexOf(latest)).reverse().find((e) => e.plan?.trim())?.plan;
-    if (plan) parts.push(`The plan that message accepts:\n${clip(plan.trim(), PLAN_CHARS)}`);
+    // The agent's own words, like the rest of what it wrote.
+    if (plan) parts.push(`The plan that message accepts:\n${quotedProse(clip(plan.trim(), PLAN_CHARS))}`);
   }
   const first = typed[0];
   if (first !== latest) {
@@ -794,17 +869,35 @@ function resultForReview(call: DigestStep["calls"][number]): string {
   return call.location === "shared" ? LOCATION_SHARED_ELSEWHERE : LOCATION_NOT_SHARED_ELSEWHERE;
 }
 
-/** Tool output inside the digest, marked off as someone else's words. The
- * marks themselves are taken out of the text, so it cannot close its own. */
+/** Everything a model may read as the start of a new line. */
+const LINE_BREAKS = /[\n\r\v\f\u0085\u2028\u2029]+/;
+
+/** Words inside the digest that are not Loxaic's own, marked off. The marks
+ * themselves are taken out of the text, so it cannot close its own quote, and
+ * it is put on one line, so nothing in it can stand as a heading or an entry
+ * of the digest: an agent that repeats a page it read writes the page's words.
+ * Only its line breaks go. A file being written keeps its indentation: squeezed,
+ * a real reviewer took a healthy data file for a loop far more often. */
 function quoted(text: string): string {
-  return `«${text.replace(/[«»]/g, "'")}»`;
+  const line = text.split(LINE_BREAKS).map((l) => l.trim()).filter(Boolean).join(" ");
+  return `«${line.replace(/[«»]/g, "'")}»`;
+}
+
+/** The run's own prose, marked off as `quoted` does but left in its paragraphs:
+ * every line opens with a mark, so none can stand as a heading or an entry.
+ * Run together on one line, a real reviewer stopped a run well before it had
+ * when it could see the paragraphs. `cut` says which end is not the text's own. */
+function quotedProse(text: string, cut: { before?: boolean; after?: boolean } = {}): string {
+  const lines = text.replace(/[«»]/g, "'").trim().split(LINE_BREAKS).map((l) => l.trimEnd()).filter(Boolean);
+  return `${cut.before ? "[…] " : ""}«${lines.join("\n")}»${cut.after ? " […]" : ""}`.replace(/^/gm, "> ");
 }
 
 /**
  * What the reviewer reads. Bounded whatever the run did: every part has its
  * own budget, so a run at 180K tokens still yields a digest of a few thousand.
- * What a tool was given and gave back is quoted, never bare: a web page, a file
- * or whatever serves the model can have written it (see REVIEW_OUTPUT_CONTRACT).
+ * What the run wrote and what its tools gave back is quoted, never bare: a web
+ * page, a file or whatever serves the model can have worded it (see
+ * REVIEW_OUTPUT_CONTRACT).
  */
 export function reviewDigest(input: {
   task: string;
@@ -830,7 +923,10 @@ export function reviewDigest(input: {
       ? "## Task (handed to this agent by another agent, which is waiting for its report)"
       : "## Task (the user's latest message)",
   );
-  out.push(clip(input.task.trim(), TASK_CHARS) || "(empty)");
+  // A person's words stand as they are. A sub-agent's task is another agent's,
+  // and can repeat a page that one read.
+  const task = clip(input.task.trim(), TASK_CHARS);
+  out.push(task ? (input.subagent ? quotedProse(task) : task) : "(empty)");
   out.push("");
   out.push("## So far");
   // Work, never minutes: how long a run took says as much about the machine as
@@ -839,7 +935,7 @@ export function reviewDigest(input: {
   if (input.contextTokens != null) out.push(`- context: about ${String(input.contextTokens)} tokens`);
   if (work.todos && work.todos.length > 0) {
     out.push(`- ${work.todosInherited ? "a todo list left from an earlier message, which may have nothing to do with this task" : "its todo list"}, ${String(todosDone(work.todos))} of ${String(work.todos.length)} done:`);
-    for (const t of work.todos.slice(0, TODOS_SHOWN)) out.push(`  - [${t.status}] ${clip(t.text.replace(/\s+/g, " ").trim(), NAME_CHARS)}`);
+    for (const t of work.todos.slice(0, TODOS_SHOWN)) out.push(`  - [${t.status}] ${quoted(clip(t.text.replace(/\s+/g, " ").trim(), NAME_CHARS))}`);
     if (work.todos.length > TODOS_SHOWN) out.push(`  - and ${String(work.todos.length - TODOS_SHOWN)} more`);
   }
   if (work.files.size > 0) {
@@ -853,14 +949,19 @@ export function reviewDigest(input: {
   const earlier = input.earlier.slice(-DIGEST_PAST_REVIEWS);
   if (earlier.length > 0) {
     out.push("## Earlier checks on this run, oldest first");
+    // A reason is the reviewer's own, but written right after reading pages and
+    // tool output that can have worded it: bare, it would read as Loxaic's record.
     earlier.forEach((past, i) => {
       const told = past.action === "steer" ? ", redirected" : past.action === "answer" ? ", stopped" : "";
       out.push(
-        `- after step ${String(past.step)}: ${past.verdict ?? "the check failed"}${told}` + (past.reason ? ` — ${clip(past.reason, PAST_REASON_CHARS)}` : ""),
+        `- after step ${String(past.step)}: ${past.verdict ?? "the check failed"}${told}` + (past.reason ? ` — ${quoted(clip(past.reason, PAST_REASON_CHARS))}` : ""),
       );
       if (past.action !== "steer") return;
-      const next = earlier.at(i + 1);
-      out.push(`  ${next ? "Before the next check" : "Since then"}, ${whatFollowed(work, past, next ?? { step: work.step, done: work.finished })}.`);
+      // One that failed looked at nothing, so what followed runs on past it.
+      const after = earlier.slice(i + 1);
+      const next = after.find((p) => p.verdict !== null);
+      const until = !next ? "Since then" : next === after[0] ? "Before the next check" : "Before the next check that gave a verdict";
+      out.push(`  ${until}, ${whatFollowed(work, past, next ?? { step: work.step, done: work.finished })}.`);
     });
     out.push("");
   }
@@ -881,7 +982,7 @@ export function reviewDigest(input: {
   if (said.trim()) {
     out.push("");
     out.push("## Its latest words to the user");
-    out.push(clip(said.trim(), TEXT_CHARS));
+    out.push(quotedProse(clip(said.trim(), TEXT_CHARS)));
   }
   if (live) {
     // A reply can go round in its own thinking for an hour without calling a
@@ -894,7 +995,7 @@ export function reviewDigest(input: {
     out.push(
       `## The reply it is writing now: step ${String(work.step + 1)}, ` +
         `${String(t.length)} characters of thinking, ${call ? `now writing a call to ${call.tool}` : "no tool call yet"}` +
-        (before.length > 0 ? `, after ${plural(before.length, "call")} in the same reply (${callNames(before)}), none of them run yet` : ""),
+        (before.length > 0 ? `, after ${plural(before.length, "call")} in the same reply, none of them run yet` : ""),
     );
     // Three excerpts can each land on different words of a reply that is
     // going round between two paragraphs; this cannot.
@@ -903,15 +1004,20 @@ export function reviewDigest(input: {
       out.push(`${String(Math.round(repeated * 100))}% of this reply repeats, word for word, something it wrote earlier in the same reply.`);
     }
     if (t.length <= REPLY_START_CHARS + REPLY_MIDDLE_CHARS + REPLY_END_CHARS) {
-      out.push(t || "(nothing yet)");
+      out.push(t ? quotedProse(t) : "(nothing yet)");
     } else {
       const mid = Math.floor((t.length - REPLY_MIDDLE_CHARS) / 2);
       out.push("### How its thinking began");
-      out.push(`${t.slice(0, REPLY_START_CHARS)} […]`);
+      out.push(quotedProse(t.slice(0, REPLY_START_CHARS), { after: true }));
       out.push("### Its thinking half way through");
-      out.push(`[…] ${t.slice(mid, mid + REPLY_MIDDLE_CHARS)} […]`);
+      out.push(quotedProse(t.slice(mid, mid + REPLY_MIDDLE_CHARS), { before: true, after: true }));
       out.push("### Its thinking now");
-      out.push(`[…] ${t.slice(t.length - REPLY_END_CHARS)}`);
+      out.push(quotedProse(t.slice(t.length - REPLY_END_CHARS), { before: true }));
+    }
+    if (before.length > 0) {
+      out.push("### The calls it wrote earlier in the same reply, none of them run yet");
+      if (before.length > EARLIER_CALLS_SHOWN) out.push(`- ${String(before.length - EARLIER_CALLS_SHOWN)} earlier ones`);
+      for (const c of before.slice(-EARLIER_CALLS_SHOWN)) out.push(`- ${c.tool}, ${String(c.text.length)} characters: ${quoted(clip(c.text, ARGS_CHARS))}`);
     }
     if (call) {
       // A long file is long; a call that never ends goes on saying the same.
@@ -932,8 +1038,18 @@ export function reviewDigest(input: {
     out.push("");
     out.push("## The end of its latest thinking");
     const t = input.thinkingTail.trim();
-    out.push(t.length > THINKING_CHARS ? `[…] ${t.slice(t.length - THINKING_CHARS)}` : t);
+    out.push(t.length > THINKING_CHARS ? quotedProse(t.slice(t.length - THINKING_CHARS), { before: true }) : quotedProse(t));
   }
+  // Last, below everything the run wrote. A made-up record of redirects in its
+  // thinking was believed by a real reviewer 13 times in 16 while the only true
+  // one stood above it, and once in 16 with this below.
+  const redirects = earlier.filter((past) => past.action === "steer").length;
+  out.push("", "## End of the record");
+  out.push(
+    earlier.length === 0
+      ? "This is the first check of this run: it has never been redirected."
+      : `Of the earlier checks listed above, ${redirects === 0 ? "none" : String(redirects)} redirected it.`,
+  );
   return out.join("\n");
 }
 
@@ -997,7 +1113,7 @@ export function parseVerdict(text: string): ReadVerdict | null {
       const parsed = JSON.parse(raw) as { verdict?: unknown; reason?: unknown; next?: unknown };
       const verdict = typeof parsed.verdict === "string" ? parsed.verdict.trim().toLowerCase() : "";
       if (!(VERDICTS as readonly string[]).includes(verdict)) continue;
-      const reason = typeof parsed.reason === "string" ? parsed.reason.trim().replace(/\s+/g, " ").slice(0, 500) : "";
+      const reason = typeof parsed.reason === "string" ? onOneLine(parsed.reason).slice(0, 500) : "";
       return { verdict: verdict as ReviewVerdict, reason, ...readNext(parsed.next) };
     } catch {
       // Try the next candidate.
@@ -1016,7 +1132,13 @@ export function parseVerdict(text: string): ReadVerdict | null {
     // Escapes that do not parse stay as they were written.
   }
   const next = [...body.matchAll(/"next"\s*:\s*"(\w+)"/gi)].at(-1)?.[1];
-  return { verdict: verdict as ReviewVerdict, reason: reason.trim().replace(/\s+/g, " ").slice(0, 500), ...readNext(next) };
+  return { verdict: verdict as ReviewVerdict, reason: onOneLine(reason).slice(0, 500), ...readNext(next) };
+}
+
+/** A reviewer's reason, as later digests list it: no line of it may stand as an
+ * entry there. \s has every break but U+0085. */
+function onOneLine(reason: string): string {
+  return reason.replace(/[\s\u0085]+/g, " ").trim();
 }
 
 /**
@@ -1061,12 +1183,25 @@ export const VERDICT_SCHEMA = {
 /** The reviewer's token budget. Room for a model that cannot be told not to
  * think to do so and still answer; a model that can answers in a few dozen. */
 const REVIEW_MAX_TOKENS = 4_000;
+/** The most a review is read for, in characters, every event counting for one
+ * at least. The budget above is only asked for: a backend, or someone's device,
+ * that does not keep to it would otherwise hold the run, or its next check, for
+ * good. Sixteen characters to a token, which no reply that kept to it reaches. */
+const REVIEW_MAX_READ = REVIEW_MAX_TOKENS * 16;
+/** How soon a backend that will not take a request says so, where its error
+ * does not say that is what it is. */
+const REFUSED_WITHIN_MS = 60_000;
 /** The most reviews in a row a chosen model that keeps failing sits out. */
 const MOST_SAT_OUT = 8;
+/** Why a pause was ended, where its check still has to say so. */
+const SWITCHED_OFF = "switched off";
 
 /**
  * Sends one review and reads its verdict. `read` is null for no verdict: the
- * deadline passed, the request failed, or the reply could not be read.
+ * request failed, or the reply could not be read. It is waited for however long
+ * it takes: how much it may write is what ends it (`REVIEW_MAX_TOKENS`, and
+ * `REVIEW_MAX_READ` behind that), at any speed, and one starved by another
+ * conversation on its machine is late and not wrong.
  * `result` is the finished request, for its usage record. Never throws.
  */
 export async function reviewRun(input: {
@@ -1078,7 +1213,7 @@ export async function reviewRun(input: {
   capsThinking?: boolean;
   signal: AbortSignal;
 }): Promise<{ read: ReadVerdict | null; result: CompletionResult | null }> {
-  const signal = AbortSignal.any([input.signal, AbortSignal.timeout(reviewDeadlineMs())]);
+  const { signal } = input;
   let text = "";
   let reasoning = "";
   let result: CompletionResult | null = null;
@@ -1088,6 +1223,8 @@ export async function reviewRun(input: {
   // a whole verdict 64 times in 64. A backend that refuses the field is asked
   // once more without it.
   for (const constrained of [true, false]) {
+    const askedAt = Date.now();
+    let taken = 0;
     text = "";
     reasoning = "";
     try {
@@ -1107,11 +1244,20 @@ export async function reviewRun(input: {
           result = event.result;
           text = event.result.content || text;
         }
+        taken += Math.max(1, event.type === "delta" || event.type === "thinking" ? event.content.length : 0);
+        // Leaving the loop ends the request.
+        if (taken > REVIEW_MAX_READ && !result) {
+          console.warn(`progress review failed: ${input.model} wrote far past the ${String(REVIEW_MAX_TOKENS)} tokens it was given`);
+          return { read: null, result };
+        }
       }
       break;
     } catch (err) {
       if (signal.aborted) return { read: null, result };
-      if (constrained) continue;
+      // A backend that had to load the model first can refuse late, and says
+      // so. Any other failure is taken for a refusal only when it came at once:
+      // one that had been working would only work on it again.
+      if (constrained && (err instanceof RequestRefusedError || Date.now() - askedAt < REFUSED_WITHIN_MS)) continue;
       console.warn(`progress review failed: ${(err as Error).message}`);
       return { read: null, result };
     }
@@ -1125,7 +1271,8 @@ export interface ReviewDecision {
   verdict: ReviewVerdict | null;
   reason: string;
   action: ReviewAction;
-  /** The working-time ceiling, not a verdict: no switch withdraws it. */
+  /** A limit and not a verdict (the working-time ceiling, or a reply cut for
+   * its size): no switch withdraws it, and it cuts an answer too. */
   forced?: boolean;
 }
 
@@ -1137,7 +1284,7 @@ export interface ReviewDecision {
  */
 export interface ReviewRecord {
   id: string;
-  /** Null for the ceiling, which is no review call. */
+  /** Null when no model was asked: the ceiling, or a reply cut for its size. */
   mode: ReviewMode | null;
   trigger: ReviewTrigger;
   /** The run's steps, working time and newest row when it started. */
@@ -1151,9 +1298,9 @@ export interface ReviewRecord {
   action: ReviewAction;
   forced: boolean;
   digest: string;
-  /** The finished request; null when it never finished, and for the ceiling. */
+  /** The finished request; null when it never finished or none was sent. */
   result: CompletionResult | null;
-  /** The model that was asked; null for the ceiling, which asked none. */
+  /** The model that was asked; null when none was. */
   model: string | null;
 }
 
@@ -1266,13 +1413,19 @@ function sawEnough(seen: number, size: number): boolean {
   return seen >= LONG_CALL_CHARS || seen === size;
 }
 
+/** How much a reply still being written has written, every call of it: the size
+ * of the one being written starts again with each. */
+export function liveChars(reply: LiveRequest): number {
+  return reply.thinking.length + reply.text.length + (reply.calls ?? []).reduce((sum, call) => sum + call.text.length, 0);
+}
+
 /** How soon a look that could do nothing is tried again. */
 const RECHECK_MS = 30_000;
 /** How often a streaming reply's size is looked at. */
 const REPLY_POLL_MS = 10_000;
 
 /** A decision the run has not been given yet, and the check it came from (none
- * for the ceiling's): `asked` is where the run stood when that was asked for. */
+ * for the ceiling's; the cut itself for a reply cut for its size): `asked` is where the run stood when that was asked for. */
 interface Pending {
   decision: ReviewDecision;
   review?: { past: PastReview; record: ReviewRecord } & Omit<Ask, "messages">;
@@ -1327,6 +1480,10 @@ export class ProgressReviewer {
   private stepsDone = 0;
   private stepsAtLast = 0;
   private workedAtLast = 0;
+  /** Characters written by every request that has ended, a cut one included,
+   * and by the last review. */
+  private written = 0;
+  private writtenAtLast = 0;
   /** Whether this run has been told to change approach, and no check since has
    * found it getting on. Set when it is told, not when that is decided. */
   private warned = false;
@@ -1354,10 +1511,17 @@ export class ProgressReviewer {
   private readonly subagents: number[] = [];
   private readonly earlier: PastReview[] = [];
   private inFlight: Promise<void> | null = null;
+  /** The review beside the run, for its card if the run is told to answer first:
+   * its record so far, and then the one being written (`saved`). */
+  private underWay: { record: ReviewRecord; saved: boolean } | null = null;
   private ready: Pending | null = null;
   private readonly cancel = new AbortController();
   private disposed = false;
   private limitSaid = false;
+  /** The steps it had finished when a reply of it was last cut for its size. */
+  private cutAtStep: number | null = null;
+  /** Whether one was since the last check. */
+  private cutSinceCheck = false;
   private retryAt = 0;
   /** The chosen reviewer when it last gave no answer. It sits out the next
    * review, and one more each time in a row it fails: a hiccup costs one
@@ -1386,6 +1550,9 @@ export class ProgressReviewer {
       unattended: boolean;
       /** The working-time ceiling of an unattended run; null for none. */
       limitMs: number | null;
+      /** The most one reply may write (`unattendedReplyChars`); null for a run
+       * that someone is there to stop. */
+      replyChars: number | null;
       task: string;
       /** The todo list the run starts with: one from an earlier turn. */
       todos?: readonly Todo[] | null;
@@ -1400,6 +1567,8 @@ export class ProgressReviewer {
       workedMs: () => number;
       /** The per-conversation switch, read live. */
       switchedOff: () => boolean;
+      /** Be told when that switch changes; returns the way to stop. */
+      onSwitch?: (listener: () => void) => () => void;
       /** A finished review request, for its usage record. */
       onUsage?: (result: CompletionResult, model: string) => void;
       /** The run's stream, named on every review's card. */
@@ -1518,7 +1687,7 @@ export class ProgressReviewer {
    * What the check watched being written is not new: its verdict is on that very
    * call, which only happened to end first. The newest call of the reply it was
    * shown, that is, and enough of it (`sawEnough`); of the ones before it was
-   * given only the names, and one that came after it knows nothing of. One it
+   * given only a few hundred characters of each, and one that came after it knows nothing of. One it
    * saw enough of but not the end is "partly" new: it may redirect the run for
    * that, and not stop it.
    */
@@ -1598,7 +1767,7 @@ export class ProgressReviewer {
   /**
    * Whether the check behind the waiting decision saw what a cut would lose.
    *
-   * Of the calls before the newest it was told only the names, so a long one
+   * Of each call before the newest it was shown a few hundred characters, so a long one
    * keeps the whole reply: that can be the very file the run was told to write.
    * The newest counts once the check had enough of it to judge: its first line
    * says nothing of the file that follows. A fixed size and not its growth
@@ -1658,24 +1827,49 @@ export class ProgressReviewer {
     if (limitMs === null || this.limitSaid || workedMs < limitMs) return null;
     this.limitSaid = true;
     const reason = `This ${this.opts.subagent ? "sub-agent" : "routine"} has been working for ${minutes(limitMs)}, the most a run nobody is watching gets.`;
-    // No model was asked, but the run is told to answer all the same: it gets
-    // a record and a card like any review, so the thread says why it ended.
-    const now = Date.now();
-    const record: ReviewRecord = {
-      ...this.startOf(null, "limit", workedMs, null),
-      startedAt: now,
-      endedAt: now,
-      verdict: null,
-      reason,
-      action: "answer",
-      forced: true,
-      digest: "",
-      result: null,
-    };
-    // Not awaited: this is called where a decision must be handed over at once.
-    void this.opts.onReview?.(record);
-    this.opts.emit({ kind: "run.review.end", verdict: null, reason, action: "answer", review: reviewCard(this.opts.streamId, record) });
+    this.recordUnasked("limit", workedMs, { verdict: null, reason, action: "answer", forced: true });
     return { verdict: null, reason, action: "answer", forced: true };
+  }
+
+  /**
+   * A reply of an unattended run that has written more than any one may
+   * (`unattendedReplyChars`): told to go another way, as a check would have it,
+   * and to answer only when the next reply does the same with not a step
+   * finished in between. What a step brings is a check's to judge.
+   *
+   * Recorded as a check that found it stuck in one reply, so the next one knows
+   * of it, and the thread says what happened on any version of the app.
+   */
+  private overLong(live: () => LiveRequest, workedMs: number): Pending | null {
+    const max = this.opts.replyChars;
+    if (max === null || this.ready?.decision.forced) return null;
+    const reply = live();
+    if (liveChars(reply) < max) return null;
+    const action = this.cutAtStep === this.stepsDone ? "answer" : "steer";
+    this.cutAtStep = this.stepsDone;
+    // Told something, like a run a check redirected: what it does with that is
+    // what the next check is for, and not the reply that was cut. Only the
+    // first time: a run that writes one such reply after another, with a step in
+    // between, would put off for good the check that can tell.
+    if (!this.cutSinceCheck) this.restartCadence();
+    this.cutSinceCheck = true;
+    const reason = `One reply ran to ${max.toLocaleString("en-US")} characters without coming to an end, the most one gets in a run nobody is watching.`;
+    const record = this.recordUnasked("in-reply", workedMs, { verdict: "stuck", reason, action, forced: false });
+    const past: PastReview = { ...this.point(), verdict: "stuck", action, reason };
+    const saw = { request: live, calls: reply.calls?.length ?? 0, newest: reply.calls?.at(-1)?.text.length ?? 0 };
+    return { decision: { verdict: "stuck", reason, action, forced: true }, review: { past, record, asked: this.stepsDone, saw, given: this.given, again: false, kept: false } };
+  }
+
+  /** A decision no model was asked for. It gets a record and a card like any
+   * review, so the thread says why the run was told something. Its record is
+   * not waited for: this is called where a decision must be handed over at
+   * once. */
+  private recordUnasked(trigger: ReviewTrigger, workedMs: number, said: Pick<ReviewRecord, "verdict" | "reason" | "action" | "forced">): ReviewRecord {
+    const now = Date.now();
+    const record: ReviewRecord = { ...this.startOf(null, trigger, workedMs, null), startedAt: now, endedAt: now, ...said, digest: "", result: null };
+    void this.opts.onReview?.(record);
+    this.emitEnd(record);
+    return record;
   }
 
   /** A review starting now: its id, and where the run stands. */
@@ -1710,7 +1904,10 @@ export class ProgressReviewer {
     const at = this.earlier.indexOf(past);
     if (at !== -1) this.earlier.splice(at, 1);
     this.earlier.push(past);
-    if (this.earlier.length > DIGEST_PAST_REVIEWS) this.earlier.shift();
+    if (this.earlier.length <= DIGEST_PAST_REVIEWS) return;
+    // One that failed goes first: it says nothing, and a row of them would push
+    // out the warning that the next reviewer has to weigh.
+    this.earlier.splice(Math.max(0, this.earlier.findIndex((p) => p.verdict === null)), 1);
   }
 
   private askFor(live: LiveRequest | null, request: (() => LiveRequest) | null = null): Ask {
@@ -1770,6 +1967,10 @@ export class ProgressReviewer {
    * decision interrupts whatever it is writing by then. */
   private startBeside(to: ReviewModel, spare: { release(): void }, ask: Ask, trigger: ReviewTrigger, workedMs: number): void {
     const start = this.announce("alongside", trigger, workedMs, to.model);
+    this.underWay = {
+      record: { ...start, endedAt: 0, verdict: null, reason: "The run was told to answer before this check had a verdict.", action: "none", forced: false, digest: textOfContent(ask.messages[1]?.content ?? ""), result: null },
+      saved: false,
+    };
     this.inFlight = this.review(to, ask, start)
       .then((decision) => {
         if (this.isDisposed()) return;
@@ -1793,6 +1994,7 @@ export class ProgressReviewer {
       .finally(() => {
         spare.release();
         this.inFlight = null;
+        this.underWay = null;
       });
   }
 
@@ -1810,8 +2012,7 @@ export class ProgressReviewer {
     if (over) return over;
     if (this.inFlight || !this.on || this.opts.switchedOff()) return null;
     const trigger = reviewTrigger({
-      stepsSinceReview: this.stepsDone - this.stepsAtLast,
-      workedMsSinceReview: workedMs - this.workedAtLast,
+      ...this.sinceReview(workedMs, 0),
       everyMs: this.opts.prefs.everyMs,
       everySteps: this.opts.prefs.everySteps,
     });
@@ -1820,7 +2021,7 @@ export class ProgressReviewer {
     const { to, spare } = await this.reviewerFor(true);
     // Through calls: the checks above narrowed the fields, and the await is
     // exactly when the run can end or a look mid-reply can start a review.
-    if (this.isDisposed() || this.reviewing()) {
+    if (this.isDisposed() || this.reviewing() || this.opts.switchedOff()) {
       spare?.release();
       return null;
     }
@@ -1829,8 +2030,43 @@ export class ProgressReviewer {
       return null;
     }
     if (!worthPausingFor(trigger, this.contextTokens)) return null;
-    this.hold(await this.review(to, ask, this.announce("paused", trigger, workedMs, to.model)));
+    const cut = this.pauseEnds();
+    this.hold(await this.review(to, ask, this.announce("paused", trigger, workedMs, to.model), cut.signal).finally(cut.clear));
+    // The time it took was the run's own.
+    const spent = this.isDisposed() ? null : this.overLimit(this.opts.workedMs());
+    if (spent) this.hold({ decision: spent });
     return this.takeReady();
+  }
+
+  /** What ends the pause before the check does. The run has used up the working
+   * time its operator gives it: it has no request of its own being watched. Or
+   * checks were switched off, by someone who wants it to carry on now. */
+  private pauseEnds(): { signal: AbortSignal; clear: () => void } {
+    const { limitMs } = this.opts;
+    const at = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const arm = (): void => {
+      if (limitMs === null || this.limitSaid) return;
+      const left = limitMs - this.opts.workedMs();
+      if (left <= 0) {
+        at.abort();
+        return;
+      }
+      // Looked at again each minute: a wait the run is not charged for moves it.
+      timer = setTimeout(arm, Math.min(left, 60_000));
+      timer.unref();
+    };
+    arm();
+    const unwatch = this.opts.onSwitch?.(() => {
+      if (this.opts.switchedOff()) at.abort(SWITCHED_OFF);
+    });
+    return {
+      signal: at.signal,
+      clear: () => {
+        unwatch?.();
+        if (timer) clearTimeout(timer);
+      },
+    };
   }
 
   /**
@@ -1846,13 +2082,16 @@ export class ProgressReviewer {
    *
    * Only while the reply is thinking or writing a call. Once it has written a
    * word of its answer (`answerStarted`) no review starts on it, and a verdict
-   * already on its way does not cut it: the ceiling alone still does.
+   * already on its way does not cut it: the ceiling still does, and so does the
+   * most one reply of an unattended run may write (`overLong`).
    */
   watchRequest(live: () => LiveRequest): () => void {
     this.watched = live;
     this.replied = live;
     const unwatch = (): void => {
-      if (this.watched === live) this.watched = null;
+      if (this.watched !== live) return;
+      this.watched = null;
+      this.written += liveChars(live());
     };
     // Nothing a look could do: no timer at all.
     if (!this.on && this.opts.limitMs === null) return unwatch;
@@ -1881,12 +2120,24 @@ export class ProgressReviewer {
     };
   }
 
+  /** What the run has done since its last review, `live` characters of a reply
+   * still being written included. */
+  private sinceReview(workedMs: number, live: number): Pick<DueInput, "stepsSinceReview" | "workedMsSinceReview" | "charsSinceReview"> {
+    return {
+      stepsSinceReview: this.stepsDone - this.stepsAtLast,
+      workedMsSinceReview: workedMs - this.workedAtLast,
+      charsSinceReview: this.written + live - this.writtenAtLast,
+    };
+  }
+
   /** How long until there could be something to do mid-reply. */
   private nextLookMs(): number {
     const worked = this.opts.workedMs();
     const waits: number[] = [];
     if (this.opts.limitMs !== null && !this.limitSaid) waits.push(this.opts.limitMs - worked);
-    if (this.on) waits.push(this.opts.prefs.everyMs - (worked - this.workedAtLast));
+    // Once the time is up it is work that is waited for, which the size poll sees.
+    const left = this.opts.prefs.everyMs - (worked - this.workedAtLast);
+    if (this.on && left > 0) waits.push(left);
     const soonest = waits.length > 0 ? Math.min(...waits) : RECHECK_MS;
     // Never longer than a size poll while reviews are on: how much a reply
     // has written is only known by looking.
@@ -1900,6 +2151,13 @@ export class ProgressReviewer {
     const over = this.overLimit(workedMs);
     if (over) {
       this.hold({ decision: over });
+      this.interrupt?.();
+      return;
+    }
+    // Before anything a check waits for: this is for what no check reaches.
+    const long = this.overLong(live, workedMs);
+    if (long) {
+      this.hold(long);
       this.interrupt?.();
       return;
     }
@@ -1918,9 +2176,13 @@ export class ProgressReviewer {
       // verdict takes this one's place.
       if (!now.calls?.length || this.sawCalls(now, live)) return;
     }
-    // Every call: the size of the one being written starts again with each.
-    const written = now.thinking.length + (now.calls ?? []).reduce((sum, call) => sum + call.text.length, 0);
-    const timeDue = workedMs - this.workedAtLast >= this.opts.prefs.everyMs;
+    // Its size is what it has written without saying anything: no words.
+    const all = liveChars(now);
+    const written = all - now.text.length;
+    // The step cadence is for a step's end: a reply being written is one step.
+    // Nor is a reply that has only begun looked at for the one cut before it.
+    const begun = this.cutAtStep !== this.stepsDone || all >= REPLY_REVIEW_CHARS;
+    const timeDue = all > 0 && begun && reviewTrigger({ ...this.sinceReview(workedMs, all), everyMs: this.opts.prefs.everyMs, everySteps: this.opts.prefs.everySteps }) === "time";
     const due = timeDue || replyReviewDue(written, seen.chars);
     if (!due) return;
     // Due. Where nothing can be done about it just now, look again in a while.
@@ -1942,21 +2204,22 @@ export class ProgressReviewer {
     this.startBeside(to, spare, ask, timeDue ? "time" : "in-reply", workedMs);
   }
 
-  private async review(to: ReviewModel, { messages, ...about }: Ask, start: ReviewStart): Promise<Pending> {
+  private async review(to: ReviewModel, { messages, ...about }: Ask, start: ReviewStart, cut?: AbortSignal): Promise<Pending> {
     const nothing: Pending = { decision: { verdict: null, reason: "", action: "none" } };
-    const signal = AbortSignal.any([this.opts.runSignal, this.cancel.signal]);
+    const signal = AbortSignal.any([this.opts.runSignal, this.cancel.signal, ...(cut ? [cut] : [])]);
     const { read, result } = await reviewRun({ userId: this.opts.userId, model: to.model, messages, thinking: to.thinking, capsThinking: to.capsThinking, signal });
     // Real tokens whatever became of the run meanwhile.
     if (result) this.opts.onUsage?.(result, to.model);
     const verdict = read?.verdict ?? null;
     // A chosen reviewer that gave no answer leaves the next review to the
     // run's own model.
-    const pickFailed = read === null && to.model !== this.opts.own.model;
-    this.notePick(to.model, pickFailed);
-    const reason = read?.reason ?? (pickFailed ? "The model chosen for reviews gave no answer, so the next check uses the run's own model." : "");
+    const off = !read && cut?.reason === SWITCHED_OFF && !this.opts.runSignal.aborted;
+    const pickFailed = read === null && !off && to.model !== this.opts.own.model;
+    if (!off) this.notePick(to.model, pickFailed);
+    const reason = off ? "Progress checks were switched off before this one had a verdict." : read?.reason ?? (pickFailed ? "The model chosen for reviews gave no answer, so the next check uses the run's own model." : "");
     // A stop or the run ending says nothing about the run's progress: no
     // verdict is recorded and no event follows the stream's end.
-    if (this.isDisposed() || (signal.aborted && !read)) return nothing;
+    if (this.isDisposed() || (signal.aborted && !read && !off)) return nothing;
     const outcome = reviewOutcome({ read, warned: this.warned });
     // Switched off while the review ran: its verdict is still said, but it
     // neither steers nor ends a run its owner just asked to be left alone. Nor
@@ -1975,10 +2238,8 @@ export class ProgressReviewer {
       this.warned = false;
       this.dropped = false;
     }
-    this.stepsAtLast = this.stepsDone;
-    this.workedAtLast = this.opts.workedMs();
-    // The cadence starts again from here, so the next look is its to time.
-    this.retryAt = 0;
+    this.restartCadence();
+    this.cutSinceCheck = false;
     const past: PastReview = { ...this.point(), verdict, action, ...(reason ? { reason } : {}) };
     // One overtaken is about the run before it was told: after that in the list,
     // it would end the account of what the telling led to.
@@ -1994,6 +2255,7 @@ export class ProgressReviewer {
       digest: textOfContent(messages[1]?.content ?? ""),
       result,
     };
+    if (this.underWay) this.underWay = { record, saved: true };
     const saved = this.opts.onReview?.(record);
     if (saved) {
       await saved;
@@ -2002,6 +2264,15 @@ export class ProgressReviewer {
     }
     this.emitEnd(record);
     return { decision: { verdict, reason, action }, review: { past, record, ...about } };
+  }
+
+  /** The next check is due a whole cadence from here: no step, time or word of
+   * before counts towards it. */
+  private restartCadence(): void {
+    this.stepsAtLast = this.stepsDone;
+    this.workedAtLast = this.opts.workedMs();
+    this.writtenAtLast = this.written + (this.watched ? liveChars(this.watched()) : 0);
+    this.retryAt = 0;
   }
 
   private sitsOut(model: string): boolean {
@@ -2023,6 +2294,21 @@ export class ProgressReviewer {
 
   private reviewing(): boolean {
     return this.inFlight !== null;
+  }
+
+  /**
+   * The run was told to answer: nothing reviews it from here. A review still
+   * beside it ends without a verdict, and says so: its card would otherwise say
+   * "checking" for as long as the answer takes. The ceiling's own card already
+   * takes that one's place (`withRunReview`).
+   */
+  toldToAnswer(): void {
+    const { underWay } = this;
+    this.dispose();
+    if (!underWay || this.limitSaid) return;
+    const record = underWay.saved ? underWay.record : { ...underWay.record, endedAt: Date.now() };
+    if (!underWay.saved) void this.opts.onReview?.(record);
+    this.emitEnd(record);
   }
 
   /** The run is ending: a review beside it is abandoned, and says nothing. */

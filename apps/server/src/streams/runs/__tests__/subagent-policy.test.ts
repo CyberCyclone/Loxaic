@@ -17,6 +17,7 @@ import {
   unansweredReport,
   unfinishedReport,
   subagentModelFor,
+  REPLY_CUT_NOTE,
   subagentResultText,
   type SubagentModelPolicy,
 } from "../subagent-policy.ts";
@@ -278,6 +279,14 @@ describe("what the parent is told", () => {
     expect(out.match(/<\/subagent-result>/g)).toHaveLength(1);
     expect(out.endsWith("</subagent-result>")).toBe(true);
     expect(out.split("\n")[0]).toBe('<subagent-result description="x    evil">');
+  });
+
+  it("keeps the line that says a reply was cut for its size, however long the reply", () => {
+    for (const text of ["round ", "round ".repeat(50_000)]) {
+      const out = subagentResultText({ description: "d", status: "complete", text: text + REPLY_CUT_NOTE });
+      expect(out).toContain(`${REPLY_CUT_NOTE}\n</subagent-result>`);
+      expect(Buffer.byteLength(out, "utf8")).toBeLessThan(MAX_SUBAGENT_RESULT_BYTES + 300);
+    }
   });
 
   it("cuts a long reply once, at a character boundary, and says so", () => {

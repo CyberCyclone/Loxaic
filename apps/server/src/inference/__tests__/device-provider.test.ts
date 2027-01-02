@@ -327,6 +327,70 @@ describe("a device's model through the host", () => {
     }
   });
 
+  describe("with a device that is silent for longer than any reply may be", () => {
+    const tools = [{ type: "function" as const, function: { name: "fs_write", description: "Write", parameters: {} } }];
+    beforeEach(() => {
+      process.env.INFERENCE_SILENCE_MS = "150";
+      // Half a second without a word, then its whole reply.
+      answer = (call, socket) => setTimeout(() => { answerHi(call, socket); }, 500);
+    });
+    afterEach(() => {
+      delete process.env.INFERENCE_SILENCE_MS;
+    });
+    const ask = (options: object) => collect(streamCompletion(ref, msgs, { userId: OWNER, ...options }));
+
+    it("gives up on one that has no tools to call", async () => {
+      await expect(ask({})).rejects.toThrow(/sent nothing for/);
+    });
+    it("waits longer for one that may be writing a tool call, which an older build says nothing of", async () => {
+      expect((await ask({ tools, reportToolArgs: true })).at(-1)?.type).toBe("done");
+    });
+    it("gives up on that one too, in the end: nothing else would", async () => {
+      process.env.INFERENCE_SILENCE_MS = "50";
+      await expect(ask({ tools, reportToolArgs: true })).rejects.toThrow(/sent nothing for/);
+    });
+
+    /** Its reply as before, with one event over and over until then. */
+    const meanwhile = (event: (n: number) => object) => {
+      answer = (call, socket) => {
+        let n = 0;
+        const timer = setInterval(() => { socket.send(JSON.stringify({ type: "chunk", id: call.id, event: event(n++) })); }, 20);
+        setTimeout(() => { clearInterval(timer); answerHi(call, socket); }, 500);
+      };
+    };
+    const progress = (processed: number) => ({ type: "progress", progress: { total_tokens: 1000, cached_tokens: 0, processed_tokens: processed, elapsed_ms: 5, remaining_ms: null } });
+    it.each([
+      ["empty words", () => ({ type: "delta", content: "" })],
+      ["empty thinking", () => ({ type: "thinking", content: "" })],
+      ["a tool call with nothing more in it", () => ({ type: "tool_args", index: 0, tool: "fs_write", content: "" })],
+      ["a prompt that gets no further", () => progress(200)],
+    ])("is not kept waiting by %s", async (_, event) => {
+      meanwhile(event);
+      await expect(ask({ reportToolArgs: true })).rejects.toThrow(/sent nothing for/);
+    });
+    it.each([
+      ["words", () => ({ type: "delta", content: "w" })],
+      ["thinking", () => ({ type: "thinking", content: "w" })],
+      ["a tool call", () => ({ type: "tool_args", index: 0, tool: "fs_write", content: "w" })],
+      ["a prompt being read", (n: number) => progress(n)],
+    ])("never gives up on one that is only slow: %s", async (_, event) => {
+      meanwhile(event);
+      expect((await ask({ reportToolArgs: true })).at(-1)?.type).toBe("done");
+    });
+  });
+
+  it("ends a reply from a device whose model has gone silent, as the failure it is", async () => {
+    process.env.INFERENCE_SILENCE_MS = "200";
+    try {
+      answer = (call, socket) => {
+        socket.send(JSON.stringify({ type: "chunk", id: call.id, event: { type: "delta", content: "Let me" } }));
+      };
+      await expect(collect(streamCompletion(ref, msgs, { userId: OWNER }))).rejects.toThrow(/"Owner Laptop" sent nothing for/);
+    } finally {
+      delete process.env.INFERENCE_SILENCE_MS;
+    }
+  });
+
   it("says a device out of memory is the device's, not the host's pinned models", async () => {
     answer = (call, socket) => {
       socket.send(JSON.stringify({ type: "result", id: call.id, ok: false, error: "Pinned models leave no room.", code: "no_room" }));

@@ -116,6 +116,9 @@ export const LONG_CALL_DONE = 'The long call is written';
 /** An agent run whose one sub-agent gets stuck; the parent's own wrap-up. */
 export const REVIEW_SUBAGENT_PROMPT = 'Delegate a stuck investigation.';
 export const REVIEW_SUBAGENT_DONE = 'Parent finished after the report';
+/** The same, but the sub-agent goes round in its answer until it is told. */
+export const REVIEW_ROUND_SUBAGENT_PROMPT = 'Delegate an investigation that talks in circles.';
+export const REVIEW_ROUND_SUBAGENT_DONE = 'Parent got its report in the end';
 /** The same, but the sub-agent's model goes away while it answers. */
 export const REVIEW_DROPPED_SUBAGENT_PROMPT = 'Delegate an investigation that drops out.';
 export const REVIEW_DROPPED_SUBAGENT_DONE = 'Parent carried on without it';

@@ -262,6 +262,9 @@ export const SUBAGENT_SYSTEM_ADDENDUM = [
  * back would defeat that. */
 export const MAX_SUBAGENT_RESULT_BYTES = 16 * 1024;
 
+/** What a reply ends with that was cut for its size, with nobody watching. */
+export const REPLY_CUT_NOTE = "\n\n[This reply was cut here: it had reached the most that one reply may write in a run nobody is watching.]";
+
 const RESULT_CLOSE = "</subagent-result>";
 
 /**
@@ -285,7 +288,10 @@ export function subagentResultText(input: {
   text: string;
   error?: string | null;
 }): string {
-  const body = truncateUtf8(input.text.trim(), MAX_SUBAGENT_RESULT_BYTES).replaceAll(RESULT_CLOSE, "</subagent-​result>");
+  // Such a reply is far past this bound, and its parent should know why it ends.
+  const note = input.text.endsWith(REPLY_CUT_NOTE) ? REPLY_CUT_NOTE : "";
+  const said = truncateUtf8(input.text.slice(0, input.text.length - note.length).trim(), MAX_SUBAGENT_RESULT_BYTES - note.length) + note;
+  const body = said.replaceAll(RESULT_CLOSE, "</subagent-​result>");
   const label = input.description.replace(/["<>\r\n]/g, " ").trim();
   const wrap = (inner: string) => `<subagent-result description="${label}">\n${inner}\n${RESULT_CLOSE}`;
   if (input.status === "complete") {

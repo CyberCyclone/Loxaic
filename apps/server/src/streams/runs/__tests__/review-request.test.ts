@@ -1,10 +1,11 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { v4 as uuid } from "uuid";
 import { db, eq } from "@loxaic/db";
 import { inferenceProviders, user } from "@loxaic/db/schema";
 import { __resetModelCachesForTest } from "../../../inference/models.ts";
 import { __resetProviderCacheForTest, createProvider } from "../../../inference/providers.ts";
 import { startMockOpenAi, type MockOpenAi } from "../../../inference/__tests__/mock-openai-server.ts";
+import { streamCompletion } from "../../../inference/provider.ts";
 import { REVIEW_THINKING, VERDICT_SCHEMA, reviewRun } from "../progress-review.ts";
 
 /**
@@ -39,6 +40,8 @@ describe("the review request", () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
+    delete process.env.INFERENCE_SILENCE_MS;
     for (const server of backends.splice(0)) await server.stop();
     __resetProviderCacheForTest();
     __resetModelCachesForTest();
@@ -90,6 +93,93 @@ describe("the review request", () => {
     expect(server.completions).toHaveLength(2);
     expect(server.completions[0].body).toHaveProperty("response_format");
     expect(server.completions[1].body).not.toHaveProperty("response_format");
+  });
+
+  /** From here on every look at the clock finds it a minute and a half later. */
+  const slowClock = () => {
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => (now += 90_000));
+  };
+
+  it("asks again however late the refusal came: a backend can have a model to load first", async () => {
+    const { server, model } = await backend({ nCtx: 8192, reply: VERDICT, refuseResponseFormat: true });
+    slowClock();
+    expect((await review(model)).read?.verdict).toBe("stuck");
+    expect(server.completions).toHaveLength(2);
+    expect(server.completions[1].body).not.toHaveProperty("response_format");
+  });
+
+  it("does not ask again after a late failure that was no refusal", async () => {
+    const { server, model } = await backend({ nCtx: 8192, refuse: { status: 500, body: { error: { message: "boom" } } } });
+    slowClock();
+    expect((await review(model)).read).toBeNull();
+    expect(server.completions).toHaveLength(1);
+  });
+
+  it.each([
+    ["its answer", { content: "word ".repeat(200) }],
+    ["its thinking", { reasoning_content: "word ".repeat(200) }],
+  ])("gives up on a reviewer that ignores its token limit and never ends %s, and hangs up", async (_, endless) => {
+    const { server, model } = await backend({ nCtx: 8192, endless });
+    expect(await review(model)).toEqual({ read: null, result: null });
+    // Not asked again without the schema: it was no refusal.
+    expect(server.completions).toHaveLength(1);
+    await vi.waitFor(() => { expect(server.hungUp).toBe(1); });
+  });
+
+  describe("with a backend that keeps the connection alive and sends nothing of a reply", () => {
+    const ALIVE = [
+      ["comments", ": OPENROUTER PROCESSING"],
+      ["data that is not JSON", "data: ping"],
+      ["a prompt that gets no further", `data: ${JSON.stringify({ prompt_progress: { total: 1000, cache: 0, processed: 200, time_ms: 5 } })}`],
+      ["empty chunks", `data: ${JSON.stringify({ choices: [{ delta: { role: "assistant", content: "" } }] })}`],
+    ];
+    it.each(ALIVE)("gives up on %s, and hangs up", async (_, line) => {
+      process.env.INFERENCE_SILENCE_MS = "150";
+      const { server, model } = await backend({ nCtx: 8192, reply: VERDICT, keepAlive: { line, forMs: 60_000 } });
+      // Asked twice, since this looks like a refusal when it comes this soon.
+      expect(await review(model)).toEqual({ read: null, result: null });
+      await vi.waitFor(() => { expect(server.hungUp).toBe(server.completions.length); });
+    });
+
+    it("waits for one that does reply in time", async () => {
+      process.env.INFERENCE_SILENCE_MS = "1000";
+      const { model } = await backend({ nCtx: 8192, reply: VERDICT, keepAlive: { line: ALIVE[0][1], forMs: 300 } });
+      expect((await review(model)).read?.verdict).toBe("stuck");
+    });
+
+    it("gives a run's own request longer, where it may be writing a tool call nothing is told of, but not for ever", async () => {
+      process.env.INFERENCE_SILENCE_MS = "150";
+      const tools = [{ type: "function" as const, function: { name: "fs_write", description: "Write", parameters: {} } }];
+      const ask = async (forMs: number, options: object) => {
+        const { model } = await backend({ nCtx: 8192, reply: "Written.", keepAlive: { line: ALIVE[0][1], forMs } });
+        let text = "";
+        for await (const event of streamCompletion(model, [{ role: "user", content: "go" }], options)) if (event.type === "delta") text += event.content;
+        return text;
+      };
+      expect(await ask(400, { tools })).toBe("Written.");
+      await expect(ask(400, {})).rejects.toThrow(/sent nothing of its reply/);
+      await expect(ask(60_000, { tools })).rejects.toThrow(/sent nothing of its reply/);
+    });
+
+    it.each([
+      ["words", { choices: [{ delta: { content: "w" } }] }],
+      ["thinking", { choices: [{ delta: { reasoning_content: "w" } }] }],
+      ["a tool call", { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: "w" } }] } }] }],
+    ])("never takes one that is slow for a silent one: %s", async (_, chunk) => {
+      process.env.INFERENCE_SILENCE_MS = "150";
+      const { model } = await backend({ nCtx: 8192, reply: "Done.", keepAlive: { line: `data: ${JSON.stringify(chunk)}`, forMs: 400 } });
+      const kinds: string[] = [];
+      for await (const event of streamCompletion(model, [{ role: "user", content: "go" }])) kinds.push(event.type);
+      expect(kinds.at(-1)).toBe("done");
+    });
+  });
+
+  it("leaves room for the longest reply a reviewer may write", async () => {
+    // Its 4,000 tokens, at 15 characters each: far more than any text has.
+    const reply = JSON.stringify({ verdict: "stuck", reason: "r".repeat(60_000) });
+    const { model } = await backend({ nCtx: 8192, reply });
+    expect((await review(model)).read?.verdict).toBe("stuck");
   });
 
   it("is no verdict, and no error, when the backend refuses either way", async () => {

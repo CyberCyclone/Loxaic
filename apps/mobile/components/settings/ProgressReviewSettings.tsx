@@ -77,8 +77,8 @@ export function ProgressReviewSettings({
 
       {prefs.progressCheckMs !== undefined && (
         <WaitTimeout
-          label="Check at least every"
-          help="Working time. Waiting for your approval or for a turn on the model does not count."
+          label="Check about every"
+          help="Working time, once the run has something new to look at: a slow model is not checked for being slow. Waiting for your approval or for a turn on the model does not count."
           value={prefs.progressCheckMs}
           serverDefaultMs={prefs.serverDefaults?.progressCheckMs}
           onChoose={(v) => { save({ progressCheckMs: v }); }}

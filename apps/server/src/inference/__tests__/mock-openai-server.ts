@@ -62,6 +62,12 @@ export interface MockOpenAiOptions {
   /** Answer 400 to a completion that asks for a `response_format`, the way a
    * backend that has never heard of one does. */
   refuseResponseFormat?: boolean;
+  /** Ignore `max_tokens` and write for good: this much every few
+   * milliseconds, as thinking or as the reply, until the client hangs up. */
+  endless?: { content?: string; reasoning_content?: string };
+  /** Before its reply, send only this line every few milliseconds, for so long:
+   * the connection is alive and nothing of a reply comes. */
+  keepAlive?: { line: string; forMs: number };
 }
 
 /** What `progress` streams before the reply: llama.cpp's 0% report as the
@@ -79,6 +85,8 @@ export interface MockOpenAi {
   apiBase: string;
   requests: RecordedRequest[];
   completions: RecordedRequest[];
+  /** How many `endless` or `keepAlive` replies the client hung up on. */
+  readonly hungUp: number;
   stop(): Promise<void>;
 }
 
@@ -90,6 +98,7 @@ export async function startMockOpenAi(options: MockOpenAiOptions = {}): Promise<
   const requests: RecordedRequest[] = [];
   const models = options.models ?? [{ id: "mock-remote-model", context_length: 128_000 }];
   const reply = options.reply ?? "Hello from the mock provider.";
+  let hungUp = 0;
 
   const server: Server = createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -148,13 +157,25 @@ export async function startMockOpenAi(options: MockOpenAiOptions = {}): Promise<
         return;
       }
 
+      if (req.url?.endsWith("/chat/completions") && options.endless) {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        const timer = setInterval(() => res.write(sse({ id: "chatcmpl-mock", choices: [{ delta: options.endless }] })), 2);
+        res.on("close", () => {
+          clearInterval(timer);
+          hungUp++;
+        });
+        return;
+      }
+
       if (req.url?.endsWith("/chat/completions")) {
         const send = () => {
-          res.writeHead(200, {
-            "Content-Type": "text/event-stream",
-            "Cache-Control": "no-cache",
-            Connection: "keep-alive",
-          });
+          if (!res.headersSent) {
+            res.writeHead(200, {
+              "Content-Type": "text/event-stream",
+              "Cache-Control": "no-cache",
+              Connection: "keep-alive",
+            });
+          }
           const id = "chatcmpl-mock";
           const lastMessage = (body.messages as { role?: string; content?: unknown }[] | undefined)?.at(-1);
           if (options.echoPrefill && lastMessage?.role === "assistant" && typeof lastMessage.content === "string") {
@@ -187,7 +208,17 @@ export async function startMockOpenAi(options: MockOpenAiOptions = {}): Promise<
           res.write("data: [DONE]\n\n");
           res.end();
         };
-        if (options.delayMs) setTimeout(send, options.delayMs);
+        if (options.keepAlive) {
+          const { line, forMs } = options.keepAlive;
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          const timer = setInterval(() => res.write(`${line}\n\n`), 5);
+          const reply = setTimeout(() => { clearInterval(timer); send(); }, forMs);
+          res.on("close", () => {
+            clearInterval(timer);
+            clearTimeout(reply);
+            if (!res.writableEnded) hungUp++;
+          });
+        } else if (options.delayMs) setTimeout(send, options.delayMs);
         else send();
         return;
       }
@@ -222,6 +253,9 @@ export async function startMockOpenAi(options: MockOpenAiOptions = {}): Promise<
     requests,
     get completions() {
       return requests.filter((r) => r.path.endsWith("/chat/completions"));
+    },
+    get hungUp() {
+      return hungUp;
     },
     stop: () =>
       new Promise<void>((resolve) => {

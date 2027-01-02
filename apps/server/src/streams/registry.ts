@@ -87,6 +87,8 @@ export interface RunHandle {
    * `seedRunLimits` and `setRunLimits`.
    */
   limits?: RunLimits;
+  /** Told when those change, by `setRunLimits`. Through `onRunLimitsChange` only. */
+  limitsListeners?: Set<() => void>;
 }
 
 /**
@@ -150,6 +152,14 @@ export function seedRunLimits(handle: RunHandle, limits: RunLimits): void {
 /** Change a live run's switches. */
 export function setRunLimits(handle: RunHandle, limits: RunLimits): void {
   handle.limits = limits;
+  for (const listener of [...(handle.limitsListeners ?? [])]) listener();
+}
+
+/** Be told when one of the run's switches changes; returns the way to stop. */
+export function onRunLimitsChange(handle: RunHandle, listener: () => void): () => void {
+  handle.limitsListeners ??= new Set();
+  handle.limitsListeners.add(listener);
+  return () => { handle.limitsListeners?.delete(listener); };
 }
 
 /**

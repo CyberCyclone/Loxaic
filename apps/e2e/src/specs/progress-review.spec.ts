@@ -44,6 +44,8 @@ import {
   REVIEW_STUCK_SLOW_PROMPT,
   REVIEW_DROPPED_SUBAGENT_DONE,
   REVIEW_DROPPED_SUBAGENT_PROMPT,
+  REVIEW_ROUND_SUBAGENT_DONE,
+  REVIEW_ROUND_SUBAGENT_PROMPT,
   REVIEW_DROPPED_THOUGHT,
   REVIEW_SUBAGENT_DONE,
   REVIEW_SUBAGENT_PROMPT,
@@ -538,15 +540,16 @@ describe('the progress review', () => {
 
   it('reviews on the clock alone when the steps are slow, with nobody asked', async function () {
     this.timeout(5 * 60_000);
-    // Five seconds of work between reviews, five hundred steps: only the
-    // clock can make one due. Every step of this drill takes eight seconds.
-    await patchPrefs(creds, { progressCheckMs: 5_000, progressCheckSteps: 500 });
+    // Five seconds of work between reviews, or four steps. Every step of this
+    // drill takes eight seconds, so the time is up after the first; but time
+    // alone reviews nothing, and half the step setting is work enough.
+    await patchPrefs(creds, { progressCheckMs: 5_000, progressCheckSteps: 4 });
     try {
       const conversationId = await runIn(creds, 'agent', REVIEW_STUCK_SLOW_PROMPT);
       await waitForRunDone(creds, conversationId, 240_000);
-      // Steered after its first slow step and told to answer after its
-      // second. On the step cadence it would have run all twelve.
-      expect((await getToolResults(creds, conversationId)).length).toBe(2);
+      // Steered after its second slow step and told to answer after its
+      // fourth. On the step cadence it would have run eight.
+      expect((await getToolResults(creds, conversationId)).length).toBe(4);
       const notes = notesIn(await getMessageTexts(creds, conversationId));
       expect(notes).toHaveLength(2);
       expect(notes[0]).toContain('Change your approach');
@@ -554,6 +557,10 @@ describe('the progress review', () => {
       // Read once the run is over: on Android a lookup beside a slow step
       // takes longer than the step.
       const reviews = await waitForRunReviews(creds, conversationId, 2);
+      expect(reviews.map((r) => [r.trigger, r.step])).toEqual([
+        ['time', 2],
+        ['time', 4],
+      ]);
       await waitForFreshText(cardTitle(reviews[1].id), 'Progress check · stuck · told to answer', 60_000);
       await expectNotesLeaveTheToldLineToCards();
       await shot('progress-review-on-the-clock');
@@ -631,6 +638,35 @@ describe('the progress review', () => {
     await tap('subagent.panel.review.back');
     await waitForAbsent('review.panel.verdict');
     await waitForVisible(`review.card.${review.id}.open`);
+    await tap('subagent.close');
+  });
+
+  it('sends a sub-agent that goes round in its answer another way, and it then reports', async function () {
+    this.timeout(4 * 60_000);
+    // Words from the start, and one inference slot: no check can look at it.
+    const conversationId = await runIn(creds, 'agent', REVIEW_ROUND_SUBAGENT_PROMPT);
+    await waitForRunDone(creds, conversationId, 180_000);
+    await waitForTextIn('chat.messageList', REVIEW_ROUND_SUBAGENT_DONE, 60_000);
+    const [report] = await getToolResults(creds, conversationId);
+    expect(report.ok).toBe(true);
+    expect(report.output).toContain('Echo:');
+    expect(report.output).not.toContain('roundround');
+
+    const [child] = await waitForSubAgents(creds, conversationId, 1);
+    const [review] = await waitForRunReviews(creds, child.conversation_id, 1);
+    expect([review.trigger, review.mode, review.verdict, review.action]).toEqual(['in-reply', null, 'stuck', 'steer']);
+    await tap(`subagent.card.${child.call_id}.open`);
+    await waitForFreshText(cardTitle(review.id), 'Progress check · stuck · told to change approach', 30_000);
+    await shot('progress-review-subagent-round');
+    await tap(`review.card.${review.id}.open`);
+    await waitForFreshText('review.panel.verdict', 'stuck');
+    await waitForFreshText('review.panel.reason', 'One reply ran to 40,000 characters');
+    await waitForFreshText('review.panel.trigger', 'One reply had written a lot without acting');
+    // No model was asked, so none is named.
+    await waitForAbsent('review.panel.model');
+    await shot('progress-review-subagent-round-panel');
+    await tap('subagent.panel.review.back');
+    await waitForAbsent('review.panel.verdict');
     await tap('subagent.close');
   });
 

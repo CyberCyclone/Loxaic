@@ -1,16 +1,19 @@
 import { v4 as uuid } from "uuid";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PROVIDER_ID, deviceIdOfProvider, type ReviewAction, type ReviewVerdict, type RunReview, type Todo } from "@loxaic/types";
 import type { CompletionResult } from "../../../inference/provider.ts";
 import { __resetSchedulerForTest, resetSlotProbe, schedulerState, tryAcquireReviewLane, tryAcquireRunSlot } from "../../../inference/scheduler.ts";
 import { reportBackendSlots } from "../../../inference/__tests__/fake-backend-slots.ts";
 import {
   DEFAULT_REVIEW_PROMPT,
+  DIGEST_PAST_REVIEWS,
   LONG_CALL_CHARS,
   PAUSED_STEP_REVIEW_MAX_CONTEXT,
   ProgressReviewer,
   REPLY_REVIEW_CHARS,
+  TIME_REVIEW_STEPS,
   reviewCard,
+  unattendedReplyChars,
   type ReviewModel,
   type ReviewRecord,
 } from "../progress-review.ts";
@@ -66,6 +69,7 @@ async function make(over: {
   const records: ReviewRecord[] = [];
   // The newest row the run has written, as the engine would say it.
   const position = { lamport: 100 };
+  const switchListeners = new Set<() => void>();
   const reviewer = new ProgressReviewer({
     prefs: {
       enabled: over.enabled ?? true,
@@ -76,6 +80,7 @@ async function make(over: {
     subagent: over.subagent ?? false,
     unattended: over.unattended ?? false,
     limitMs: over.limitMs ?? null,
+    replyChars: over.unattended ? unattendedReplyChars() : null,
     get task() {
       return state.task;
     },
@@ -85,6 +90,10 @@ async function make(over: {
     runSignal: new AbortController().signal,
     workedMs: () => (state.realTime === null ? state.worked : Date.now() - state.realTime),
     switchedOff: () => state.off,
+    onSwitch: (listener) => {
+      switchListeners.add(listener);
+      return () => switchListeners.delete(listener);
+    },
     onUsage: (result, model) => {
       usage.push(result);
       usageModels.push(model);
@@ -113,7 +122,12 @@ async function make(over: {
     const todos = Array.from({ length: of }, (_, i) => ({ id: String(i), text: `${what} ${String(i)}`, status: i < done ? "completed" : "pending" }));
     reviewer.recordStep({ calls: [{ tool: "todo_write", args: JSON.stringify({ todos }), result: "ok", ok: true }], toolMs: 1, thinkingChars: 0, completionTokens: 1 }, { text: "", thinking: "", contextTokens: 1_000 });
   };
-  return { reviewer, state, events, usage, usageModels, records, position, step, write, todo };
+  /** The switch as a person flips it, mid-run. */
+  const flip = (off: boolean) => {
+    state.off = off;
+    for (const listener of [...switchListeners]) listener();
+  };
+  return { reviewer, flip, switchListeners, state, events, usage, usageModels, records, position, step, write, todo };
 }
 
 async function waitFor(label: string, check: () => boolean, timeoutMs = 10_000): Promise<void> {
@@ -155,6 +169,48 @@ describe("ProgressReviewer", () => {
     // Gone for good: turning the switch back on does not bring it back.
     state.off = false;
     expect(reviewer.takeReady()).toBeNull();
+  });
+
+  describe("when checks are switched off while the run is paused for one", () => {
+    it("carries on at once, and the check says why it has no verdict", async () => {
+      const m = await track(make({ task: "review-slow: go round", onStart: () => setTimeout(() => { m.flip(true); }, 100) }));
+      m.step();
+      const asked = Date.now();
+      expect(await m.reviewer.atStepEnd()).toBeNull();
+      expect(Date.now() - asked).toBeLessThan(5_000);
+      expect(ended(m.events)).toMatchObject([{ verdict: null, action: "none", reason: "Progress checks were switched off before this one had a verdict." }]);
+      expect(m.records).toHaveLength(1);
+      expect(m.switchListeners.size).toBe(0);
+      // Back on, it is checked as ever.
+      m.flip(false);
+      m.state.task = "review-stuck: go round";
+      m.step();
+      expect(await m.reviewer.atStepEnd()).toMatchObject({ verdict: "stuck", action: "steer" });
+      expect(m.switchListeners.size).toBe(0);
+    });
+
+    it("does not hold it against the model chosen for checks", async () => {
+      const m = await track(
+        make({
+          task: "review-slow: go round",
+          pick: () => Promise.resolve({ model: "other-model", providerId: DEFAULT_PROVIDER_ID, thinking: {}, capsThinking: false }),
+          onStart: () => { if (m.records.length === 0) setTimeout(() => { m.flip(true); }, 100); },
+        }),
+      );
+      m.step();
+      await m.reviewer.atStepEnd();
+      m.flip(false);
+      m.state.task = "review-stuck: go round";
+      m.step();
+      await m.reviewer.atStepEnd();
+      expect(m.records.map((r) => r.model)).toEqual(["other-model", "other-model"]);
+    });
+
+    it("waits for the check when they are switched on", async () => {
+      const m = await track(make({ task: "review-brief review-stuck: go round", onStart: () => setTimeout(() => { m.flip(false); }, 100) }));
+      m.step();
+      expect(await m.reviewer.atStepEnd()).toMatchObject({ verdict: "stuck" });
+    });
   });
 
   it("does not count a verdict nobody acted on towards the next one", async () => {
@@ -245,7 +301,8 @@ describe("ProgressReviewer", () => {
     expect(m.reviewer.takeReady()).toMatchObject({ verdict: "stuck", action: "steer" });
     const digest = m.records.at(-1)?.digest;
     expect(digest).toContain("- after step 1: stuck — ");
-    expect(digest).not.toContain("redirected");
+    expect(digest).not.toContain(", redirected");
+    expect(digest).toContain("none redirected it.");
     expect(digest).not.toContain("Since then");
   });
 
@@ -265,6 +322,8 @@ describe("ProgressReviewer", () => {
         m.records.length = 0;
       }
       m.state.task = "review-stuck review-brief: go round";
+      // Work for the time cadence to look at.
+      m.step();
       const live = calls.map((c, i) => ({ tool: c.tool, text: i === calls.length - 1 ? c.args.slice(0, seen) : c.args }));
       m.state.realTime = Date.now();
       const stop = m.reviewer.watchRequest(() => ({ text: "", thinking: "", calls: live, startedAt: Date.now() }));
@@ -329,7 +388,7 @@ describe("ProgressReviewer", () => {
         m.record([file()]);
         return m;
       }],
-      ["it was told only the name of", async () => {
+      ["it was shown only a little of", async () => {
         const calls = [file(), { tool: "bash", args: args("", LONG_CALL_CHARS) }];
         const m = await checkedWhile(calls, LONG_CALL_CHARS);
         m.stop();
@@ -358,7 +417,7 @@ describe("ProgressReviewer", () => {
     });
   });
 
-  it.each([[true, "ok: «Shared their location.»"], [false, "failed: «Did not share their location.»"]])("never tells the reviewer where the person is (shared: %s)", async (ok, said) => {
+  it.each([[true, "ok: «Shared their location.»"], [false, "failed: «Did not share their location.»"]])("gives the reviewer no location result, only whether one was shared (shared: %s)", async (ok, said) => {
     const m = await track(make({}));
     const result = ok ? "Approximate location: Brisbane, Queensland, Australia (city-level)." : "The user chose not to share.\nLocal time: 14:00 (Australia/Brisbane).";
     m.reviewer.recordStep({ calls: [{ tool: "get_location", args: "{}", result, ok, location: ok ? "shared" : "declined" }], toolMs: 1, thinkingChars: 0, completionTokens: 1 }, { text: "", thinking: "", contextTokens: 1_000 });
@@ -479,7 +538,8 @@ describe("ProgressReviewer", () => {
     await waitFor("the next check", () => m.reviewer.hasDecision());
     expect(m.reviewer.takeReady()).toMatchObject({ action: "steer" });
     expect(m.records.at(-1)?.digest).toContain("- after step 1: stuck — ");
-    expect(m.records.at(-1)?.digest).not.toContain("redirected");
+    expect(m.records.at(-1)?.digest).not.toContain(", redirected");
+    expect(m.records.at(-1)?.digest).toContain("none redirected it.");
   });
 
   it("does not count steps from before a warning was given as done after it", async () => {
@@ -566,6 +626,23 @@ describe("ProgressReviewer", () => {
     m.reviewer.recordStep({ calls: [{ tool: "todo_write", args: JSON.stringify({ todos: [{ id: "1", text: "From  before", status: "completed" }] }), result: "ok", ok: true }], toolMs: 1, thinkingChars: 0, completionTokens: 1 }, { text: "", thinking: "", contextTokens: 1_000 });
     await m.reviewer.atStepEnd();
     expect(m.records[2].digest.match(/todo items? done/g)?.length).toBe(1);
+  });
+
+  it("keeps a warning in front of the reviewer through any number of failed checks", async () => {
+    const m = await track(make({}));
+    m.step();
+    expect(await m.reviewer.atStepEnd()).toMatchObject({ action: "steer" });
+    m.state.task = "review-garbage: no verdict in it";
+    for (let i = 0; i < DIGEST_PAST_REVIEWS + 1; i++) {
+      m.write(`src/${String(i)}.ts`);
+      expect(await m.reviewer.atStepEnd()).toBeNull();
+    }
+    m.step();
+    await m.reviewer.atStepEnd();
+    const digest = m.records.at(-1)?.digest ?? "";
+    expect(digest).toContain("- after step 1: stuck, redirected — ");
+    expect(digest).toContain("Since then, 7 steps: 6 files changed for the first time");
+    expect(digest.match(/: the check failed/g)).toHaveLength(DIGEST_PAST_REVIEWS - 1);
   });
 
   it("tells the reviewer of the shell commands and sub-agents a warned run used", async () => {
@@ -655,8 +732,225 @@ describe("ProgressReviewer", () => {
     expect(events[0].review).toMatchObject({ trigger: "limit", forced: true, mode: null });
   });
 
+  it("ends a check the run is paused for when its working time is used up, and has it answer", async () => {
+    const { reviewer, state, events, records, step } = await track(
+      make({ unattended: true, subagent: true, limitMs: 400, task: "review-slow: wait" }),
+    );
+    state.realTime = Date.now();
+    step();
+    const told = await reviewer.atStepEnd();
+    expect(Date.now() - state.realTime).toBeLessThan(5_000);
+    expect(told).toMatchObject({ verdict: null, action: "answer", forced: true });
+    // The check said nothing, so only the limit has a record; its card takes
+    // the place of the one still under way.
+    expect(records.map((r) => r.trigger)).toEqual(["limit"]);
+    expect(events.map((e) => e.kind)).toEqual(["run.review.start", "run.review.end"]);
+  });
+
+  it("lets the limit have the last word over a verdict that took the last of the time", async () => {
+    const { reviewer, state, records, step } = await track(
+      make({ unattended: true, subagent: true, limitMs: 1_000, onStart: () => { state.worked = 1_000; } }),
+    );
+    step();
+    expect(await reviewer.atStepEnd()).toMatchObject({ action: "answer", forced: true });
+    await waitFor("the verdict to be taken back", () => records.some((r) => r.verdict === "stuck" && r.action === "none"));
+  });
+
+  describe("with a reply that has no end", () => {
+    const LONG = "round and round ".repeat(100);
+    /** One request, until the reviewer cuts it: what the run is then told. */
+    const cut = async (reviewer: ProgressReviewer, reply: { text?: string; thinking?: string; calls?: { tool: string; text: string }[] }) => {
+      const interrupt = vi.fn();
+      reviewer.interrupt = interrupt;
+      const stop = reviewer.watchRequest(() => ({ text: "", thinking: "", startedAt: Date.now(), ...reply }));
+      await waitFor("the reply to be cut", () => interrupt.mock.calls.length > 0);
+      stop();
+      return reviewer.takeReady();
+    };
+    beforeEach(() => {
+      process.env.UNATTENDED_REPLY_CHARS = "1000";
+    });
+    afterEach(() => {
+      delete process.env.UNATTENDED_REPLY_CHARS;
+    });
+
+    it("has four hundred thousand characters for one, unless the operator says otherwise", () => {
+      expect(unattendedReplyChars()).toBe(1_000);
+      for (const bad of ["", "0", "-5", "lots"]) {
+        process.env.UNATTENDED_REPLY_CHARS = bad;
+        expect(unattendedReplyChars()).toBe(400_000);
+      }
+    });
+
+    it.each([
+      ["its answer, which no check may touch", { text: LONG }],
+      ["its thinking", { thinking: LONG }],
+      ["several calls", { calls: [{ tool: "fs_write", text: LONG.slice(0, 600) }, { tool: "fs_write", text: LONG.slice(0, 600) }] }],
+    ])("cuts %s with no slot to spare, and sends it another way first", async (_, reply) => {
+      const { reviewer, records, events, usage } = await track(make({ unattended: true, subagent: true, everySteps: 500 }));
+      expect(await cut(reviewer, reply)).toMatchObject({ verdict: "stuck", action: "steer" });
+      // Shown as a check that found it stuck, which asked no model.
+      expect(records).toMatchObject([{ mode: null, trigger: "in-reply", verdict: "stuck", action: "steer", forced: false, model: null, result: null }]);
+      expect(records[0].reason).toBe("One reply ran to 1,000 characters without coming to an end, the most one gets in a run nobody is watching.");
+      expect(events.map((e) => e.kind)).toEqual(["run.review.end"]);
+      expect(events[0].review).not.toHaveProperty("forced");
+      expect(usage).toEqual([]);
+    });
+
+    it("gives the run a whole cadence to act on that before it is checked", async () => {
+      const m = await track(make({ slots: 2, unattended: true, everyMs: 30 * 60_000, everySteps: 20 }));
+      // The last check was over half an hour of work ago, and the reply that is
+      // cut alone is more than enough work to make one due.
+      m.state.worked = 33 * 60_000;
+      expect((await cut(m.reviewer, { text: LONG.repeat(20) }))?.action).toBe("steer");
+      const stop = m.reviewer.watchRequest(() => ({ text: "", thinking: "another way", startedAt: Date.now() }));
+      await new Promise((r) => setTimeout(r, 500));
+      stop();
+      m.step();
+      expect(await m.reviewer.atStepEnd()).toBeNull();
+      expect(m.records.map((r) => r.model)).toEqual([null]);
+      // And then it is, as ever.
+      m.state.worked = 70 * 60_000;
+      for (let i = 0; i < 9; i++) m.step();
+      await m.reviewer.atStepEnd();
+      await waitFor("the next check", () => m.records.length === 2);
+    });
+
+    it.each([["with a slot to spare", 2], ["with none", 1]])("is checked all the same when it does that again and again, a step in between: %s", async (_, slots) => {
+      const m = await track(make({ slots, unattended: true, everyMs: 30 * 60_000, everySteps: 25 }));
+      // Half an hour of work a reply, and one small step after each.
+      const round = async () => {
+        m.state.worked += 33 * 60_000;
+        expect((await cut(m.reviewer, { text: LONG.repeat(20) }))?.action).toBe("steer");
+        m.step();
+        const said = await m.reviewer.atStepEnd();
+        return said;
+      };
+      expect(await round()).toBeNull();
+      expect(m.records.map((r) => r.model)).toEqual([null]);
+      // The mock asks for a stop, and it was warned.
+      const said = await round();
+      await waitFor("a check by a model", () => m.records.some((r) => r.model === MODEL));
+      expect(m.records.find((r) => r.model === MODEL)?.digest).toContain("2 redirected it");
+      if (slots === 1) expect(said).toMatchObject({ action: "answer" });
+      else {
+        await waitFor("its decision", () => m.reviewer.hasDecision());
+        expect(m.reviewer.takeReady()).toMatchObject({ action: "answer" });
+      }
+    });
+
+    it("has a whole cadence again for the first one cut after a check", async () => {
+      const m = await track(make({ slots: 2, unattended: true, everyMs: 30 * 60_000, everySteps: 25, task: "an ordinary task" }));
+      const round = async () => {
+        m.state.worked += 33 * 60_000;
+        expect((await cut(m.reviewer, { text: LONG.repeat(20) }))?.action).toBe("steer");
+        m.step();
+        expect(await m.reviewer.atStepEnd()).toBeNull();
+      };
+      const byModel = () => ended(m.events).filter((r) => r.verdict === "progressing").length;
+      await round();
+      await round();
+      await waitFor("the check of the second", () => byModel() === 1);
+      await round();
+      await new Promise((r) => setTimeout(r, 300));
+      expect(byModel()).toBe(1);
+      await round();
+      await waitFor("the check of the fourth", () => byModel() === 2);
+    });
+
+    it("does not have a reply that has only begun checked for the one cut before it", async () => {
+      const m = await track(make({ slots: 2, unattended: true, everyMs: 30 * 60_000, everySteps: 25 }));
+      m.state.worked = 33 * 60_000;
+      await cut(m.reviewer, { text: LONG.repeat(20) });
+      m.step();
+      await m.reviewer.atStepEnd();
+      m.state.worked = 66 * 60_000;
+      await cut(m.reviewer, { text: LONG.repeat(20) });
+      const stop = m.reviewer.watchRequest(() => ({ text: "", thinking: "another way", startedAt: Date.now() }));
+      await new Promise((r) => setTimeout(r, 500));
+      stop();
+      expect(m.records.map((r) => r.model)).toEqual([null, null]);
+    });
+
+    describe("while a check is under way beside it", () => {
+      const underWay = async (over: Parameters<typeof make>[0] = {}) => {
+        const m = await track(make({ slots: 2, unattended: true, task: "review-slow: go round", ...over }));
+        m.step();
+        await m.reviewer.atStepEnd();
+        await waitFor("the check to start", () => m.events.length === 1);
+        return m;
+      };
+      it("ends that check's card when the run is told to answer, and keeps a record of it", async () => {
+        const m = await underWay();
+        m.reviewer.toldToAnswer();
+        expect(ended(m.events)).toMatchObject([{ verdict: null, action: "none", review: { id: m.events[0].review.id } }]);
+        expect(m.records).toMatchObject([{ id: m.events[0].review.id, verdict: null, action: "none", model: MODEL, reason: "The run was told to answer before this check had a verdict." }]);
+        expect(m.records[0].digest).toContain("review-slow");
+        // And nothing more when the request it left behind ends.
+        await new Promise((r) => setTimeout(r, 200));
+        expect(m.events).toHaveLength(2);
+      });
+      it("ends it with its own verdict when that was only being written down", async () => {
+        let written = (): void => undefined;
+        const m = await underWay({ task: "review-stuck: go round", save: () => new Promise<void>((r) => { written = r; }) });
+        await waitFor("its record", () => m.records.length === 1);
+        m.reviewer.toldToAnswer();
+        written();
+        await new Promise((r) => setTimeout(r, 100));
+        expect(m.records).toHaveLength(1);
+        expect(ended(m.events)).toMatchObject([{ verdict: "stuck" }]);
+      });
+      it("leaves it to the limit's card when that is what ended the run", async () => {
+        const m = await underWay({ limitMs: HOURS });
+        m.state.worked = 2 * HOURS;
+        expect(await m.reviewer.atStepEnd()).toMatchObject({ action: "answer", verdict: null });
+        m.reviewer.toldToAnswer();
+        expect(ended(m.events)).toMatchObject([{ review: { trigger: "limit" } }]);
+      });
+    });
+
+    it("still says why it cut one when checks were switched off meanwhile", async () => {
+      const { reviewer, state } = await track(make({ unattended: true, enabled: false, everySteps: 500 }));
+      state.off = true;
+      // Nothing to say would leave the run a cut reply and no reason for it.
+      expect(await cut(reviewer, { text: LONG })).toMatchObject({ verdict: "stuck", action: "steer" });
+    });
+
+    it("has the run answer when the very next reply does it again", async () => {
+      const { reviewer } = await track(make({ unattended: true, everySteps: 500 }));
+      expect((await cut(reviewer, { text: LONG }))?.action).toBe("steer");
+      expect((await cut(reviewer, { text: LONG }))?.action).toBe("answer");
+    });
+
+    it("only sends it another way again when it finished a step in between, and tells the next check", async () => {
+      const m = await track(make({ unattended: true, everySteps: 2, task: "an ordinary task" }));
+      expect((await cut(m.reviewer, { text: LONG }))?.action).toBe("steer");
+      m.step();
+      expect((await cut(m.reviewer, { text: LONG }))?.action).toBe("steer");
+      m.step();
+      await m.reviewer.atStepEnd();
+      const { digest } = m.records.at(-1) ?? { digest: "" };
+      expect(digest).toContain("- after step 0: stuck, redirected — «One reply ran to 1,000 characters");
+      expect(digest).toContain("Of the earlier checks listed above, 2 redirected it.");
+    });
+
+    it.each([
+      ["a shorter reply", true, LONG.slice(0, 999)],
+      ["any reply of a run a person started", false, LONG],
+    ])("leaves %s alone", async (_, unattended, text) => {
+      const { reviewer, records } = await track(make({ unattended, everySteps: 500 }));
+      const interrupt = vi.fn();
+      reviewer.interrupt = interrupt;
+      const stop = reviewer.watchRequest(() => ({ text, thinking: "", startedAt: Date.now() }));
+      await new Promise((r) => setTimeout(r, 400));
+      stop();
+      expect(interrupt).not.toHaveBeenCalled();
+      expect(records).toEqual([]);
+    });
+  });
+
   it("gives a run a person started no ceiling", async () => {
-    const { reviewer, state, step } = await track(make({ everySteps: 500, task: "an ordinary task" }));
+    const { reviewer, state, step } = await track(make({ everySteps: 2, task: "an ordinary task" }));
     state.worked = 100 * HOURS;
     step();
     // Due on time, so it is reviewed (progressing), but never cut off.
@@ -693,7 +987,9 @@ describe("ProgressReviewer", () => {
   });
 
   it("reviews a reply that outlasts the time cadence, beside it, and cuts it short on the verdict", async () => {
-    const { reviewer, state, events } = await track(make({ slots: 2, everyMs: 300, everySteps: 500 }));
+    const { reviewer, state, events, step } = await track(make({ slots: 2, everyMs: 300, everySteps: 4 }));
+    step();
+    step();
     state.realTime = Date.now();
     const interrupt = vi.fn();
     reviewer.interrupt = interrupt;
@@ -810,7 +1106,8 @@ describe("ProgressReviewer", () => {
     const second = records.find((r) => r.trigger === "in-reply");
     expect(second?.digest).toContain("### The call it is writing: fs_write");
     expect(second?.digest).toContain("- after step 1: stuck — ");
-    expect(second?.digest).not.toContain("redirected");
+    expect(second?.digest).not.toContain(", redirected");
+    expect(second?.digest).toContain("none redirected it.");
     // The first was never given, and says so; the second is what the run hears.
     await waitFor("the first to be withdrawn", () => records.some((r) => r.id === records[0].id && r.action === "none"));
     expect(reviewer.takeReady()).toMatchObject({ action: "steer" });
@@ -855,7 +1152,7 @@ describe("ProgressReviewer", () => {
     expect(records.some((r) => r.id !== records[0].id && r.digest.includes("### The call it is writing: fs_write"))).toBe(true);
   });
 
-  it("does not throw away a finished file on the word of a check that was told only its name", async () => {
+  it("does not throw away a finished file on the word of a check that was shown only a little of it", async () => {
     const { reviewer, records, events } = await track(make({ slots: 2, everySteps: 500 }));
     const interrupt = vi.fn();
     reviewer.interrupt = interrupt;
@@ -867,7 +1164,8 @@ describe("ProgressReviewer", () => {
     await waitFor("the decision", () => ended(events).length === 1);
     await new Promise((r) => setTimeout(r, 400));
     stop();
-    expect(records[0].digest).not.toContain("www");
+    expect(records[0].digest).toContain(`- fs_write, ${String(REPLY_REVIEW_CHARS - LONG_CALL_CHARS)} characters: «www`);
+    expect(records[0].digest).not.toContain("w".repeat(300));
     expect(interrupt).not.toHaveBeenCalled();
     // It waits for the reply to end, and the run is told then.
     expect(reviewer.takeReady()).toMatchObject({ verdict: "stuck", action: "steer" });
@@ -956,7 +1254,7 @@ describe("ProgressReviewer", () => {
       await waitFor("the first look", () => events.length === 1);
       calls.push(file(REPLY_REVIEW_CHARS - LONG_CALL_CHARS));
       expect(await checked(1)).toBe(false);
-      // The first to be told of the file, and only its name.
+      // The first to be told of the file, and shown only a little of it.
       calls.push({ tool: "bash", text: "z".repeat(LONG_CALL_CHARS) });
       expect(await checked(2)).toBe(false);
       expect(reviewer.hasDecision()).toBe(true);
@@ -1002,6 +1300,8 @@ describe("ProgressReviewer", () => {
       const interrupt = vi.fn();
       m.reviewer.interrupt = interrupt;
       const call = { tool: "fs_write", text: "z".repeat(chars) };
+      // Work for the time cadence to look at.
+      for (let i = 0; i < TIME_REVIEW_STEPS; i++) m.step();
       m.state.realTime = Date.now();
       const stop = m.reviewer.watchRequest(() => ({ text: "", thinking: "", calls: [call], startedAt: Date.now() }));
       await waitFor("the look", () => m.events.length === 1);
@@ -1201,7 +1501,7 @@ describe("ProgressReviewer", () => {
     state.realTime = Date.now();
     const interrupt = vi.fn();
     reviewer.interrupt = interrupt;
-    const stop = reviewer.watchRequest(() => ({ text: "", thinking: "long but fine", startedAt: Date.now() }));
+    const stop = reviewer.watchRequest(() => ({ text: "", thinking: "y".repeat(REPLY_REVIEW_CHARS * 2), startedAt: Date.now() }));
     await new Promise((r) => setTimeout(r, 1_000));
     stop();
     // The one slot is the run's own, and a reply cannot be paused half-written.
@@ -1209,10 +1509,48 @@ describe("ProgressReviewer", () => {
     expect(interrupt).not.toHaveBeenCalled();
   });
 
+  it("does not review a run for the time alone: not a few slow steps, nor a prompt still being read", async () => {
+    const { reviewer, state, events, step } = await track(make({ slots: 2, everyMs: 200, everySteps: 20 }));
+    state.realTime = Date.now() - 5 * HOURS;
+    step();
+    step();
+    expect(await reviewer.atStepEnd()).toBeNull();
+    const reply = { text: "", thinking: "", startedAt: Date.now() };
+    const stop = reviewer.watchRequest(() => reply);
+    await new Promise((r) => setTimeout(r, 600));
+    expect(events).toEqual([]);
+    // Nor for ten steps while the next prompt is read: nothing is new since.
+    for (let i = 0; i < 8; i++) step();
+    await new Promise((r) => setTimeout(r, 600));
+    expect(events).toEqual([]);
+    // Its first words are enough, with ten steps behind them.
+    reply.thinking = "So,";
+    await waitFor("the review", () => events.length > 0);
+    stop();
+    expect(events[0]).toMatchObject({ kind: "run.review.start", review: { trigger: "time", step: 10 } });
+  });
+
+  it("counts what a reply wrote before it was cut short once, and not against the next", async () => {
+    const { reviewer, state, records } = await track(make({ slots: 2, everyMs: 200, everySteps: 500, task: "an ordinary task" }));
+    state.realTime = Date.now();
+    const reply = { text: "", thinking: "y".repeat(REPLY_REVIEW_CHARS), startedAt: Date.now() };
+    let stop = reviewer.watchRequest(() => reply);
+    await waitFor("the first review", () => records.length === 1);
+    stop();
+    // The next reply is due once it has written as much itself.
+    const next = { text: "", thinking: "z".repeat(REPLY_REVIEW_CHARS - 1), startedAt: Date.now() };
+    stop = reviewer.watchRequest(() => next);
+    await new Promise((r) => setTimeout(r, 600));
+    expect(records).toHaveLength(1);
+    next.thinking += "z";
+    await waitFor("the second review", () => records.length === 2);
+    stop();
+  });
+
   it("stops looking once the request is over", async () => {
     const { reviewer, state, events } = await track(make({ slots: 2, everyMs: 300, everySteps: 500 }));
     state.realTime = Date.now();
-    reviewer.watchRequest(() => ({ text: "", thinking: "", startedAt: Date.now() }))();
+    reviewer.watchRequest(() => ({ text: "", thinking: "y".repeat(REPLY_REVIEW_CHARS * 2), startedAt: Date.now() }))();
     await new Promise((r) => setTimeout(r, 800));
     expect(events).toEqual([]);
   });
@@ -1307,7 +1645,7 @@ describe("ProgressReviewer", () => {
       state.realTime = Date.now();
       const interrupt = vi.fn();
       reviewer.interrupt = interrupt;
-      const stop = reviewer.watchRequest(() => ({ text: "", thinking: "long but fine", startedAt: Date.now() }));
+      const stop = reviewer.watchRequest(() => ({ text: "", thinking: "y".repeat(REPLY_REVIEW_CHARS * 2), startedAt: Date.now() }));
       await new Promise((r) => setTimeout(r, 1_000));
       stop();
       expect(events.filter((e) => e.kind === "run.review.start")).toHaveLength(1);
@@ -1406,7 +1744,7 @@ describe("ProgressReviewer", () => {
     });
 
     it("names the cadence that made it due: time at a step, time or size mid-reply", async () => {
-      const onTime = await track(make({ everyMs: 1_000, everySteps: 500, task: "an ordinary task" }));
+      const onTime = await track(make({ everyMs: 1_000, everySteps: 2, task: "an ordinary task" }));
       onTime.state.worked = 1_000;
       onTime.step();
       await onTime.reviewer.atStepEnd();
@@ -1422,7 +1760,8 @@ describe("ProgressReviewer", () => {
       expect(bySize.records[0].digest).toContain("xxxxxxxx");
 
       __resetSchedulerForTest();
-      const midReply = await track(make({ slots: 2, everyMs: 300, everySteps: 500, task: "an ordinary task" }));
+      const midReply = await track(make({ slots: 2, everyMs: 300, everySteps: 2, task: "an ordinary task" }));
+      midReply.step();
       midReply.state.realTime = Date.now();
       const stopTime = midReply.reviewer.watchRequest(() => ({ text: "", thinking: "short", startedAt: Date.now() }));
       await waitFor("the review on time", () => midReply.records.length === 1);
